@@ -130,7 +130,7 @@ func (c *Controller) prepareRun(ctx context.Context, req Request) (runTarget, pr
 			c.dropReservation(capCtx, reserved)
 		}
 	}()
-	if _, msg, err := c.ensureImage(ctx, p); err != nil {
+	if _, msg, err := c.ensureImage(ctx, p, []manifest.Where{t.Manifest.RoleWhere(req.App, t.Role)}); err != nil {
 		return runTarget{}, preparedPlan{}, reservation{}, Refusal(msg)
 	}
 	transferred = true

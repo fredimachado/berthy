@@ -14,6 +14,7 @@ import (
 
 	"kedgr/internal/api"
 	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
 	"kedgr/internal/state"
 )
 
@@ -227,7 +228,7 @@ func TestOnlyAMoveRequiresAnImageIDFromItsFirstInspect(t *testing.T) {
 	e := incompleteInspect{&positiveEngine{}}
 	c := Controller{Store: openStore(t), Engine: e, Hosts: hostOf(e)}
 	ctx := context.Background()
-	if _, failure, err := c.ensureImage(ctx, preparedPlan{Image: dbPin}); err != nil {
+	if _, failure, err := c.ensureImage(ctx, preparedPlan{Image: dbPin}, []manifest.Where{manifest.Anywhere{}}); err != nil {
 		t.Fatalf("ordinary deploy: %s %v, want it to carry on", failure, err)
 	}
 	if _, failure, err := c.ensureHandoffReference(ctx, dbPin, nil); err == nil || failure != "image inspection failed" {

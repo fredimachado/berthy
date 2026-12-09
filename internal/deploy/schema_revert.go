@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"kedgr/internal/backup"
+	"kedgr/internal/manifest"
 	"kedgr/internal/state"
 )
 
@@ -134,7 +135,8 @@ func (c *Controller) runSchemaRevert(ctx context.Context, op state.Operation, ac
 		}()
 	}
 	// The revert image may have been pruned since the migration ran; check it before the service changes.
-	if _, msg, err := c.ensureImage(ctx, sr.Prepared); err != nil {
+	// The revert commands have no role: they run where the app's own placement says.
+	if _, msg, err := c.ensureImage(ctx, sr.Prepared, []manifest.Where{sr.Prepared.Request.Manifest.RoleWhere(sr.Prepared.Request.App, "")}); err != nil {
 		return state.Outcome{State: "failed", Err: msg}
 	}
 	out := state.Outcome{State: "succeeded"}

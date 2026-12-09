@@ -224,29 +224,57 @@ func (c *Controller) boundServiceGone(ctx context.Context, b state.Binding, name
 	return false, err
 }
 
-// ensureImage inspects a pinned image and pulls it once when the engine does not hold it.
-func (c *Controller) ensureImage(ctx context.Context, p preparedPlan) (engine.Image, string, error) {
-	return c.ensureReference(ctx, p.Image, p.Auth)
+// ensureImage inspects a pinned image on every server that may run what is placed by wheres, and pulls it once where the
+// server does not hold it.
+func (c *Controller) ensureImage(ctx context.Context, p preparedPlan, wheres []manifest.Where) (engine.Image, string, error) {
+	return c.ensureReference(ctx, p.Image, p.Auth, wheres)
 }
 
 // ensureHandoffReference is ensureReference for a move's pull and start, which must know the image is held: an inspect
 // counts only with an image ID, and Docker's {} decodes to none (review S4-F8). An ordinary deploy keeps ensureReference's
 // answer, which carries on with the reference it prepared (S4-F9).
 func (c *Controller) ensureHandoffReference(ctx context.Context, ref string, auth *engine.RegistryAuth) (engine.Image, string, error) {
-	img, failure, err := c.ensureReference(ctx, ref, auth)
+	// A move runs on a cluster of one server (plan section 2.7), whose image host is the agent's.
+	img, failure, err := c.ensureReference(ctx, ref, auth, []manifest.Where{manifest.Anywhere{}})
 	if err == nil && img.ID == "" {
 		return engine.Image{}, "image inspection failed", errors.New("image inspection failed")
 	}
 	return img, failure, err
 }
 
-// ensureReference inspects the image ref names on the agent's host and pulls it once, within two minutes, when the host
-// does not hold it. A pulled image is recorded as acquired. The string is the fixed text of a failure.
-func (c *Controller) ensureReference(ctx context.Context, ref string, auth *engine.RegistryAuth) (engine.Image, string, error) {
-	h, err := c.agentHost()
-	if err != nil {
-		return engine.Image{}, errHostsUnavailable.Error(), err
+// ensureReference inspects the image ref names on every server of imageHosts(wheres) and pulls it there once, within two
+// minutes, when that server does not hold it. Every server is found before any pull, so a server that cannot be used
+// refuses with its 4b text and nothing is pulled. A pulled image is recorded as acquired under the server's node ID. The
+// image returned is the first server's; a pinned reference is the same image on each. The string is the fixed text of a
+// failure.
+func (c *Controller) ensureReference(ctx context.Context, ref string, auth *engine.RegistryAuth, wheres []manifest.Where) (engine.Image, string, error) {
+	if c.hosts() == nil {
+		return engine.Image{}, errHostsUnavailable.Error(), errHostsUnavailable
 	}
+	hosts, err := c.imageHosts(ctx, wheres)
+	if err != nil {
+		var r Refusal
+		if errors.As(err, &r) && placementRefusal(r) {
+			return engine.Image{}, string(r), err
+		}
+		return engine.Image{}, string(errPlacementCheck), err
+	}
+	var first engine.Image
+	for i, ih := range hosts {
+		img, failure, err := c.ensureOn(ctx, ih, ref, auth)
+		if err != nil {
+			return img, failure, err
+		}
+		if i == 0 {
+			first = img
+		}
+	}
+	return first, "", nil
+}
+
+// ensureOn is ensureReference on one server.
+func (c *Controller) ensureOn(ctx context.Context, ih pullTarget, ref string, auth *engine.RegistryAuth) (engine.Image, string, error) {
+	h := ih.Host
 	img, err := h.InspectImage(ctx, ref)
 	if err == nil {
 		return img, "", nil
@@ -267,11 +295,7 @@ func (c *Controller) ensureReference(ctx context.Context, ref string, auth *engi
 	if err != nil || img.ID == "" {
 		return engine.Image{}, "image inspection failed", errors.New("image inspection failed")
 	}
-	node, err := c.agentNode(ctx)
-	if err != nil {
-		return img, "image provenance recording failed", err
-	}
-	if err = c.Store.RecordImageAcquired(ctx, node, ref, img.ID); err != nil {
+	if err = c.Store.RecordImageAcquired(ctx, ih.node, ref, img.ID); err != nil {
 		return img, "image provenance recording failed", err
 	}
 	return img, "", nil

@@ -76,7 +76,7 @@ func (c *Controller) prepareDeployRoles(ctx context.Context, d *deployRun, req R
 	}
 	d.prepared = prepared
 	req = prepared.Request
-	img, msg, err := c.ensureImage(ctx, prepared)
+	img, msg, err := c.ensureImage(ctx, prepared, releaseWheres(req.Manifest, req.App))
 	if err != nil {
 		d.outcome.Err = msg
 		return false

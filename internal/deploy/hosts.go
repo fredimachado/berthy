@@ -3,6 +3,8 @@ package deploy
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"sync"
 
 	"kedgr/internal/engine"
@@ -206,11 +208,17 @@ func (c *Controller) placedHost(ctx context.Context, find func(placementView) (H
 	return h, server, nil
 }
 
+// nodeHost is a server's Host and the Swarm node ID of its node.
+type nodeHost struct {
+	Host
+	node string
+}
+
 // matchingHosts are the Hosts of every eligible node that matches where, by server name. For Anywhere it skips a node
 // with no registration (ServerUnregistered): Swarm pulls there itself, as today (S35-14). Any other Host fault of a
 // matching node is an error (the 4b texts): a registered server that may run a task must get the image.
-func (c *Controller) matchingHosts(ctx context.Context, where manifest.Where) (map[string]Host, error) {
-	hosts := map[string]Host{}
+func (c *Controller) matchingHosts(ctx context.Context, where manifest.Where) (map[string]nodeHost, error) {
+	hosts := map[string]nodeHost{}
 	err := c.withView(ctx, func(pc placementView) error {
 		_, anywhere := where.(manifest.Anywhere)
 		for _, n := range pc.nodes {
@@ -229,7 +237,7 @@ func (c *Controller) matchingHosts(ctx context.Context, where manifest.Where) (m
 			if err != nil {
 				return serverRefusal(err)
 			}
-			hosts[s] = h
+			hosts[s] = nodeHost{h, n.ID}
 		}
 		return nil
 	})
@@ -237,6 +245,100 @@ func (c *Controller) matchingHosts(ctx context.Context, where manifest.Where) (m
 		return nil, err
 	}
 	return hosts, nil
+}
+
+// pullTarget is a server that may run an image: its name, its Host and its node ID.
+type pullTarget struct {
+	server string
+	nodeHost
+}
+
+// imageHosts are the servers that may run a task or a one-off placed by any of wheres: matchingHosts of each, the agent's
+// server first and the others by name. Kedgr pulls an image on each, so it can prune it there (4c).
+func (c *Controller) imageHosts(ctx context.Context, wheres []manifest.Where) ([]pullTarget, error) {
+	all := map[string]nodeHost{}
+	for _, where := range wheres {
+		hosts, err := c.matchingHosts(ctx, where)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(all, hosts)
+	}
+	agent := c.hosts().AgentServer()
+	out := make([]pullTarget, 0, len(all))
+	for _, s := range slices.Sorted(maps.Keys(all)) {
+		out = append(out, pullTarget{s, all[s]})
+	}
+	slices.SortStableFunc(out, func(x, y pullTarget) int {
+		switch {
+		case x.server == agent && y.server != agent:
+			return -1
+		case y.server == agent && x.server != agent:
+			return 1
+		}
+		return 0
+	})
+	if len(out) == 0 {
+		return nil, errPlacementCheck
+	}
+	return out, nil
+}
+
+// imageReader is one Host of a server that wheres match, to read an image that is the same on each: the agent's server
+// when it matches, else the first matching server, by name, whose Host answers. Reading needs no task to run there, so a
+// drained node still counts. It looks up no other server, so a server that cannot answer delays nothing the agent's
+// server can read.
+func (c *Controller) imageReader(ctx context.Context, wheres []manifest.Where) (Host, error) {
+	var h Host
+	err := c.withView(ctx, func(pc placementView) error {
+		servers := pc.servers()
+		slices.SortStableFunc(servers, func(x, y string) int {
+			switch {
+			case x == pc.agent && y != pc.agent:
+				return -1
+			case y == pc.agent && x != pc.agent:
+				return 1
+			}
+			return 0
+		})
+		var fault error
+		for _, s := range servers {
+			n := pc.node[s]
+			if !slices.ContainsFunc(wheres, func(w manifest.Where) bool { return pc.matches(n, w) }) {
+				continue
+			}
+			found, err := pc.host(ctx, s)
+			if err == nil {
+				h = found
+				return nil
+			}
+			if fault == nil {
+				fault = serverRefusal(err)
+			}
+		}
+		if fault != nil {
+			return fault
+		}
+		return errPlacementCheck
+	})
+	if err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// releaseWheres are the placements of everything a release of app runs: each role, and the app's own placement when it
+// runs commands with no role or has no role.
+func releaseWheres(m manifest.Manifest, app string) []manifest.Where {
+	a := m.Apps[app]
+	wheres := make([]manifest.Where, 0, len(a.Roles)+1)
+	for _, role := range slices.Sorted(maps.Keys(a.Roles)) {
+		wheres = append(wheres, m.RoleWhere(app, role))
+	}
+	if len(a.Roles) == 0 || appCommands(a) {
+		wheres = append(wheres, m.RoleWhere(app, ""))
+	}
+	return wheres
 }
 
 // errVolumeCreate is the answer when a registered server fails to create a volume Kedgr is about to mount there.

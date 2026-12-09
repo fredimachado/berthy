@@ -73,8 +73,13 @@ func (c *Controller) imageDrift(ctx context.Context, release state.Release, m ma
 	if err != nil {
 		return nil, nil, err
 	}
-	// The release's image is read, never pulled: an image that is not here cannot be what runs.
-	h, err := c.agentHost()
+	// The release's image is read, never pulled, on one server that may run it: an image that is not there cannot be what
+	// runs, and a pinned reference is the same image on each. A server that cannot answer delays nothing the agent's
+	// server can read.
+	if c.hosts() == nil {
+		return nil, nil, errHostsUnavailable
+	}
+	h, err := c.imageReader(ctx, releaseWheres(m, app))
 	if err != nil {
 		return nil, nil, err
 	}
