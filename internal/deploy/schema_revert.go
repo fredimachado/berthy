@@ -60,7 +60,7 @@ var sharedComposeProjectMessage = regexp.MustCompile(`^Compose project [a-z0-9][
 
 // serverMessage is the text of an engine.ServerError. The name is one ServerNames gives: a kedgr.server label, a node's
 // hostname, or a node ID prefix.
-var serverMessage = regexp.MustCompile(`^server [A-Za-z0-9][A-Za-z0-9._-]{0,252} (is unreachable|refused the agent's node token|answers as another node|runs a node this agent does not support; upgrade it with kedgr setup|has no kedgr node; set it up with kedgr setup)$`)
+var serverMessage = regexp.MustCompile(`^server [A-Za-z0-9][A-Za-z0-9._-]{0,252} (is unreachable|refused the agent's node token|answers as another node|runs a node this agent does not support|has no kedgr node)$`)
 
 // PublicMessage reports whether s is a refusal text that may be shown to clients.
 func PublicMessage(s string) bool {

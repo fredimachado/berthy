@@ -49,9 +49,9 @@ func (e *ServerError) Error() string {
 	case ServerMismatch:
 		return "server " + e.Server + " answers as another node"
 	case ServerUnsupported:
-		return "server " + e.Server + " runs a node this agent does not support; upgrade it with kedgr setup"
+		return "server " + e.Server + " runs a node this agent does not support"
 	case ServerUnregistered:
-		return "server " + e.Server + " has no kedgr node; set it up with kedgr setup"
+		return "server " + e.Server + " has no kedgr node"
 	}
 	return "server " + e.Server + " is unreachable"
 }

@@ -13,8 +13,8 @@ func TestServerErrorsArePublic(t *testing.T) {
 		engine.ServerUnreachable:  "is unreachable",
 		engine.ServerRefused:      "refused the agent's node token",
 		engine.ServerMismatch:     "answers as another node",
-		engine.ServerUnsupported:  "runs a node this agent does not support; upgrade it with kedgr setup",
-		engine.ServerUnregistered: "has no kedgr node; set it up with kedgr setup",
+		engine.ServerUnsupported:  "runs a node this agent does not support",
+		engine.ServerUnregistered: "has no kedgr node",
 	}
 	for fault, text := range texts {
 		for _, name := range []string{"api2", "worker-1.example.com", "abcdefghijkl"} {
@@ -24,7 +24,9 @@ func TestServerErrorsArePublic(t *testing.T) {
 			}
 		}
 	}
-	for _, s := range []string{"server x; rm -rf is unreachable", "server  is unreachable", "server -x is unreachable", "server x is down"} {
+	// The remedy follows in slice 5, which builds the setup that registers a server and upgrades its node.
+	for _, s := range []string{"server x; rm -rf is unreachable", "server  is unreachable", "server -x is unreachable", "server x is down",
+		"server x has no kedgr node; set it up with kedgr setup", "server x runs a node this agent does not support; upgrade it with kedgr setup"} {
 		if PublicMessage(s) {
 			t.Errorf("%q is public", s)
 		}
