@@ -1037,10 +1037,8 @@ func (c *Controller) verifyRollout(ctx context.Context, intents []state.Intent, 
 		if live.ID != receipt.ID || !sameSpec(live.Spec, receipt.Spec) {
 			return errors.New("service changed after verification")
 		}
-		var spec struct {
-			Mode struct{ Replicated *struct{ Replicas int } }
-		}
-		if json.Unmarshal(live.Spec, &spec) != nil || spec.Mode.Replicated == nil {
+		desired, err := c.serviceDesiredTasks(ctx, live.Spec)
+		if err != nil {
 			return errors.New("invalid service mode")
 		}
 		role, ok := app.Roles[i.Role]
@@ -1051,7 +1049,7 @@ func (c *Controller) verifyRollout(ctx context.Context, intents []state.Intent, 
 		if err != nil {
 			return err
 		}
-		if err = healthyOnce(ctx, c.rollout(), live.ID, i.Generation, spec.Mode.Replicated.Replicas, uptime); err != nil {
+		if err = healthyOnce(ctx, c.rollout(), live.ID, i.Generation, desired, uptime); err != nil {
 			return finalRolloutFailure("final health verification failed")
 		}
 		if err = waitDrain(ctx, c.rollout(), live.ID, i.Generation); err != nil {

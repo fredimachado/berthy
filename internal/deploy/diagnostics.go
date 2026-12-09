@@ -341,9 +341,8 @@ func (c *Controller) captureRole(ctx context.Context, opID string, intent state.
 		}
 		mine = append(mine, t)
 	}
-	var spec replacementSpec
-	covered := len(ready) > 0 && json.Unmarshal(intent.Desired, &spec) == nil && spec.Mode.Replicated != nil &&
-		spec.Mode.Replicated.Replicas > 0 && slotsCover(ready, spec.Mode.Replicated.Replicas)
+	desired, err := c.serviceDesiredTasks(callCtx, intent.Desired)
+	covered := len(ready) > 0 && err == nil && desired > 0 && slotsCover(ready, desired)
 	sort.SliceStable(mine, func(i, j int) bool {
 		if !mine[i].Timestamp.Equal(mine[j].Timestamp) {
 			return mine[i].Timestamp.After(mine[j].Timestamp)

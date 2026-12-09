@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
 )
 
@@ -266,5 +267,60 @@ func TestConnectorEveryServerIsGlobal(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// desiredTasks returns Replicas for a replicated service, the count of eligible (ready, active) nodes matching every
+// constraint for a global service, and "unsupported service mode" for anything else.
+func TestDesiredTasksCountsEligibleMatchingNodes(t *testing.T) {
+	ctx := context.Background()
+	nodes := []engine.Node{
+		{ID: "n1", State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": "edge1", "tier": "edge"}},
+		{ID: "n2", State: "ready", Availability: "drain", Labels: map[string]string{"kedgr.server": "edge2", "tier": "edge"}},
+		{ID: "n3", State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": "db1", "tier": "db"}},
+	}
+
+	globalLabelled := json.RawMessage(`{"Mode":{"Global":{}},"TaskTemplate":{"Placement":{"Constraints":["node.labels.tier==edge"]}}}`)
+	got, err := desiredTasks(ctx, globalLabelled, nodes)
+	if err != nil || got != 1 {
+		t.Fatalf("global labelled desiredTasks = (%d, %v), want (1, nil)", got, err)
+	}
+
+	// A down node is not eligible even when active and labelled.
+	withDown := append(append([]engine.Node(nil), nodes...), engine.Node{ID: "n4", State: "down", Availability: "active", Labels: map[string]string{"tier": "edge"}})
+	if got, err := desiredTasks(ctx, globalLabelled, withDown); err != nil || got != 1 {
+		t.Fatalf("global with down node = (%d, %v), want (1, nil)", got, err)
+	}
+
+	// Unconstrained global counts every eligible node.
+	globalAll := json.RawMessage(`{"Mode":{"Global":{}}}`)
+	if got, err := desiredTasks(ctx, globalAll, nodes); err != nil || got != 2 {
+		t.Fatalf("global unconstrained = (%d, %v), want (2, nil)", got, err)
+	}
+
+	// Replicated returns Replicas (including 0) and rejects missing or negative counts.
+	for _, tc := range []struct {
+		name string
+		spec string
+		want int
+	}{
+		{"three replicas", `{"Mode":{"Replicated":{"Replicas":3}}}`, 3},
+		{"zero replicas", `{"Mode":{"Replicated":{"Replicas":0}}}`, 0},
+	} {
+		if got, err := desiredTasks(ctx, json.RawMessage(tc.spec), nil); err != nil || got != tc.want {
+			t.Errorf("%s: (%d, %v), want (%d, nil)", tc.name, got, err, tc.want)
+		}
+	}
+	for _, bad := range []string{`{"Mode":{"Replicated":{}}}`, `{"Mode":{"Replicated":{"Replicas":-1}}}`} {
+		if _, err := desiredTasks(ctx, json.RawMessage(bad), nil); err == nil {
+			t.Errorf("accepted invalid replicated spec %s", bad)
+		}
+	}
+
+	// Neither mode, or both modes, is "unsupported service mode".
+	for _, bad := range []string{`{"Mode":{}}`, `{"Name":"x"}`, `{"Mode":{"Replicated":{"Replicas":1},"Global":{}}}`} {
+		if _, err := desiredTasks(ctx, json.RawMessage(bad), nodes); err == nil || err.Error() != "unsupported service mode" {
+			t.Errorf("spec %s: err = %v, want unsupported service mode", bad, err)
+		}
 	}
 }

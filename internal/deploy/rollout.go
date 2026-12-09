@@ -709,13 +709,14 @@ func waitUpdate(ctx context.Context, e serviceMutator, name, id string) error {
 // for running tasks it replaces, so an update of a service stopped at zero replicas never reports "completed": it has
 // no update to wait for. A spec that cannot be read keeps the wait, the safe default.
 func updateHasTasks(before json.RawMessage) bool {
-	var v struct {
-		Mode struct{ Replicated *struct{ Replicas int } }
-	}
-	if json.Unmarshal(before, &v) != nil || v.Mode.Replicated == nil {
+	if isGlobalSpec(before) {
 		return true
 	}
-	return v.Mode.Replicated.Replicas != 0
+	n, err := desiredTasks(context.Background(), before, nil)
+	if err != nil {
+		return true
+	}
+	return n != 0
 }
 
 func healthyImageOnce(ctx context.Context, e healthReader, id, image string, replicas int) error {

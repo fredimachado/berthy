@@ -145,10 +145,6 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 		d.outcome.Err = "role preflight failed"
 		return false
 	}
-	replicas := 1
-	if r.Replicas != nil {
-		replicas = *r.Replicas
-	}
 	var recoveryAllowance time.Duration
 	if len(d.work) > 0 {
 		recoveryAllowance = d.work[len(d.work)-1].recoveryAllowance
@@ -163,6 +159,11 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 		if errors.Is(e, errRoleHealthcheck) {
 			d.outcome.Err = roleHealthcheckMessage(req.App, role)
 		}
+		return false
+	}
+	replicas, e := c.serviceDesiredTasks(ctx, spec)
+	if e != nil {
+		d.outcome.Err = "role preflight failed"
 		return false
 	}
 	name := req.Manifest.ServiceName(c.Environment, req.App, role)
@@ -218,11 +219,12 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 					}
 				}
 			}
-			if json.Unmarshal(live.Spec, &previous) != nil || previous.Mode.Replicated == nil || previous.Mode.Replicated.Replicas < 0 {
+			priorDesired, err := c.serviceDesiredTasks(ctx, live.Spec)
+			if json.Unmarshal(live.Spec, &previous) != nil || err != nil {
 				d.outcome.Err = "prior service health cannot be verified"
 				return false
 			}
-			if previous.Mode.Replicated.Replicas > 0 {
+			if priorDesired > 0 {
 				if d.predecessor == nil {
 					release, err := c.Store.Applied(ctx, req.App)
 					var applied manifest.Manifest
@@ -232,7 +234,7 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 					priorApp := applied.Apps[req.App]
 					d.predecessor = &priorApp
 				}
-				startup, err := replacementBudget(*d.predecessor, replicas, previous.Mode.Replicated.Replicas, previous.parallelism())
+				startup, err := replacementBudget(*d.predecessor, replicas, priorDesired, previous.parallelism())
 				if err != nil {
 					return false
 				}
@@ -251,7 +253,7 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 					d.outcome.Err = "prior image is not pinned"
 					return false
 				}
-				if healthyImageOnce(ctx, c.rollout(), live.ID, previous.TaskTemplate.ContainerSpec.Image, previous.Mode.Replicated.Replicas) != nil {
+				if healthyImageOnce(ctx, c.rollout(), live.ID, previous.TaskTemplate.ContainerSpec.Image, priorDesired) != nil {
 					d.outcome.Err = "prior service health cannot be verified"
 					return false
 				}

@@ -263,16 +263,25 @@ func (c *Controller) connectorCurrent(ctx context.Context, creq Request, image s
 			TaskTemplate struct {
 				ContainerSpec struct{ Env []string }
 			}
-			Mode struct{ Replicated *struct{ Replicas int } }
 		}
-		if json.Unmarshal(live.Spec, &spec) != nil || spec.Mode.Replicated == nil {
+		liveDesired, err := c.serviceDesiredTasks(ctx, live.Spec)
+		if json.Unmarshal(live.Spec, &spec) != nil || err != nil {
 			return false
 		}
-		replicas := 1
-		if role.Replicas != nil {
-			replicas = *role.Replicas
+		_, wantGlobal := creq.Manifest.RoleWhere(manifest.ConnectorAppName, b.Role).(manifest.EveryServer)
+		if wantGlobal != isGlobalSpec(live.Spec) {
+			return false
 		}
-		if spec.Mode.Replicated.Replicas != replicas || !slices.Contains(spec.TaskTemplate.ContainerSpec.Env, environment) {
+		if !wantGlobal {
+			replicas := 1
+			if role.Replicas != nil {
+				replicas = *role.Replicas
+			}
+			if liveDesired != replicas {
+				return false
+			}
+		}
+		if !slices.Contains(spec.TaskTemplate.ContainerSpec.Env, environment) {
 			return false
 		}
 	}
@@ -838,9 +847,9 @@ func (c *Controller) serviceReplicas(ctx context.Context, b state.Binding) (int,
 		TaskTemplate struct {
 			ContainerSpec struct{ Labels map[string]string }
 		}
-		Mode struct{ Replicated *struct{ Replicas int } }
 	}
-	if json.Unmarshal(live.Spec, &spec) != nil || spec.Mode.Replicated == nil {
+	desired, err := c.serviceDesiredTasks(ctx, live.Spec)
+	if json.Unmarshal(live.Spec, &spec) != nil || err != nil {
 		return 0, 0, errors.New("invalid bound service")
 	}
 	generation := spec.TaskTemplate.ContainerSpec.Labels["kedgr.operation"]
@@ -857,7 +866,7 @@ func (c *Controller) serviceReplicas(ctx context.Context, b state.Binding) (int,
 			slots[t.Slot] = true
 		}
 	}
-	return len(slots), spec.Mode.Replicated.Replicas, nil
+	return len(slots), desired, nil
 }
 
 // TunnelHealth reports whether managed ingress is configured and, if it is, the tunnel's status as Cloudflare reports

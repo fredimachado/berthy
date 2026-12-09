@@ -350,12 +350,11 @@ func (c *Controller) imageWorkloads(ctx context.Context, name string, app manife
 		// The count must be there and valid, as runtimeSpec requires: a missing or null count is not 0 (review S5-F4).
 		var v struct {
 			TaskTemplate json.RawMessage
-			Mode         struct{ Replicated *struct{ Replicas *int } }
 		}
-		if json.Unmarshal(live.Spec, &v) != nil || v.Mode.Replicated == nil || v.Mode.Replicated.Replicas == nil || *v.Mode.Replicated.Replicas < 0 {
+		replicas, err := c.serviceDesiredTasks(ctx, live.Spec)
+		if json.Unmarshal(live.Spec, &v) != nil || err != nil {
 			return errNotRunning
 		}
-		replicas := *v.Mode.Replicated.Replicas
 		if replicas == 0 {
 			continue
 		}

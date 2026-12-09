@@ -302,10 +302,11 @@ func (c *Controller) runOperation(ctx context.Context, op state.Operation, actor
 		return state.Outcome{State: "failed", Err: "operation preflight failed"}
 	}
 	var replacement replacementSpec
-	if json.Unmarshal(live.Spec, &replacement) != nil || replacement.Mode.Replicated == nil {
+	fromDesired, err := c.serviceDesiredTasks(ctx, live.Spec)
+	if json.Unmarshal(live.Spec, &replacement) != nil || err != nil {
 		return state.Outcome{State: "failed", Err: "operation preflight failed"}
 	}
-	budget, err := replacementBudget(m.Apps[req.App], replacement.Mode.Replicated.Replicas, n, replacement.parallelism())
+	budget, err := replacementBudget(m.Apps[req.App], fromDesired, n, replacement.parallelism())
 	if err != nil {
 		return state.Outcome{State: "failed", Err: "operation preflight failed"}
 	}
@@ -437,16 +438,16 @@ func (c *Controller) Wait(ctx context.Context, app, role string) error {
 		var v struct {
 			Name         string
 			TaskTemplate json.RawMessage
-			Mode         struct{ Replicated *struct{ Replicas int } }
 		}
-		if json.Unmarshal(live.Spec, &v) != nil || v.Name != b.Name || v.Mode.Replicated == nil || v.Mode.Replicated.Replicas < 0 {
+		desired, err := c.serviceDesiredTasks(ctx, live.Spec)
+		if json.Unmarshal(live.Spec, &v) != nil || v.Name != b.Name || err != nil {
 			return errors.New("invalid bound service")
 		}
 		uptime, err := appliedRoleUptime(m.Apps[app], b.Role, live.Spec)
 		if err != nil {
 			return err
 		}
-		if v.Mode.Replicated.Replicas == 0 {
+		if desired == 0 {
 			// A role stopped by scale --replicas 0 has no replicas to wait for; it is ready at once.
 			continue
 		}
@@ -457,7 +458,7 @@ func (c *Controller) Wait(ctx context.Context, app, role string) error {
 		if err != nil {
 			return err
 		}
-		if _, err = waitHealthyTasks(ctx, c.rollout(), match, v.Mode.Replicated.Replicas, startBudget{uptime: uptime}, rolloutTiming{}); err != nil {
+		if _, err = waitHealthyTasks(ctx, c.rollout(), match, desired, startBudget{uptime: uptime}, rolloutTiming{}); err != nil {
 			return err
 		}
 	}

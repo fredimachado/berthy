@@ -521,9 +521,9 @@ func (c *Controller) restoreUpdate(ctx context.Context, app string, i state.Inte
 				Image  string
 			}
 		}
-		Mode struct{ Replicated *struct{ Replicas int } }
 	}
-	if json.Unmarshal(i.Before, &before) != nil || before.Mode.Replicated == nil {
+	desired, err := c.serviceDesiredTasks(ctx, i.Before)
+	if json.Unmarshal(i.Before, &before) != nil || err != nil {
 		return errors.New("prior service health unavailable")
 	}
 	generation := before.TaskTemplate.ContainerSpec.Labels["kedgr.operation"]
@@ -535,7 +535,7 @@ func (c *Controller) restoreUpdate(ctx context.Context, app string, i state.Inte
 		if _, ok := ref.(reference.Canonical); !ok {
 			return errors.New("prior image is not pinned")
 		}
-		err = waitImageHealthy(ctx, c.rollout(), i.ServiceID, before.TaskTemplate.ContainerSpec.Image, before.Mode.Replicated.Replicas)
+		err = waitImageHealthy(ctx, c.rollout(), i.ServiceID, before.TaskTemplate.ContainerSpec.Image, desired)
 		if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return errors.New(compensationHealth)
 		}
@@ -558,7 +558,7 @@ func (c *Controller) restoreUpdate(ctx context.Context, app string, i state.Inte
 		return err
 	}
 	// Restoring is not a rollout of a new version: it has no attempt limit.
-	_, err = waitHealthy(ctx, c.rollout(), i.ServiceID, generation, before.Mode.Replicated.Replicas, startBudget{uptime: uptime}, rolloutTiming{})
+	_, err = waitHealthy(ctx, c.rollout(), i.ServiceID, generation, desired, startBudget{uptime: uptime}, rolloutTiming{})
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return errors.New(compensationHealth)
 	}

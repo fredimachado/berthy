@@ -363,9 +363,9 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (plan Plan, 
 					Env         []string
 				}
 			}
-			Mode struct{ Replicated *struct{ Replicas int } }
 		}
-		if json.Unmarshal(live.Spec, &spec) != nil || spec.Name != r.Service || spec.Mode.Replicated == nil || spec.Mode.Replicated.Replicas < 1 {
+		desiredCount, e := c.serviceDesiredTasks(ctx, live.Spec)
+		if json.Unmarshal(live.Spec, &spec) != nil || spec.Name != r.Service || isGlobalSpec(live.Spec) || e != nil || desiredCount < 1 {
 			return Plan{}, nil, errors.New("incompatible adoption service")
 		}
 		check = "adoption running image"
@@ -430,7 +430,7 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (plan Plan, 
 				}
 			}
 		}
-		if !slotsCover(slots, spec.Mode.Replicated.Replicas) {
+		if !slotsCover(slots, desiredCount) {
 			category := "service not healthy"
 			if inspectFailed {
 				category = "container health unavailable"
