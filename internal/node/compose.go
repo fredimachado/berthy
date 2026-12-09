@@ -138,7 +138,14 @@ func (n *node) compose(w http.ResponseWriter, r *http.Request) {
 		refuse(w, r, http.StatusServiceUnavailable, nodeproto.FaultCompose)
 		return
 	}
+	// The whole configured command must run, not only its first word: docker without its Compose plugin is found on the
+	// path, and its failures would otherwise come back as Compose results after the node wrote the project's files.
+	// version runs with HOME at the Compose root, so only system-wide plugins count, as for every run.
 	if _, err := exec.LookPath(n.composer.Command[0]); err != nil {
+		refuse(w, r, http.StatusServiceUnavailable, nodeproto.FaultCompose)
+		return
+	}
+	if _, err := n.composer.Version(r.Context(), n.composeRoot); err != nil {
 		refuse(w, r, http.StatusServiceUnavailable, nodeproto.FaultCompose)
 		return
 	}

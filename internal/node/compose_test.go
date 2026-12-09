@@ -22,11 +22,21 @@ import (
 // arguments, its working directory and the regular files there. It fails a down with status 3 when the directory holds
 // fail-down, and an up with status 4 when it holds fail-up.
 func TestNodeComposeHelperProcess(t *testing.T) {
+	if slices.Contains(os.Args, "node-compose-no-plugin") {
+		// A docker binary without its Compose plugin: every Compose command, version included, fails.
+		os.Stderr.WriteString("docker: 'compose' is not a docker command.")
+		os.Exit(1)
+	}
 	at := slices.Index(os.Args, "node-compose-sentinel")
 	if at < 0 {
 		return
 	}
 	args := os.Args[at+1:]
+	if slices.Equal(args, []string{"version"}) {
+		// The node's check that its Compose command runs, which is no call a test counts.
+		os.Stdout.WriteString("Docker Compose version v0-test\n")
+		os.Exit(0)
+	}
 	dir, err := os.Getwd()
 	if err != nil {
 		os.Exit(2)
@@ -216,6 +226,19 @@ func TestComposeWithoutTheCLIIs503(t *testing.T) {
 	code, _, body := runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: nodeproto.ComposeCommand{Kind: "config"}, Files: composeFiles()})
 	if code != http.StatusServiceUnavailable || !strings.Contains(string(body), `"compose"`) {
 		t.Fatalf("answer %d %s, want 503 compose", code, body)
+	}
+	// A docker binary whose Compose plugin is missing is found on the path, but the whole configured command does not
+	// run: every Compose request is 503 compose before the node writes anything (4d review F10).
+	noPlugin := Handler(f, allow, newFakeDocker(t).dial, fakeHost{}, engine.Compose{Command: []string{os.Args[0], "-test.run=^TestNodeComposeHelperProcess$", "--", "node-compose-no-plugin"}}, root)
+	for _, kind := range []string{"config", "up", "down"} {
+		mode := map[string]string{"up": "replace"}[kind]
+		code, _, body := runCompose(t, noPlugin, nodeproto.ComposeRequest{Project: "shop", Command: nodeproto.ComposeCommand{Kind: kind, Mode: mode}, Files: composeFiles()})
+		if code != http.StatusServiceUnavailable || !strings.Contains(string(body), `"compose"`) {
+			t.Errorf("%s without the plugin: %d %s, want 503 compose", kind, code, body)
+		}
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Errorf("the Compose root holds %v %v, want nothing", entries, err)
 	}
 }
 
