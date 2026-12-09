@@ -277,7 +277,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			return 1
 		}
 		logger := f.NewLogger(errout)
-		serverName, err := os.Hostname()
+		serverName, err := f.ServerName()
 		if err != nil {
 			logger.Info("cannot read server hostname")
 			return 1

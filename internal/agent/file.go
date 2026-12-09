@@ -21,6 +21,9 @@ import (
 
 // File is agent.json: what the agent process needs, and the environments it hosts.
 type File struct {
+	// Server names the agent's server. Setup writes it from the manifest's servers; without it the name is the
+	// hostname. Setup never changes it once set.
+	Server           string        `json:"server,omitempty"`
 	Listen           string        `json:"listen"`
 	DockerSocket     string        `json:"docker_socket"`
 	LogFormat        string        `json:"log_format,omitempty"`
@@ -88,6 +91,14 @@ func ParseFileWithClusterPresence(b []byte) (File, bool, error) {
 	}
 	_, hasCluster := keys["cluster"]
 	return f, hasCluster, nil
+}
+
+// ServerName is the name of the agent's server: the file's server, or else the hostname.
+func (f File) ServerName() (string, error) {
+	if f.Server != "" {
+		return f.Server, nil
+	}
+	return os.Hostname()
 }
 
 func LoadFile(path string) (File, error) {
