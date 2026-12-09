@@ -3,6 +3,9 @@ package manifest
 import (
 	"regexp"
 	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Placement is the manifest's placement block as written. Validate refuses any shape but exactly one of Server and Labels.
@@ -32,6 +35,42 @@ func (m *Manifest) checkPlacement(p *Problems, path string, pl *Placement) {
 	if _, ok := m.Servers[pl.Server]; pl.Server != "" && !ok {
 		p.add(path+".server", "%s.server: must be one of the servers keys", path)
 	}
+	checkLabels(p, path+".labels", pl.Labels)
+}
+
+// checkLabels checks the node labels at path. A key problem is reported once at path, whichever keys have it, because a key
+// can hold dots; a value problem at the key's own path.
+func checkLabels(p *Problems, path string, labels map[string]string) {
+	var reserved, invalid bool
+	for _, k := range sortedKeys(labels) {
+		switch {
+		case !labelKey.MatchString(k):
+			invalid = true
+		case strings.HasPrefix(k, "kedgr."):
+			reserved = true
+		case !labelValueOK(labels[k]):
+			p.add(path+"."+k, "%s.%s: invalid label value", path, k)
+		}
+	}
+	if reserved {
+		p.add(path, "%s: label keys starting with kedgr. are reserved", path)
+	}
+	if invalid {
+		p.add(path, "%s: invalid label key", path)
+	}
+}
+
+// labelValueOK reports whether v is 1 to 128 printable characters, none of them = or a space.
+func labelValueOK(v string) bool {
+	if n := utf8.RuneCountInString(v); n < 1 || n > 128 || !utf8.ValidString(v) {
+		return false
+	}
+	for _, r := range v {
+		if !unicode.IsPrint(r) || unicode.IsSpace(r) || r == '=' {
+			return false
+		}
+	}
+	return true
 }
 
 // checkConnectorPlacement checks the managed connector's placement: every_server takes labels or nothing, and otherwise
@@ -48,7 +87,9 @@ func (m *Manifest) checkConnectorPlacement(p *Problems) {
 	}
 	if c.Server != "" {
 		p.add(path, "%s: every_server takes labels, not server", path)
+		return
 	}
+	checkLabels(p, path+".labels", c.Labels)
 }
 
 // labelKey is the grammar of a node label key in a placement.

@@ -248,4 +248,34 @@ func TestLabelsAreSortedAndReserved(t *testing.T) {
 	if got, want := w.Labels.Pairs(), []LabelPair{{"a", "2"}, {"b", "1"}}; !slices.Equal(got, want) {
 		t.Errorf("Pairs() = %v, want %v", got, want)
 	}
+	checkShapes(t, []placementShape{{"kedgr.server", imageApp("placement:\n  labels:\n    kedgr.server: a", ""),
+		"apps.api.placement.labels", "label keys starting with kedgr. are reserved"}})
+}
+
+// A label key follows Docker's label grammar and stays out of kedgr.*, and a value is 1 to 128 printable characters
+// without = or spaces, in every placement that takes labels.
+func TestPlacementLabels(t *testing.T) {
+	const (
+		reserved = "label keys starting with kedgr. are reserved"
+		badKey   = "invalid label key"
+		badValue = "invalid label value"
+	)
+	long := strings.Repeat("v", 128)
+	checkShapes(t, []placementShape{
+		{name: "dotted key", body: imageApp("placement:\n  labels:\n    zone.eu-1: a", "")},
+		{name: "longest value", body: imageApp("placement:\n  labels:\n    tier: "+long, "")},
+		{name: "unicode value", body: imageApp("placement:\n  labels:\n    city: São_Paulo", "")},
+		{"reserved", imageApp("placement:\n  labels:\n    kedgr.role: a", ""), "apps.api.placement.labels", reserved},
+		{"upper case key", imageApp("placement:\n  labels:\n    Tier: a", ""), "apps.api.placement.labels", badKey},
+		{"key ending in a dot", imageApp("placement:\n  labels:\n    tier.: a", ""), "apps.api.placement.labels", badKey},
+		{"empty value", imageApp("placement:\n  labels:\n    tier: \"\"", ""), "apps.api.placement.labels.tier", badValue},
+		{"long value", imageApp("placement:\n  labels:\n    tier: "+long+"v", ""), "apps.api.placement.labels.tier", badValue},
+		{"value with =", imageApp("placement:\n  labels:\n    tier: a=b", ""), "apps.api.placement.labels.tier", badValue},
+		{"value with a space", imageApp("placement:\n  labels:\n    tier: a b", ""), "apps.api.placement.labels.tier", badValue},
+		{"value with a tab", imageApp("placement:\n  labels:\n    tier: \"a\tb\"", ""), "apps.api.placement.labels.tier", badValue},
+		{"two reserved keys", imageApp("placement:\n  labels:\n    kedgr.a: x\n    kedgr.b: y", ""), "apps.api.placement.labels", reserved},
+		{"role", imageApp("", "placement:\n  labels:\n    kedgr.role: a"), "apps.api.roles.web.placement.labels", reserved},
+		{"connector", connector("placement:\n  labels:\n    tier: \"\""), "ingress.cloudflare.placement.labels.tier", badValue},
+		{"connector every server", connector("placement:\n  every_server: true\n  labels:\n    Tier: a"), "ingress.cloudflare.placement.labels", badKey},
+	})
 }
