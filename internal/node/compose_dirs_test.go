@@ -425,12 +425,17 @@ func TestComposeRootThatCannotBeRecoveredStopsTheNode(t *testing.T) {
 	}
 }
 
-// The commit marker's name, and the name it is written under first, are no request file's name: a project could
-// otherwise ship a candidate that looks committed (4d review r2 F4).
+// The commit marker's name, and the name it is written under first, are no request file's name, nor the first component
+// of one, in any case: a project could otherwise ship a candidate that looks committed on a file system that ignores
+// case, or make the marker's path a directory the commit cannot rename onto (4d review r2 F4, r3 F4).
 func TestComposeFileCannotBeTheCommitMarker(t *testing.T) {
 	root := t.TempDir()
 	h := composeHandler(t, newFakeDocker(t), root)
-	for _, name := range []string{nodeproto.ComposeCommitMarker, nodeproto.ComposeCommitMarker + ".tmp"} {
+	for _, name := range []string{
+		nodeproto.ComposeCommitMarker, nodeproto.ComposeCommitMarker + ".tmp",
+		nodeproto.ComposeCommitMarker + "/x", nodeproto.ComposeCommitMarker + ".tmp/x",
+		".KEDGR-Committed", ".Kedgr-Committed.TMP", ".KEDGR-COMMITTED/x",
+	} {
 		files := append(composeFiles(), nodeproto.ComposeFile{Name: name, Data: []byte("committed\n")})
 		code, _, body := runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: nodeproto.ComposeCommand{Kind: "up", Mode: "replace"}, Files: files})
 		if code != http.StatusBadRequest {

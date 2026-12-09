@@ -97,15 +97,20 @@ type ComposeResult struct {
 const ComposeNotDeployed = "project not deployed on this server"
 
 // ComposeCommitMarker is the file a node writes in a project's directory once Compose up exits 0 there: only a directory
-// that holds it is a deployed project, whose objects are Kedgr's on that node (4d review r2 F4). No ComposeFile may have
-// its name, or the name it is written under first.
+// that holds it is a deployed project, whose objects are Kedgr's on that node (4d review r2 F4). No ComposeFile's name may
+// be it, or the name it is written under first, or start with either as its first component, in any case: a file system
+// that ignores case would otherwise resolve a shipped file to the marker (r3 F4).
 const ComposeCommitMarker = ".kedgr-committed"
 
 // ValidComposeFileName reports whether name is a ComposeFile's name: relative, "/"-separated, every segment non-empty and
-// neither "." nor "..", with no backslash, colon or NUL, and neither ComposeCommitMarker nor its temporary name. It means
-// the same on every operating system.
+// neither "." nor "..", with no backslash, colon or NUL, and whose first segment is neither ComposeCommitMarker nor its
+// temporary name in any case. It means the same on every operating system.
 func ValidComposeFileName(name string) bool {
-	if name == "" || strings.ContainsAny(name, "\\:\x00") || name == ComposeCommitMarker || name == ComposeCommitMarker+".tmp" {
+	if name == "" || strings.ContainsAny(name, "\\:\x00") {
+		return false
+	}
+	first, _, _ := strings.Cut(name, "/")
+	if strings.EqualFold(first, ComposeCommitMarker) || strings.EqualFold(first, ComposeCommitMarker+".tmp") {
 		return false
 	}
 	for _, segment := range strings.Split(name, "/") {

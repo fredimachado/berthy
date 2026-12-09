@@ -301,3 +301,28 @@ func TestTokenDigest(t *testing.T) {
 		t.Fatalf("TokenDigest = %q, want %q", got, want)
 	}
 }
+
+// A ComposeFile's name never is, nor starts with, the commit marker or its temporary name, in any case: the agent refuses
+// to ship such a file and the node refuses to receive it (4d review r3 F4). Names that merely contain the marker are
+// ordinary files.
+func TestComposeFileNameReservesTheCommitMarker(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ok   bool
+	}{
+		{".kedgr-committed", false},
+		{".kedgr-committed.tmp", false},
+		{".kedgr-committed/x", false},
+		{".kedgr-committed.tmp/x/y", false},
+		{".KEDGR-COMMITTED", false},
+		{".Kedgr-Committed.Tmp", false},
+		{".Kedgr-committed/x", false},
+		{"x/.kedgr-committed", true},
+		{".kedgr-committed-not", true},
+		{"compose.yaml", true},
+	} {
+		if got := nodeproto.ValidComposeFileName(tc.name); got != tc.ok {
+			t.Errorf("ValidComposeFileName(%q) = %t, want %t", tc.name, got, tc.ok)
+		}
+	}
+}
