@@ -152,6 +152,55 @@ func TestPlanWithPlacementIsByteIdentical(t *testing.T) {
 	}
 }
 
+// Each name in a data refusal follows its own domain: a scoped volume is a Docker identifier, mixed case allowed, of at
+// most 128 characters; a server found in the inventory, such as FROM, is any name ServerNames gives, a dotted hostname
+// included; the proposed server TO is a manifest key.
+func TestDataRefusalNamesFollowTheirGrammars(t *testing.T) {
+	t.Run("a mixed-case volume", func(t *testing.T) {
+		const refuse = `app web: volume proj-test_Data on server d was not created by Kedgr and may hold this app's data; Kedgr will not place the app on b. Give the app's volume a new name in the manifest and copy the data into it by hand; see "Copy an unlabelled volume into a Kedgr volume" in the user guide`
+		c, e, hs := placementCluster(t)
+		hs.volumes = map[string]map[string]string{"d": {"proj-test_Data": "unlabelled"}}
+		state, opErr, planErr := deployPlaced(t, c, "mixed", placedManifest(onServer("b"), true, "Data:/data"))
+		if planErr == nil || planErr.Error() != refuse || state != "failed" || opErr != refuse || !PublicMessage(refuse) {
+			t.Fatalf("plan %v, deploy %s %q, want %q", planErr, state, opErr, refuse)
+		}
+		if got := e.changes(); len(got) != 0 {
+			t.Fatalf("the refused deploy made changes: %q", got)
+		}
+	})
+	t.Run("data on a server named by its hostname", func(t *testing.T) {
+		const refuse = "app web keeps its data on server worker.example; moving it to b is not supported. Back up its volumes, remove the app with its volumes, then deploy it on b and restore"
+		c, e, hs := placementCluster(t)
+		e.nodes = append(e.nodes, readyNode("n5", "worker.example", nil))
+		hs.byNode["n5"] = "worker.example"
+		hs.volumes = map[string]map[string]string{"worker.example": {"proj-test_data": "yes"}}
+		if err := c.checkPlacement(context.Background(), placedManifest(onServer("b"), true, "data:/data"), []string{"web"}); err == nil || err.Error() != refuse || !PublicMessage(refuse) {
+			t.Fatalf("check: %v, want %q", err, refuse)
+		}
+	})
+	t.Run("the volume length limit", func(t *testing.T) {
+		longest := strings.Repeat("v", 128-len("proj-test_"))
+		c, _, hs := placementCluster(t)
+		hs.volumes = map[string]map[string]string{"d": {"proj-test_" + longest: "unlabelled"}}
+		refuse := "app web: volume proj-test_" + longest + ` on server d was not created by Kedgr and may hold this app's data; Kedgr will not place the app on b. Give the app's volume a new name in the manifest and copy the data into it by hand; see "Copy an unlabelled volume into a Kedgr volume" in the user guide`
+		if err := c.checkPlacement(context.Background(), placedManifest(onServer("b"), true, longest+":/data"), []string{"web"}); err == nil || err.Error() != refuse || !PublicMessage(refuse) {
+			t.Fatalf("a 128-character volume: %v, want %q", err, refuse)
+		}
+		tooLong := strings.Replace(refuse, longest, longest+"v", 1)
+		if PublicMessage(tooLong) {
+			t.Fatal("PublicMessage accepts a 129-character volume")
+		}
+		if err := c.checkPlacement(context.Background(), placedManifest(onServer("b"), true, longest+"v:/data"), []string{"web"}); err == nil || err.Error() != string(errPlacementCheck) {
+			t.Fatalf("a 129-character volume: %v, want the fixed failure", err)
+		}
+	})
+	t.Run("the proposed server is a manifest key", func(t *testing.T) {
+		if PublicMessage("app web keeps its data on server a; moving it to worker.example is not supported. Back up its volumes, remove the app with its volumes, then deploy it on worker.example and restore") {
+			t.Fatal("PublicMessage accepts a dotted proposed server")
+		}
+	})
+}
+
 // placedCompose is composeApp with servers a to d and the app placed by place.
 func placedCompose(place *manifest.Placement) manifest.Manifest {
 	m := composeApp(true)

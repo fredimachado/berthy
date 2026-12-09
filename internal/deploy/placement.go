@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"kedgr/internal/dockername"
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
 )
@@ -316,17 +317,20 @@ func placementRefusal(r Refusal) bool {
 }
 
 // dataMessage is the text of a refusal that keeps an app's data on the server that holds it (S35-12), or that will not
-// use a volume a server's node cannot show to be Kedgr's. APP, SERVER, FROM and TO are manifest identifiers and VOLUME a
-// scoped Docker volume name, each checked before it goes into the text.
-var dataMessage = regexp.MustCompile(`^app [a-z0-9][a-z0-9_-]{0,62}( keeps its data on server [a-z0-9][a-z0-9_-]{0,62}; moving it to [a-z0-9][a-z0-9_-]{0,62} is not supported\. Back up its volumes, remove the app with its volumes, then deploy it on [a-z0-9][a-z0-9_-]{0,62} and restore|: volume [a-z0-9][a-z0-9_.-]{0,254} on server [a-z0-9][a-z0-9_-]{0,62} was not created by Kedgr and may hold (this app's data; Kedgr will not place the app on [a-z0-9][a-z0-9_-]{0,62}|data; Kedgr will not mount it)\. Give the app's volume a new name in the manifest and copy the data into it by hand; see "Copy an unlabelled volume into a Kedgr volume" in the user guide)$`)
+// use a volume a server's node cannot show to be Kedgr's. Each name follows its own domain, checked before it goes into
+// the text: APP and the proposed server TO are manifest identifiers, FROM and the server of a volume are servers the
+// inventory names (resolvedServer), and VOLUME is a scoped Docker volume name (dockername).
+var dataMessage = regexp.MustCompile(`^app [a-z0-9][a-z0-9_-]{0,62}( keeps its data on server [A-Za-z0-9][A-Za-z0-9._-]{0,252}; moving it to [a-z0-9][a-z0-9_-]{0,62} is not supported\. Back up its volumes, remove the app with its volumes, then deploy it on [a-z0-9][a-z0-9_-]{0,62} and restore|: volume [a-zA-Z0-9][a-zA-Z0-9_.-]{0,127} on server [A-Za-z0-9][A-Za-z0-9._-]{0,252} was not created by Kedgr and may hold (this app's data; Kedgr will not place the app on [a-z0-9][a-z0-9_-]{0,62}|data; Kedgr will not mount it)\. Give the app's volume a new name in the manifest and copy the data into it by hand; see "Copy an unlabelled volume into a Kedgr volume" in the user guide)$`)
 
-var volumeName = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,254}$`)
+// resolvedServer is the grammar of a server name ServerNames gives: a kedgr.server label, a node hostname, or a Swarm
+// node ID or its prefix. serverMessage accepts the same names.
+var resolvedServer = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$`)
 
 // unlabelledHint is what an unlabelled-volume refusal tells the operator to do.
 const unlabelledHint = `. Give the app's volume a new name in the manifest and copy the data into it by hand; see "Copy an unlabelled volume into a Kedgr volume" in the user guide`
 
 func refuseMove(app, from, to string) error {
-	if !placementName.MatchString(from) || !placementName.MatchString(to) {
+	if !resolvedServer.MatchString(from) || !placementName.MatchString(to) {
 		return errPlacementCheck
 	}
 	return Refusal("app " + app + " keeps its data on server " + from + "; moving it to " + to + " is not supported. Back up its volumes, remove the app with its volumes, then deploy it on " + to + " and restore")
@@ -342,11 +346,11 @@ func (pc placementView) volumeStays(ctx context.Context, app, name string, where
 	if !pinned || len(pc.nodes) < 2 {
 		return nil
 	}
-	if !volumeName.MatchString(name) || !placementName.MatchString(to.Server) {
+	if !dockername.Valid(name) || !placementName.MatchString(to.Server) {
 		return errPlacementCheck
 	}
 	for _, s := range pc.servers() {
-		if !placementName.MatchString(s) {
+		if !resolvedServer.MatchString(s) {
 			return errPlacementCheck
 		}
 		h, err := pc.host(ctx, s)
