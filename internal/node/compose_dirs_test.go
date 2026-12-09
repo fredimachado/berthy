@@ -262,8 +262,9 @@ func TestComposeRefusesAProjectEntryThatIsNotADirectory(t *testing.T) {
 	}
 }
 
-// An install makes the request's files the project's directory, as an up does, without running Compose: the project is
-// Kedgr's afterwards and a restart runs in it. It replaces a previous directory whole (4d review F7).
+// An install makes the request's files the project's directory, as an up does, after a Compose validation that starts
+// nothing: the project is Kedgr's afterwards and a restart runs in it. It replaces a previous directory whole (4d review
+// F7, r2 F14).
 func TestComposeInstallMakesTheProjectRestartable(t *testing.T) {
 	root := t.TempDir()
 	docker := newFakeDocker(t)

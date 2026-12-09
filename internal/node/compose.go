@@ -191,7 +191,7 @@ func dirsOf(root, project string) projectDirs {
 // The Compose root's entries, for a project P (plan 4d):
 //
 //   - P is the project's directory. It is committed when it holds the regular file nodeproto.ComposeCommitMarker, which
-//     the node writes, through a rename, only after Compose up exits 0 in it (or an install's config does). Only a
+//     the node writes, through a rename, only after Compose up exits 0 in it (or an install's validation passes). Only a
 //     committed P makes P's objects Kedgr's on this node (scope.go) or lets a restart, a ps or a down run in it; the
 //     directory's name and presence alone say nothing. A P without the marker is a candidate an up has not finished.
 //     A symlink or any other entry at P is refused before anything runs, and an Lstat error other than not-exist is a
@@ -265,7 +265,7 @@ func (n *node) runCompose(ctx context.Context, req composeRequest) (result nodep
 	return result, nil
 }
 
-// up installs req's files as the candidate P and runs Compose up there; an install runs config there instead, which
+// up installs req's files as the candidate P and runs Compose up there; an install runs ComposeValidate there instead, which
 // starts nothing. The candidate commits when that run exits 0; any other ending removes it and puts P.prev back, or, for
 // a first up, leaves no directory.
 func (n *node) up(ctx context.Context, req composeRequest, d projectDirs, deployed bool) (result nodeproto.ComposeResult, err error) {
