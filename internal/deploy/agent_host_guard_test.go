@@ -27,7 +27,6 @@ var agentHostCallers = map[string]int{
 	"Controller.HandoffVolumeIntact": 1,
 	"Controller.PurgeHandoff":        1,
 	"Controller.cleanRestore":        1,
-	"Controller.composeExecTarget":   1,
 	"Controller.composePins":         1,
 	"Controller.composeReady":        1,
 	"Controller.composeWorkloads":    2,

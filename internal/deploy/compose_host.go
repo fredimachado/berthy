@@ -47,6 +47,28 @@ func (a agentCompose) RunCompose(ctx context.Context, r engine.ComposeRun) ([]by
 // on the agent's server, runs on the agent's server; one on another server runs through that server's Host. A failed
 // lookup is returned as it is, with its 4b text; a Host that cannot run Compose is errComposeUnavailable.
 func (c *Controller) composeOn(ctx context.Context, m manifest.Manifest, app string) (composeSite, error) {
+	site, err := c.dockerSite(ctx, m, app)
+	if err != nil || !site.remote {
+		return site, err
+	}
+	// A server whose node is one protocol behind serves no Compose: refuse with its text before any command runs there.
+	if behind, ok := site.host.(interface{ ComposeRefusal() error }); ok {
+		if err := behind.ComposeRefusal(); err != nil {
+			return composeSite{}, serverRefusal(err)
+		}
+	}
+	h, ok := site.host.(composeHost)
+	if !ok {
+		return composeSite{}, errComposeUnavailable
+	}
+	site.composeHost = h
+	return site, nil
+}
+
+// dockerSite is composeOn's site for the Docker reads of app's project alone, such as an exec's, which runs no Compose
+// command: a server whose node is one protocol behind still serves Docker, so it is not refused. On a registered server
+// the site has no composeHost; only composeOn's runs Compose.
+func (c *Controller) dockerSite(ctx context.Context, m manifest.Manifest, app string) (composeSite, error) {
 	project := m.ComposeProject(c.Environment, app)
 	agent := c.agentSite(project)
 	switch m.RoleWhere(app, "").(type) {
@@ -62,17 +84,7 @@ func (c *Controller) composeOn(ctx context.Context, m manifest.Manifest, app str
 		agent.server = server
 		return agent, nil
 	}
-	// A server whose node is one protocol behind serves no Compose: refuse with its text before any command runs there.
-	if behind, ok := found.(interface{ ComposeRefusal() error }); ok {
-		if err := behind.ComposeRefusal(); err != nil {
-			return composeSite{}, serverRefusal(err)
-		}
-	}
-	h, ok := found.(composeHost)
-	if !ok {
-		return composeSite{}, errComposeUnavailable
-	}
-	return composeSite{composeHost: h, host: found, remote: true, server: server, stage: nodeproto.ComposeStageDir(project), dir: nodeproto.ComposeDir(project), root: nodeproto.ComposeRoot}, nil
+	return composeSite{host: found, remote: true, server: server, stage: nodeproto.ComposeStageDir(project), dir: nodeproto.ComposeDir(project), root: nodeproto.ComposeRoot}, nil
 }
 
 // agentSite is the agent's server as a project's site.

@@ -882,12 +882,14 @@ func (c *Controller) execTarget(ctx context.Context, req Request) (execTarget, e
 }
 
 // composeExecTarget is the container a Compose app's exec runs in: the running container of the named service, or of the
-// app's only service. It is chosen by the rule scheduled jobs use. The target names the service of that container.
+// app's only service, on the app's server (dockerSite). It is chosen by the rule scheduled jobs use. The target names the
+// service of that container. A list that gets no answer from the app's server fails with that server's text.
 func (c *Controller) composeExecTarget(ctx context.Context, m manifest.Manifest, req Request) (execTarget, error) {
-	h, err := c.agentHost()
+	site, err := c.dockerSite(ctx, m, req.App)
 	if err != nil {
 		return execTarget{}, err
 	}
+	h := site.host
 	d, ok := h.(composeContainersEngine)
 	if _, exec := h.(execEngine); !ok || !exec {
 		return execTarget{}, errors.New("exec unavailable")
@@ -895,7 +897,7 @@ func (c *Controller) composeExecTarget(ctx context.Context, m manifest.Manifest,
 	project := m.ComposeProject(c.Environment, req.App)
 	containers, err := d.ComposeContainers(ctx, project)
 	if err != nil {
-		return execTarget{}, errors.New("container inspection failed")
+		return execTarget{}, site.failure(err, errors.New("container inspection failed"))
 	}
 	id, err := jobs.PickComposeContainer(containers, req.Service)
 	switch {

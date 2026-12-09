@@ -815,3 +815,64 @@ func TestRemoteComposeUpStoresTheFixedDiagnostic(t *testing.T) {
 		})
 	}
 }
+
+// execHost is a server's readsHost that also runs exec.
+type execHost struct{ readsHost }
+
+func (execHost) Exec(context.Context, string, []string) (engine.ExecResult, error) {
+	return engine.ExecResult{}, nil
+}
+
+// behindExecHost is b's Host when b's node is one protocol behind: it refuses Compose and still runs exec, which is Docker.
+type behindExecHost struct{ behindHost }
+
+func (behindExecHost) Exec(context.Context, string, []string) (engine.ExecResult, error) {
+	return engine.ExecResult{}, nil
+}
+
+// An exec into a Compose app placed on b runs in b's container, found on b's Docker, never in the agent's. When b cannot
+// be reached, at its lookup or when its container list gets no answer, the exec fails with b's text, never the agent's
+// "no running container". A node one protocol behind still serves the exec: it is Docker, not Compose (4d).
+func TestComposeExecRunsOnTheAppsServer(t *testing.T) {
+	runner := &fakeCompose{config: configOne, hashes: hashOne}
+	c, calls, m := remoteComposeController(t, runner)
+	hs := c.Hosts.(networkHosts)
+	docker := map[string]*composeDocker{}
+	for _, server := range []string{"a", "b"} {
+		h := hs.by[server].(networkHost)
+		docker[server] = newComposeDocker()
+		h.composeDocker = docker[server]
+		hs.by[server] = execHost{readsHost{h, calls}}
+	}
+	if got := admitAndDrain(t, c, composeReq("deploy", composeFileOne, m)); got.State != "succeeded" {
+		t.Fatalf("deploy: %s %q", got.State, got.Err)
+	}
+	// The agent's server runs a container of the same project and service: an exec that looked there would find it.
+	docker["a"].containers = []engine.ComposeContainer{{ID: "a-db-1", Service: "database", State: "running"}}
+	docker["b"].containers = []engine.ComposeContainer{{ID: "b-db-1", Service: "database", State: "running"}}
+	req := Request{DeployRequest: api.DeployRequest{App: "db", Command: []string{"sh"}}}
+	target, err := c.execTarget(context.Background(), req)
+	if err != nil || target.container != "b-db-1" || target.name != m.ComposeProject(c.Environment, "db")+"/database" {
+		t.Fatalf("exec target %+v: %v, want b's container", target, err)
+	}
+	if h, ok := target.host.(execHost); !ok || h.server != "b" {
+		t.Fatalf("exec host %+v, want b's", target.host)
+	}
+	b := hs.by["b"].(execHost)
+	hs.by["b"] = behindExecHost{behindHost(b)}
+	if target, err := c.execTarget(context.Background(), req); err != nil || target.container != "b-db-1" {
+		t.Fatalf("exec target on a node one protocol behind %+v: %v, want b's container", target, err)
+	}
+	hs.by["b"] = b
+	const want = "server b is unreachable"
+	calls.mu.Lock()
+	calls.failing = map[string]bool{"b ComposeContainers": true}
+	calls.mu.Unlock()
+	if target, err := c.execTarget(context.Background(), req); errText(err) != want {
+		t.Fatalf("exec target with b's list unanswered %+v: %v, want %q", target, err, want)
+	}
+	hs.fault["b"] = &engine.ServerError{Server: "b", Fault: engine.ServerUnreachable}
+	if target, err := c.execTarget(context.Background(), req); errText(err) != want {
+		t.Fatalf("exec target with b unreachable %+v: %v, want %q", target, err, want)
+	}
+}
