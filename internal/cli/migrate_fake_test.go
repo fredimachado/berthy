@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"kedgr/internal/agentclient"
 	"kedgr/internal/api"
@@ -193,6 +194,11 @@ func (f *fakeMoveAgent) serve(w http.ResponseWriter, r *http.Request, key string
 		w.Write([]byte(f.statusBody)) //nolint:errcheck // The client reports a broken answer.
 	case key == "GET handoff":
 		out := f.row
+		if out.Phase != "" && out.Since == nil {
+			// The agent sends since with every row it holds.
+			since := time.Unix(1, 0).UTC()
+			out.Since = &since
+		}
 		out.Apps = append([]api.HandoffAppStatus{}, f.row.Apps...)
 		if r.URL.RawQuery == "running=1" && starting {
 			for i := range out.Apps {

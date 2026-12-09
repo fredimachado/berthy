@@ -41,6 +41,23 @@ func newParkedCleanupHarness(t *testing.T, last bool) *parkedCleanupHarness {
 	return h
 }
 
+// srcRow makes the source hold a row as the agent writes it: from the source to the new server, with a receipt on a moved
+// source and a completion on a cleared one (internal/agent/handoff.go under the handoff table's CHECKs). The fake adds
+// since.
+func (h *parkedCleanupHarness) srcRow(side, phase, attempt string) {
+	h.src.locked(func() {
+		r := &h.src.row
+		r.Phase, r.Side, r.Attempt, r.From, r.To = phase, side, attempt, h.src.addr(), h.agent.addr()
+		r.Receipt, r.Completed = "", false
+		switch phase {
+		case "moved":
+			r.Receipt = "cmVjZWlwdA=="
+		case "cleared":
+			r.Completed = true
+		}
+	})
+}
+
 // noPosts checks that neither agent was asked to change anything.
 func (h *parkedCleanupHarness) noPosts() {
 	h.t.Helper()
@@ -72,7 +89,9 @@ func TestCleanupRemovesAGivenUpParkedCopy(t *testing.T) {
 		for name, row := range sources {
 			t.Run(fmt.Sprintf("last=%v %s", last, name), func(t *testing.T) {
 				h := newParkedCleanupHarness(t, last)
-				h.src.locked(func() { h.src.row.Phase, h.src.row.Side, h.src.row.Attempt = row.Phase, row.Side, row.Attempt })
+				if row.Phase != "" {
+					h.srcRow(row.Side, row.Phase, row.Attempt)
+				}
 				code, r := h.run()
 				if code != 0 {
 					t.Fatalf("exit %d: %s", code, failure(r))
@@ -130,7 +149,7 @@ func TestCleanupRefusesAParkedCopyItsSourceStillHolds(t *testing.T) {
 	}
 	for _, phase := range []string{"stopping", "parked", "moved", "cleared"} {
 		cases = append(cases, tc{"the source is " + phase, func(h *parkedCleanupHarness) {
-			h.src.locked(func() { h.src.row.Phase, h.src.row.Side, h.src.row.Attempt = phase, "source", cleanupAttempt })
+			h.srcRow("source", phase, cleanupAttempt)
 		}, cleanupMoveOpen})
 	}
 	for _, c := range cases {
@@ -164,6 +183,9 @@ func TestCleanupRefusesAMalformedSourceAnswer(t *testing.T) {
 		"a no-row answer with from": `{"from":"10.0.0.1:7710","key_id":"c42f09266aabacab","caller":{"scope":"admin"}}`,
 		// The agent sets completed, since and receipt only from a row it holds (R472-F1).
 		"a completed no-row answer": `{"completed":true,"key_id":"c42f09266aabacab","caller":{"scope":"admin"}}`,
+		// The state cannot hold a cleared row without its completion (R472-F7).
+		"a cleared source of another attempt, not completed": `{"phase":"cleared","side":"source","attempt":"` + otherAttempt +
+			`","from":"10.0.0.1:7710","to":"10.0.0.2:7710","since":"2026-12-09T10:00:00Z","key_id":"c42f09266aabacab","caller":{"scope":"admin"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newParkedCleanupHarness(t, false)
@@ -185,7 +207,8 @@ func TestParseSourceMove(t *testing.T) {
 	const key = "c42f09266aabacab"
 	since := time.Unix(1, 0)
 	row := func(side, phase, attempt string) api.HandoffStatus {
-		return api.HandoffStatus{Side: side, Phase: phase, Attempt: attempt, Since: &since, KeyID: key, Caller: admin}
+		return api.HandoffStatus{Side: side, Phase: phase, Attempt: attempt, From: "10.0.0.1:7710", To: "10.0.0.2:7710", Since: &since,
+			KeyID: key, Caller: admin}
 	}
 	receipt := func(st *api.HandoffStatus) { st.Receipt = "cmVjZWlwdA==" }
 	completed := func(st *api.HandoffStatus) { st.Completed = true }
@@ -202,17 +225,22 @@ func TestParseSourceMove(t *testing.T) {
 		gaveUp bool // of cleanupAttempt
 	}{
 		{"no row", api.HandoffStatus{KeyID: key, Caller: admin}, true, true},
+		// One accepted answer per pair the agent writes (internal/agent/handoff.go under the handoff table's CHECKs).
 		{"source stopping", row("source", "stopping", cleanupAttempt), true, false},
 		{"source parked", row("source", "parked", cleanupAttempt), true, false},
-		{"source moved", row("source", "moved", cleanupAttempt), true, false},
-		{"source cleared", row("source", "cleared", cleanupAttempt), true, false},
+		{"source moved", with(row("source", "moved", cleanupAttempt), receipt), true, false},
+		{"source moved, completed", with(row("source", "moved", cleanupAttempt), receipt, completed), true, false},
+		{"source cleared, completed", with(row("source", "cleared", cleanupAttempt), completed), true, false},
 		{"source restoring", row("source", "restoring", cleanupAttempt), true, true},
-		{"source parked, another attempt", row("source", "parked", otherAttempt), true, true},
-		{"source restoring, another attempt", row("source", "restoring", otherAttempt), true, true},
-		{"target parked, another attempt", row("target", "parked", otherAttempt), true, true},
-		{"target arrived, another attempt", row("target", "arrived", otherAttempt), true, true},
 		{"target parked, this attempt", row("target", "parked", cleanupAttempt), true, false},
 		{"target arrived, this attempt", row("target", "arrived", cleanupAttempt), true, false},
+		{"target arrived, completed, this attempt", with(row("target", "arrived", cleanupAttempt), completed), true, false},
+		{"source parked, another attempt", row("source", "parked", otherAttempt), true, true},
+		{"source restoring, another attempt", row("source", "restoring", otherAttempt), true, true},
+		{"source cleared, completed, another attempt", with(row("source", "cleared", otherAttempt), completed), true, true},
+		{"target parked, another attempt", row("target", "parked", otherAttempt), true, true},
+		{"target arrived, completed, another attempt", with(row("target", "arrived", otherAttempt), completed), true, true},
+		// Pairs and fields the agent never writes.
 		{"target restoring", row("target", "restoring", cleanupAttempt), false, false},
 		{"target cleared", row("target", "cleared", cleanupAttempt), false, false},
 		{"source arrived", row("source", "arrived", cleanupAttempt), false, false},
@@ -221,7 +249,7 @@ func TestParseSourceMove(t *testing.T) {
 		{"a side without a phase", row("source", "", cleanupAttempt), false, false},
 		{"a malformed attempt", row("source", "parked", "xyz"), false, false},
 		{"no attempt", row("source", "parked", ""), false, false},
-		{"a no-row answer with an attempt", row("", "", cleanupAttempt), false, false},
+		{"a no-row answer with an attempt", api.HandoffStatus{Attempt: cleanupAttempt, KeyID: key, Caller: admin}, false, false},
 		{"a no-row answer with to", api.HandoffStatus{To: "10.0.0.2:7710", KeyID: key, Caller: admin}, false, false},
 		{"a malformed key ID", api.HandoffStatus{KeyID: "C42F09266AABACAB", Caller: admin}, false, false},
 		{"an agent caller", api.HandoffStatus{KeyID: key, Caller: api.HandoffCaller{Scope: "admin", Agent: true}}, false, false},
@@ -231,10 +259,6 @@ func TestParseSourceMove(t *testing.T) {
 		{"a no-row answer with since", api.HandoffStatus{Since: &since, KeyID: key, Caller: admin}, false, false},
 		{"a completed no-row answer", api.HandoffStatus{Completed: true, KeyID: key, Caller: admin}, false, false},
 		{"a no-row answer with a receipt", api.HandoffStatus{Receipt: "cmVjZWlwdA==", KeyID: key, Caller: admin}, false, false},
-		{"a moved source with a receipt", with(row("source", "moved", cleanupAttempt), receipt), true, false},
-		{"a completed moved source", with(row("source", "moved", cleanupAttempt), receipt, completed), true, false},
-		{"a completed cleared source", with(row("source", "cleared", cleanupAttempt), completed), true, false},
-		{"a completed arrived target, another attempt", with(row("target", "arrived", otherAttempt), completed), true, true},
 		{"a receipt on a parked source", with(row("source", "parked", cleanupAttempt), receipt), false, false},
 		{"a receipt on a cleared source", with(row("source", "cleared", cleanupAttempt), receipt, completed), false, false},
 		{"a receipt on a restoring source", with(row("source", "restoring", cleanupAttempt), receipt), false, false},
@@ -242,6 +266,13 @@ func TestParseSourceMove(t *testing.T) {
 		{"a completed parked source", with(row("source", "parked", cleanupAttempt), completed), false, false},
 		{"a completed restoring source", with(row("source", "restoring", cleanupAttempt), completed), false, false},
 		{"a completed parked target", with(row("target", "parked", otherAttempt), completed), false, false},
+		// Fields a row always carries (R472-F7): a cleared source holds a completion, a moved source a receipt, and every row
+		// its since, from and to.
+		{"a cleared source, not completed", row("source", "cleared", otherAttempt), false, false},
+		{"a moved source with no receipt", row("source", "moved", otherAttempt), false, false},
+		{"a row with no since", with(row("source", "parked", otherAttempt), func(st *api.HandoffStatus) { st.Since = nil }), false, false},
+		{"a row with no from", with(row("source", "parked", otherAttempt), func(st *api.HandoffStatus) { st.From = "" }), false, false},
+		{"a row with no to", with(row("source", "parked", otherAttempt), func(st *api.HandoffStatus) { st.To = "" }), false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			move, ok := parseSourceMove(tc.st)

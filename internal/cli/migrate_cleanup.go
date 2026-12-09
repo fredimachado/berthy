@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 
 	"kedgr/internal/agentclient"
@@ -55,29 +54,33 @@ type sourceMove struct {
 	side, phase, attempt string
 }
 
-// parseSourceMove accepts only an answer the agent writes (internal/agent/handoff.go): its key ID and the admin caller,
-// with either no row (phase, side, attempt, from, to, since and receipt all empty, not completed) or a row of a valid
-// attempt in a known pair, a source stopping, parked, moved, cleared or restoring, or a target parked or arrived, with a
-// receipt only on a moved source and completed only where the state can hold a completion. Anything else, including {} and null,
-// which decode to the zero value, is refused (plan-472 F1).
+// parseSourceMove accepts only an answer the agent can write (internal/agent/handoff.go:60-74 under the handoff table's
+// CHECKs, internal/state/schema.go:79-90). Every field of a row is checked, the required ones as well as the forbidden
+// ones; anything else, including {} and null, which decode to the zero value, is refused (plan-472 F1, R472-F1, R472-F7).
 func parseSourceMove(st api.HandoffStatus) (sourceMove, bool) {
 	if !setup.ValidKeyID(st.KeyID) || st.Caller.Scope != "admin" || st.Caller.Agent {
 		return sourceMove{}, false
 	}
-	if st.Phase == "" && st.Side == "" && st.Attempt == "" && st.From == "" && st.To == "" {
-		// The agent sets since, completed and receipt only from a row it holds (R472-F1).
-		return sourceMove{}, st.Since == nil && !st.Completed && st.Receipt == ""
+	if st.Phase == "" { // no row: every row field is absent
+		return sourceMove{}, st.Side == "" && st.Attempt == "" && st.From == "" && st.To == "" && st.Since == nil && st.Receipt == "" &&
+			!st.Completed
 	}
-	source := st.Side == "source" && slices.Contains([]string{"stopping", "parked", "moved", "cleared", "restoring"}, st.Phase)
-	target := st.Side == "target" && (st.Phase == "parked" || st.Phase == "arrived")
-	if !setup.ValidMoveAttempt(st.Attempt) || !source && !target {
-		return sourceMove{}, false
+	// Which pairs carry a receipt, which may hold a completion, and which must (the schema's CHECKs on receipt, completion
+	// and phase 'cleared'). The agent sends a receipt on a moved source only, and always there; completed is true exactly
+	// when the row holds its completion.
+	type rule struct{ receipt, completion, needsCompletion bool }
+	rules := map[string]rule{
+		"source/stopping": {}, "source/parked": {}, "source/restoring": {},
+		"source/moved":   {receipt: true, completion: true},
+		"source/cleared": {completion: true, needsCompletion: true},
+		"target/parked":  {},
+		"target/arrived": {completion: true},
 	}
-	// The agent sends a receipt only for a moved source, and the state holds a completion only on a moved or cleared source
-	// or an arrived target (state.Handoff.Completed, the handoff table's checks).
-	moved := st.Side == "source" && st.Phase == "moved"
-	completable := moved || st.Side == "source" && st.Phase == "cleared" || st.Side == "target" && st.Phase == "arrived"
-	if st.Receipt != "" && !moved || st.Completed && !completable {
+	r, known := rules[st.Side+"/"+st.Phase]
+	ok := known && setup.ValidMoveAttempt(st.Attempt) && st.From != "" && st.To != "" && st.Since != nil &&
+		(st.Receipt != "") == r.receipt &&
+		(!st.Completed || r.completion) && (st.Completed || !r.needsCompletion)
+	if !ok {
 		return sourceMove{}, false
 	}
 	return sourceMove{row: true, side: st.Side, phase: st.Phase, attempt: st.Attempt}, true
