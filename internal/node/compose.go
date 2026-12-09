@@ -436,7 +436,9 @@ var errComposeSweep = errors.New("node cannot recover its Compose root")
 
 // sweepComposeRoot recovers every project with an entry in root, as the comment on runCompose says, before the node
 // serves. A project whose entry is not a directory is left as it is: every request for it is refused, and it is no
-// project of Kedgr's. Entries of no project stay.
+// project of Kedgr's. When that entry blocks putting a committed P.prev back, the sweep fails instead, with both kept:
+// the project's last good files must not stay out of reach while the node serves (4d review r3 F13). Entries of no
+// project stay.
 func sweepComposeRoot(root string) error {
 	// A root that is not there yet has nothing to recover; anything else at root that is not a directory is a fault, which
 	// a directory read on some systems would report as absence.
@@ -465,7 +467,14 @@ func sweepComposeRoot(root string) error {
 	}
 	var errs []error
 	for _, project := range slices.Sorted(maps.Keys(projects)) {
-		if err := recoverProject(dirsOf(root, project)); err != nil && !errors.Is(err, errComposeEntry) {
+		d := dirsOf(root, project)
+		err := recoverProject(d)
+		if errors.Is(err, errComposeEntry) {
+			if prev, perr := committed(d.prev); perr != nil || !prev {
+				continue
+			}
+		}
+		if err != nil {
 			errs = append(errs, err)
 		}
 	}

@@ -499,3 +499,30 @@ func TestComposeInstallRefusesWhatComposeRejects(t *testing.T) {
 func isConfig(call string) bool {
 	return slices.Contains(strings.Fields(call), "config") && !slices.Contains(strings.Fields(call), "up")
 }
+
+// An entry at P that is not a directory, standing alone, is no project of Kedgr's: the node starts and refuses each
+// request for it. When that entry stands in the way of putting a committed P.prev back, the node keeps both and does not
+// start, for the project's last good files would otherwise stay out of reach while it served (4d review r3 F13).
+func TestComposeRootWithAnEntryBlockingTheRestoreStopsTheNode(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "shop"), []byte("foreign"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	composeHandler(t, newFakeDocker(t), root)
+	seedProject(t, root, "shop.prev", true, "old.txt")
+	allow, err := nodeproto.NewAllowlist(nodeproto.Routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := File{Listen: "127.0.0.1:7711", DockerSocket: DefaultDockerSocket, TokenDigest: nodeproto.TokenDigest(testToken)}
+	h, err := Handler(f, allow, newFakeDocker(t).dial, fakeHost{}, engine.Compose{}, root)
+	if h != nil || !errors.Is(err, errComposeSweep) {
+		t.Fatalf("Handler: %v %v, want no handler and errComposeSweep", h, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "shop")); err != nil || string(b) != "foreign" {
+		t.Errorf("the entry at shop: %q %v, want it kept", b, err)
+	}
+	if ok, err := committed(filepath.Join(root, "shop.prev")); !ok || err != nil {
+		t.Errorf("shop.prev committed %t %v, want it kept whole", ok, err)
+	}
+}
