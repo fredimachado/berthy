@@ -123,9 +123,13 @@ func placementCluster(t *testing.T) (*Controller, *placementEngine, *placementHo
 	return c, e, hs
 }
 
-// placedManifest is dockerManifest with servers a to e, the web role placed by place, and its volumes.
+// placedManifest is dockerManifest with servers a to e, the web role placed by place, and its volumes. It sets no
+// deploy_timeout: a placement test waits for the operation's end, never for a deadline on the real clock.
 func placedManifest(place *manifest.Placement, servers bool, volumes ...string) manifest.Manifest {
 	m := dockerManifest(nil)
+	web := m.Apps["web"]
+	web.Deploy.DeployTimeout = ""
+	m.Apps["web"] = web
 	if servers {
 		m.Servers = map[string]manifest.Server{}
 		for _, s := range []string{"a", "b", "c", "d", "e"} {
@@ -144,6 +148,15 @@ func placedManifest(place *manifest.Placement, servers bool, volumes ...string) 
 func onServer(s string) *manifest.Placement { return &manifest.Placement{Server: &s} }
 func onLabels(l map[string]string) *manifest.Placement {
 	return &manifest.Placement{Labels: l}
+}
+
+// errText is err's text, or "" for no error, so a test compares a plan's refusal without dereferencing a plan that
+// passed.
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // deployPlaced plans, then runs, a deploy of m. Both answer the same refusal, or both pass.
@@ -242,7 +255,7 @@ func TestPlacementCheckIgnoresDrainedNodes(t *testing.T) {
 		c, e, _ := placementCluster(t)
 		e.nodes[1].Availability, e.nodes[1].State = tc.availability, tc.state
 		state, opErr, planErr := deployPlaced(t, c, "drained", placedManifest(onServer("b"), true))
-		if tc.passes != (planErr == nil && state == "succeeded") || !tc.passes && (planErr.Error() != refuse || opErr != refuse) {
+		if tc.passes != (planErr == nil && state == "succeeded") || !tc.passes && (errText(planErr) != refuse || opErr != refuse) {
 			t.Errorf("%s/%s: plan %v, deploy %s %q", tc.availability, tc.state, planErr, state, opErr)
 		}
 	}
