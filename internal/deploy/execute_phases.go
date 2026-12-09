@@ -277,6 +277,32 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 	return true
 }
 
+// ensureDeployVolumes creates the volumes of each role pinned to a registered server there, before any hook or service
+// change: a refusal leaves nothing changed but the volumes it created.
+func (c *Controller) ensureDeployVolumes(ctx context.Context, d *deployRun) bool {
+	req := d.prepared.Request
+	ctx = withHostScope(ctx)
+	for _, w := range d.work {
+		volumes := req.Manifest.RoleVolumes(req.App, w.intent.Role)
+		if _, pinned := req.Manifest.RoleWhere(req.App, w.intent.Role).(manifest.OnServer); !pinned || len(volumes) == 0 {
+			continue
+		}
+		h, server, err := c.roleHost(ctx, req.Manifest, req.App, w.intent.Role)
+		if err == nil {
+			err = c.ensureVolumes(ctx, h, server, req.Manifest, req.App, volumes)
+		}
+		if err != nil {
+			c.recordPreflight(ctx, d.opID, "remote volumes", err)
+			var refusal Refusal
+			if errors.As(err, &refusal) && PublicMessage(string(refusal)) {
+				d.outcome.Err = string(refusal)
+			}
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Controller) runDeployPre(ctx context.Context, d *deployRun) bool {
 	if d.rollback {
 		return true

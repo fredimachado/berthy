@@ -377,7 +377,7 @@ func (pc placementView) volumeStays(ctx context.Context, app, name string, where
 			// A cancelled check is cancelled, even when a scope refusal arrived before it ended.
 			return volumeFailure(ctx, s, err)
 		case errors.As(err, &status) && status.NotKedgrs && s == to.Server:
-			return Refusal("app " + app + ": volume " + name + " on server " + s + " was not created by Kedgr and may hold data; Kedgr will not mount it" + unlabelledHint)
+			return unlabelledVolume(app, name, s)
 		case errors.As(err, &status) && status.NotKedgrs:
 			return Refusal("app " + app + ": volume " + name + " on server " + s + " was not created by Kedgr and may hold this app's data; Kedgr will not place the app on " + to.Server + unlabelledHint)
 		case err != nil:
@@ -387,6 +387,11 @@ func (pc placementView) volumeStays(ctx context.Context, app, name string, where
 		}
 	}
 	return nil
+}
+
+// unlabelledVolume refuses to mount the volume on server, whose kedgr node refuses it as not Kedgr's: it may hold data.
+func unlabelledVolume(app, volume, server string) Refusal {
+	return Refusal("app " + app + ": volume " + volume + " on server " + server + " was not created by Kedgr and may hold data; Kedgr will not mount it" + unlabelledHint)
 }
 
 // composeDataStays refuses a Compose app placed on another server than the one its applied release ran on, in a cluster

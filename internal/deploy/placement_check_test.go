@@ -10,6 +10,7 @@ import (
 	"kedgr/internal/api"
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
 )
 
 // placementEngine is a positiveEngine in a cluster of nodes. It counts every change a deploy could make.
@@ -81,6 +82,17 @@ type volumeHost struct {
 	*placementEngine
 	server  string
 	volumes map[string]string
+}
+
+// CreateVolume records the create on this server, with its labels, and the volume then exists there.
+func (h volumeHost) CreateVolume(_ context.Context, name string, labels map[string]string) error {
+	h.record("create volume " + h.server + " " + name + " " + labels[scope.LabelProject] + "/" + labels[scope.LabelEnvironment])
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.volumes != nil {
+		h.volumes[name] = "yes"
+	}
+	return nil
 }
 
 func (h volumeHost) VolumeExists(_ context.Context, name string) (bool, error) {

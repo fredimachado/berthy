@@ -183,6 +183,9 @@ func (c *Controller) runDeploy(ctx context.Context, op state.Operation, actor Ac
 	if !c.prepareDeployRoles(ctx, &d, req, p) {
 		return d.outcome, planned
 	}
+	if !c.ensureDeployVolumes(ctx, &d) {
+		return d.outcome, planned
+	}
 	if !c.runDeployPre(ctx, &d) {
 		return d.outcome, planned
 	}

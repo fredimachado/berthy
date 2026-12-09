@@ -239,6 +239,57 @@ func (c *Controller) matchingHosts(ctx context.Context, where manifest.Where) (m
 	return hosts, nil
 }
 
+// errVolumeCreate is the answer when a registered server fails to create a volume Kedgr is about to mount there.
+const errVolumeCreate Refusal = "volume create failed on the app's server"
+
+// volumeMaker is the part of a registered server's Host that ensureVolumes needs.
+type volumeMaker interface {
+	VolumeExists(ctx context.Context, name string) (bool, error)
+	CreateVolume(ctx context.Context, name string, labels map[string]string) error
+}
+
+// ensureVolumes creates on server's Host, with Kedgr's labels, each of app's volumes, by manifest name, that it lacks
+// (S35-4). It runs before anything there mounts them: Swarm would create a missing volume unlabelled, and the server's
+// kedgr node then refuses it as not Kedgr's. A volume the node refuses that way is the 4b refusal; a cancelled check is
+// its cancellation. On the agent's server it does nothing, so a single-server deploy and existing volumes are unchanged.
+// The plan's signature takes no server or app; the server tells a remote Host and names it in a refusal, with the app.
+func (c *Controller) ensureVolumes(ctx context.Context, host Host, server string, m manifest.Manifest, app string, volumes []string) error {
+	hs := c.hosts()
+	if hs == nil {
+		return errHostsUnavailable
+	}
+	if server == hs.AgentServer() || len(volumes) == 0 {
+		return nil
+	}
+	v, ok := host.(volumeMaker)
+	if !ok {
+		return errPlacementCheck
+	}
+	for _, volume := range volumes {
+		name := m.VolumeName(c.Environment, volume)
+		exists, err := v.VolumeExists(ctx, name)
+		var status *engine.StatusError
+		var fault *engine.VolumeError
+		switch {
+		case errors.As(err, &fault) && fault.Fault == engine.VolumeCancelled:
+			return volumeFailure(ctx, server, err)
+		case errors.As(err, &status) && status.NotKedgrs:
+			return unlabelledVolume(app, name, server)
+		case err != nil:
+			return volumeFailure(ctx, server, err)
+		case exists:
+			continue
+		}
+		if err := v.CreateVolume(ctx, name, c.id().Labels()); err != nil {
+			if cause := ctx.Err(); cause != nil {
+				return cause
+			}
+			return errVolumeCreate
+		}
+	}
+	return nil
+}
+
 // soleHost is the agent's host when the cluster lists exactly one node; otherwise kedgr migrate is refused (plan §2.7).
 func (c *Controller) soleHost(ctx context.Context) (Host, error) {
 	err := c.withView(ctx, func(pc placementView) error {
