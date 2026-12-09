@@ -52,7 +52,9 @@ jobs:
             echo "SOCK=/var/run/docker.sock"
             echo "COMPOSE_BIN=$(docker info --format '{{range .ClientInfo.Plugins}}{{if eq .Name "compose"}}{{.Path}}{{end}}{{end}}')"
           } >> "$GITHUB_ENV"
-          mapfile -t scenarios < <(bash test/e2e/shard.sh "$SHARD" "$SHARDS" "$E2E_SCOPE")
+          selected=$(bash test/e2e/shard.sh "$SHARD" "$SHARDS" "$E2E_SCOPE")
+          test -n "$selected"
+          mapfile -t scenarios <<< "$selected"
           test "${#scenarios[@]}" -gt 0
           DOCKER_BIN=$(command -v docker) SOCK=/var/run/docker.sock bash test/e2e/ci-prepare.sh "${scenarios[@]}"
 
@@ -65,7 +67,9 @@ jobs:
         run: |
           shard_started=$(date +%s)
           echo "E2E_SHARD_STARTED=$shard_started" >> "$GITHUB_ENV"
-          mapfile -t scenarios < <(bash test/e2e/shard.sh "$SHARD" "$SHARDS" "$E2E_SCOPE")
+          selected=$(bash test/e2e/shard.sh "$SHARD" "$SHARDS" "$E2E_SCOPE")
+          test -n "$selected"
+          mapfile -t scenarios <<< "$selected"
           test "${#scenarios[@]}" -gt 0
           bash test/e2e/run.sh "${scenarios[@]}"
 
@@ -93,4 +97,3 @@ jobs:
         with:
           name: e2e-logs-${{ matrix.shard }}
           path: ~/berthy-e2e/harness/runs
-
