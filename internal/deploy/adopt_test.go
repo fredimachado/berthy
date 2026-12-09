@@ -79,10 +79,45 @@ func TestAdoptionPlanNamesInheritedFields(t *testing.T) {
 		`role web: entrypoint ["/entry","--serve"] is not in the manifest; the first deploy drops it (set roles.web.entrypoint to keep it)`,
 		`role web: hostname "handmade" is not in the manifest; the first deploy drops it`,
 		`role web: user "1000" is not in the manifest; the first deploy drops it (set roles.web.user to keep it)`,
-		`role web: placement {"Constraints":["node.role==manager"]} is not in the manifest; the first deploy drops it (set roles.web.placement to keep it)`,
+		`role web: placement {"Constraints":["node.role==manager"]} is not in the manifest; the first deploy drops it`,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("changes:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// Adoption always warns that the first deploy drops a live placement, and says that roles.X.placement keeps it only when
+// a manifest placement emits exactly those constraints: one kedgr.server equality, or equalities of node labels the
+// manifest accepts, each key once, and nothing else in the placement.
+func TestAdoptHintsPlacementOnlyWhenTheManifestCanKeepIt(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		placement map[string]any
+		hint      bool
+	}{
+		{"the node role", map[string]any{"Constraints": []any{"node.role==manager"}}, false},
+		{"a server", map[string]any{"Constraints": []any{"node.labels.kedgr.server==api1"}}, true},
+		{"node labels", map[string]any{"Constraints": []any{"node.labels.tier==db", "node.labels.zone==eu-1"}}, true},
+		{"a server and a label", map[string]any{"Constraints": []any{"node.labels.kedgr.server==api1", "node.labels.tier==db"}}, false},
+		{"a reserved label", map[string]any{"Constraints": []any{"node.labels.kedgr.zone==eu"}}, false},
+		{"an inequality", map[string]any{"Constraints": []any{"node.labels.tier!=db"}}, false},
+		{"one label twice", map[string]any{"Constraints": []any{"node.labels.tier==db", "node.labels.tier==web"}}, false},
+		{"a value the manifest refuses", map[string]any{"Constraints": []any{"node.labels.tier==api@blue"}}, false},
+		{"a server the manifest cannot name", map[string]any{"Constraints": []any{"node.labels.kedgr.server==API1"}}, false},
+		{"a preference too", map[string]any{"Constraints": []any{"node.labels.tier==db"}, "Preferences": []any{map[string]any{"Spread": map[string]any{"SpreadDescriptor": "node.labels.zone"}}}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			role := adoptionRole()
+			live := changedByHand(t, role, func(_, _, task map[string]any) { task["Placement"] = tc.placement })
+			got, err := planChanges(t, live, role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const hint = " (set roles.web.placement to keep it)"
+			if len(got) != 1 || !strings.HasPrefix(got[0], "role web: placement ") || !strings.Contains(got[0], " is not in the manifest; the first deploy drops it") || strings.HasSuffix(got[0], hint) != tc.hint {
+				t.Fatalf("changes %q, want one placement line with the hint %v", got, tc.hint)
+			}
+		})
 	}
 }
 

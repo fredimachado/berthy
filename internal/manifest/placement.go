@@ -181,6 +181,12 @@ func checkLabels(p *Problems, path string, labels map[string]string) {
 // accepts every node.labels.<key> that labelKey accepts.
 var labelValue = regexp.MustCompile(`^[A-Za-z0-9:\-_.*()?+\[\]\\^$|/]{1,128}$`)
 
+// PlacementLabelOK reports whether a placement's labels can hold key with value: a valid key outside kedgr.*, and a value
+// Swarm accepts.
+func PlacementLabelOK(key, value string) bool {
+	return labelKey.MatchString(key) && !strings.HasPrefix(key, "kedgr.") && labelValueOK(value)
+}
+
 // labelValueOK reports whether v is a placement label value Swarm accepts.
 func labelValueOK(v string) bool { return labelValue.MatchString(v) }
 

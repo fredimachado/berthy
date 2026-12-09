@@ -117,7 +117,7 @@ func specChanges(role string, live, desired json.RawMessage) []string {
 		switch {
 		case !produced:
 			line := fmt.Sprintf("role %s: %s %s is not in the manifest; the first deploy drops it", role, name, shownValue(f.value))
-			if key != "" {
+			if key != "" && (key != "placement" || keepablePlacement(f.value)) {
 				line += fmt.Sprintf(" (set roles.%s.%s to keep it)", role, key)
 			}
 			lines = append(lines, line)
@@ -232,6 +232,36 @@ func specFieldName(path []string) (name, key string) {
 		return "container label " + path[3], ""
 	}
 	return strings.Join(path, "."), ""
+}
+
+// keepablePlacement reports whether a live placement is one a manifest placement emits, so that roles.X.placement can keep
+// it: constraints alone, either one node.labels.kedgr.server equality naming a server, or equalities of node labels the
+// manifest accepts, each key once.
+func keepablePlacement(v any) bool {
+	p, _ := v.(map[string]any)
+	cs, _ := p["Constraints"].([]any)
+	if len(p) != 1 || len(cs) == 0 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, c := range cs {
+		s, _ := c.(string)
+		rest, ok := strings.CutPrefix(s, "node.labels.")
+		label, value, found := strings.Cut(rest, "==")
+		if !ok || !found || seen[label] {
+			return false
+		}
+		seen[label] = true
+		switch {
+		case label == "kedgr.server":
+			if len(cs) != 1 || !manifest.ValidServerName(value) {
+				return false
+			}
+		case !manifest.PlacementLabelOK(label, value):
+			return false
+		}
+	}
+	return true
 }
 
 // valueJSON is a field's value as compact JSON.
