@@ -63,6 +63,9 @@ type Server struct {
 	Availability string            `json:"availability"`
 	Tasks        int               `json:"tasks"`
 	Labels       map[string]string `json:"labels"`
+	// Node is how the server's kedgr node answers, one of agent (the agent's own server, which has none), current,
+	// behind (one protocol behind the agent), unregistered, unreachable, refused, mismatch and unsupported.
+	Node string `json:"node"`
 }
 
 type ClusterCheckState struct {

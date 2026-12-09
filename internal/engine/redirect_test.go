@@ -33,7 +33,7 @@ func TestRemoteClientsFollowNoRedirect(t *testing.T) {
 		h := newRemoteHost(Remote{NodeID: "n2", Token: nodeToken}, l.connect)
 		t.Cleanup(h.http.CloseIdleConnections)
 		ctx := t.Context()
-		if fault := h.hello(ctx, "n2"); fault != ServerUnreachable {
+		if _, fault := h.hello(ctx, "n2"); fault != ServerUnreachable {
 			t.Errorf("hello = %v, want ServerUnreachable", fault)
 		}
 		if _, err := h.Info(ctx); err == nil {

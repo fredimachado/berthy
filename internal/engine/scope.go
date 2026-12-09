@@ -159,11 +159,12 @@ func HostsOf(agent string, byName map[string]Host) (*Hosts, error) {
 // hello, once per call and never cached (a Resolver shares one lookup across a request), which must name that node and a
 // protocol this agent speaks; each other answer is a *ServerError with its fault.
 func (hs *Hosts) Host(ctx context.Context, server string) (Host, error) {
-	return hs.Resolver().host(ctx, server)
+	h, _, err := hs.Resolver().host(ctx, server)
+	return h, err
 }
 
-// nodeHost is Host for a server that is a node of names, ServerNames by node ID.
-func (hs *Hosts) nodeHost(ctx context.Context, server string, names map[string]string) (Host, error) {
+// nodeHost is Host for a server that is a node of names, ServerNames by node ID, and the protocol its node's hello named.
+func (hs *Hosts) nodeHost(ctx context.Context, server string, names map[string]string) (Host, int, error) {
 	nodeID, ok := "", false
 	for id, name := range names {
 		if name == server {
@@ -172,16 +173,17 @@ func (hs *Hosts) nodeHost(ctx context.Context, server string, names map[string]s
 		}
 	}
 	if !ok {
-		return nil, &UnknownServerError{Server: server}
+		return nil, 0, &UnknownServerError{Server: server}
 	}
 	remote := hs.remotes[nodeID]
 	if remote == nil {
-		return nil, &ServerError{Server: server, Fault: ServerUnregistered}
+		return nil, 0, &ServerError{Server: server, Fault: ServerUnregistered}
 	}
-	if fault := remote.hello(ctx, nodeID); fault != 0 {
-		return nil, &ServerError{Server: server, Fault: fault}
+	protocol, fault := remote.hello(ctx, nodeID)
+	if fault != 0 {
+		return nil, 0, &ServerError{Server: server, Fault: fault}
 	}
-	return remote, nil
+	return remote, protocol, nil
 }
 
 // Servers names every server, sorted: those whose Host the lookup holds itself, and every node of the cluster, registered
@@ -252,9 +254,10 @@ type Resolver struct {
 // resolved is one server's lookup, a failure included: a server a request could not reach stays unreached for the rest
 // of it. once runs the lookup.
 type resolved struct {
-	once sync.Once
-	h    Host
-	err  error
+	once     sync.Once
+	h        Host
+	protocol int // the protocol a registered server's hello named; 0 for a server whose Host the lookup holds itself
+	err      error
 }
 
 // Resolver starts the server lookups of one request. A caller makes one per request and drops it with the request.
@@ -264,6 +267,19 @@ func (hs *Hosts) Resolver() *Resolver {
 
 // Host is Hosts.Host for this request: the first lookup of a server decides its answer for the rest of the request.
 func (r *Resolver) Host(ctx context.Context, server string) (Host, error) {
+	f := r.lookup(ctx, server)
+	return f.h, f.err
+}
+
+// Protocol is the node protocol that a registered server's hello named, through the same lookup as Host: 0 for a server
+// whose Host the lookup holds itself, and Host's error for a server it cannot use.
+func (r *Resolver) Protocol(ctx context.Context, server string) (int, error) {
+	f := r.lookup(ctx, server)
+	return f.protocol, f.err
+}
+
+// lookup is the server's one lookup in this request, run by the first caller.
+func (r *Resolver) lookup(ctx context.Context, server string) *resolved {
 	r.mu.Lock()
 	f := r.found[server]
 	if f == nil {
@@ -271,18 +287,18 @@ func (r *Resolver) Host(ctx context.Context, server string) (Host, error) {
 		r.found[server] = f
 	}
 	r.mu.Unlock()
-	f.once.Do(func() { f.h, f.err = r.host(ctx, server) })
-	return f.h, f.err
+	f.once.Do(func() { f.h, f.protocol, f.err = r.host(ctx, server) })
+	return f
 }
 
 // host looks the server up.
-func (r *Resolver) host(ctx context.Context, server string) (Host, error) {
+func (r *Resolver) host(ctx context.Context, server string) (Host, int, error) {
 	if h, ok := r.hs.byName[server]; ok {
-		return h, nil
+		return h, 0, nil
 	}
 	names, err := r.all(ctx)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	return r.hs.nodeHost(ctx, server, names)
 }
