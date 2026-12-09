@@ -9,6 +9,8 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"kedgr/internal/engine"
 	"kedgr/internal/logctx"
@@ -56,6 +58,78 @@ func (c *ownNodeCluster) UpdateNode(ctx context.Context, id string, version uint
 	}
 	c.labels = s.Labels
 	return nil
+}
+
+// blockingNodeCluster is an ownNodeCluster that blocks during the read or during the update until its context ends or the
+// test releases it.
+type blockingNodeCluster struct {
+	*ownNodeCluster
+	during  string
+	release chan struct{}
+}
+
+func (c *blockingNodeCluster) wait(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.release:
+		return errors.New("released by the test")
+	}
+}
+
+func (c *blockingNodeCluster) OwnNode(ctx context.Context) (engine.NodeSnapshot, error) {
+	if c.during == "read" {
+		return engine.NodeSnapshot{}, c.wait(ctx)
+	}
+	return c.ownNodeCluster.OwnNode(ctx)
+}
+
+func (c *blockingNodeCluster) UpdateNode(ctx context.Context, id string, version uint64, spec json.RawMessage) error {
+	if c.during == "update" {
+		return c.wait(ctx)
+	}
+	return c.ownNodeCluster.UpdateNode(ctx, id, version, spec)
+}
+
+// A manager that never answers holds the agent's start for no longer than ownNodeTimeout, whether the read or the update
+// hangs: labeling returns at the deadline and logs its fixed failure text, and the agent goes on starting.
+func TestLabelOwnNodeGivesUpAtItsDeadline(t *testing.T) {
+	for _, during := range []string{"read", "update"} {
+		t.Run(during, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := &blockingNodeCluster{ownNodeCluster: &ownNodeCluster{labels: map[string]string{}, version: 1}, during: during, release: make(chan struct{})}
+				// The fake is released whatever happens, so a labeling that ignores its deadline fails the test instead of
+				// holding it.
+				defer close(c.release)
+				var out bytes.Buffer
+				ctx := logctx.With(t.Context(), slog.New(slog.NewJSONHandler(&out, nil)))
+				start := time.Now()
+				done := make(chan time.Duration, 1)
+				go func() {
+					LabelOwnNode(ctx, c, "api1")
+					done <- time.Since(start)
+				}()
+				select {
+				case elapsed := <-done:
+					if elapsed != ownNodeTimeout {
+						t.Errorf("labeling returned after %v, want its deadline %v", elapsed, ownNodeTimeout)
+					}
+				case <-time.After(2 * ownNodeTimeout):
+					t.Errorf("labeling did not return at its deadline %v", ownNodeTimeout)
+					return
+				}
+				var record struct {
+					Level, Msg, Server string
+				}
+				if err := json.Unmarshal(out.Bytes(), &record); err != nil {
+					t.Fatalf("log %q: %v", out.String(), err)
+				}
+				if record.Level != "WARN" || record.Msg != "cannot label the agent's server" || record.Server != "api1" {
+					t.Errorf("log %q, want one warning that names the server", out.String())
+				}
+			})
+		})
+	}
 }
 
 // labelLog runs LabelOwnNode and returns the messages it logged.
