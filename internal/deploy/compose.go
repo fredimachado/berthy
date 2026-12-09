@@ -1413,7 +1413,7 @@ func (c *Controller) waitCompose(ctx context.Context, project, dir string, upSta
 // waitComposeServices is waitCompose for the services in only, or every service when only is nil: a container of any other
 // service is set aside before it is inspected or judged, and its events wake no poll (review S4-F10).
 func (c *Controller) waitComposeServices(ctx context.Context, project, dir string, only []string, upStarted, deadline time.Time, budget time.Duration) error {
-	return c.waitComposeOn(ctx, composeSite{composeHost: agentCompose{c.Compose}, host: c.agentHostOr()}, project, dir, only, upStarted, deadline, budget)
+	return c.waitComposeOn(ctx, c.agentSite(project), project, dir, only, upStarted, deadline, budget)
 }
 
 // waitComposeOn is waitComposeServices on site, the app's server: ps runs there and its containers are inspected there.
@@ -1583,9 +1583,18 @@ func (c *Controller) composeNamesIn(ctx context.Context, dir string, req Request
 	return c.composeNamesAtWithLabels(ctx, dir, req.Manifest.ComposeProject(c.Environment, req.App), false, req.Manifest, req.App)
 }
 
-func (c *Controller) composeNamesAt(ctx context.Context, dir, project string, managedNetworksOnly bool) ([]state.Claim, error) {
-	claims, _, err := c.composeNamesAtWithLabels(ctx, dir, project, managedNetworksOnly, manifest.Manifest{}, "")
-	return claims, err
+// composeNamesOn reads the project's configuration in dir and its claims, with only the networks the project manages,
+// with config run on site, the project's server.
+func (c *Controller) composeNamesOn(ctx context.Context, site composeSite, dir, project string) ([]state.Claim, error) {
+	out, _, err := site.RunCompose(ctx, engine.ComposeRun{Project: project, Dir: dir, Command: engine.ComposeConfig{}})
+	if err != nil {
+		return nil, site.failure(err, errComposeConfig)
+	}
+	var cfg composeConfigFile
+	if json.Unmarshal(out, &cfg) != nil {
+		return nil, errComposeConfig
+	}
+	return composeConfigNames(project, cfg, true)
 }
 
 // composeNamesAtWithLabels reads the project's configuration and its claims. Unless managedNetworksOnly, it checks the

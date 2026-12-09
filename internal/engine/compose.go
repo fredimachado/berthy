@@ -60,8 +60,10 @@ type ComposeRestart struct{}
 // ComposePS is `ps --all --no-trunc --format json`.
 type ComposePS struct{}
 
-// ComposeDown is `down --remove-orphans`, and `--volumes` with Volumes.
-type ComposeDown struct{ Volumes bool }
+// ComposeDown is `down --remove-orphans`, and `--volumes` with Volumes. Forget marks the down of an app being removed: once
+// it exits 0, a kedgr node removes the project's directory, with its files and .env, as it does after a down --volumes.
+// It adds no flag: on the agent's own server, the removal deletes the agent's copy itself.
+type ComposeDown struct{ Volumes, Forget bool }
 
 // UpMode is how a ComposeUp treats what already runs.
 type UpMode int
@@ -122,7 +124,7 @@ func WireCommand(c ComposeCommand) (nodeproto.ComposeCommand, bool) {
 	case ComposePS:
 		return nodeproto.ComposeCommand{Kind: nodeproto.ComposeKindPS}, true
 	case ComposeDown:
-		return nodeproto.ComposeCommand{Kind: nodeproto.ComposeKindDown, Volumes: v.Volumes}, true
+		return nodeproto.ComposeCommand{Kind: nodeproto.ComposeKindDown, Volumes: v.Volumes, Forget: v.Forget}, true
 	}
 	return nodeproto.ComposeCommand{}, false
 }
@@ -136,7 +138,7 @@ func CommandOfWire(w nodeproto.ComposeCommand) (ComposeCommand, bool) {
 			return nil, false
 		}
 	}
-	if w.Kind != nodeproto.ComposeKindUp && w.Mode != "" || w.Kind != nodeproto.ComposeKindDown && w.Volumes {
+	if w.Kind != nodeproto.ComposeKindUp && w.Mode != "" || w.Kind != nodeproto.ComposeKindDown && (w.Volumes || w.Forget) {
 		return nil, false
 	}
 	plain := len(w.Services) == 0
@@ -157,7 +159,7 @@ func CommandOfWire(w nodeproto.ComposeCommand) (ComposeCommand, bool) {
 	case nodeproto.ComposeKindPS:
 		return ComposePS{}, plain
 	case nodeproto.ComposeKindDown:
-		return ComposeDown{Volumes: w.Volumes}, plain
+		return ComposeDown{Volumes: w.Volumes, Forget: w.Forget}, plain
 	}
 	return nil, false
 }

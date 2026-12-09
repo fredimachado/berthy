@@ -46,7 +46,7 @@ func (a agentCompose) RunCompose(ctx context.Context, r engine.ComposeRun) ([]by
 // lookup is returned as it is, with its 4b text; a Host that cannot run Compose is errComposeUnavailable.
 func (c *Controller) composeOn(ctx context.Context, m manifest.Manifest, app string) (composeSite, error) {
 	project := m.ComposeProject(c.Environment, app)
-	agent := composeSite{composeHost: agentCompose{c.Compose}, host: c.agentHostOr(), dir: c.composeDir(project)}
+	agent := c.agentSite(project)
 	switch m.RoleWhere(app, "").(type) {
 	case manifest.OnServer, manifest.OnLabels:
 	default:
@@ -65,6 +65,11 @@ func (c *Controller) composeOn(ctx context.Context, m manifest.Manifest, app str
 		return composeSite{}, errComposeUnavailable
 	}
 	return composeSite{composeHost: h, host: found, remote: true, server: server, stage: nodeproto.ComposeStageDir(project), dir: nodeproto.ComposeDir(project)}, nil
+}
+
+// agentSite is the agent's server as a project's site.
+func (c *Controller) agentSite(project string) composeSite {
+	return composeSite{composeHost: agentCompose{c.Compose}, host: c.agentHostOr(), dir: c.composeDir(project)}
 }
 
 // fault is the refusal of err, a failed call on the site: on a registered server, a call that got no answer leaves the

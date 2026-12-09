@@ -17,31 +17,27 @@ var agentHostCallers = map[string]int{
 	// The agent's own work, and the helpers that answer the agent's server.
 	"Controller.AgentHost":       1, // the agent's probe helper, host checks and df
 	"Controller.agentHostOr":     1,
-	"Controller.composeOn":       1, // a Compose app placed anywhere runs on the agent's server
+	"Controller.agentSite":       1, // a Compose project on the agent's server: placed anywhere or there, and the handoff's
 	"Controller.daemonLogDriver": 1, // the agent daemon's default log driver (R-O2)
 	"Controller.placedHost":      1, // Anywhere is the agent's server
 	"Controller.soleHost":        1, // a cluster of one server (plan section 2.7)
 
 	// Slice 4d: Compose, its networks and volumes on appHost; an image app's volumes on volumeHost; handoff on soleHost.
-	"Controller.GuardSecret":            3,
-	"Controller.HandoffVolumeIntact":    1,
-	"Controller.PurgeHandoff":           1,
-	"Controller.cleanRestore":           1,
-	"Controller.composeDownWithTargets": 2,
-	"Controller.composeExecTarget":      1,
-	"Controller.composePins":            1,
-	"Controller.composeReady":           1,
-	"Controller.composeWorkloads":       2,
-	"Controller.existingVolumes":        1,
-	"Controller.handoffOverride":        1,
-	"Controller.handoffVolumes":         1,
-	"Controller.projectNetworks":        1,
-	"Controller.removalCompose":         2,
-	"Controller.removeVolume":           1,
-	"Controller.restoreJob":             1,
-	"Controller.runComposeCommand":      1,
-	"Controller.waitContainersGone":     1,
-	"Controller.waitComposeServices":    1, // the wait of an app on the agent's server, which the wait tests drive
+	"Controller.GuardSecret":         3,
+	"Controller.HandoffVolumeIntact": 1,
+	"Controller.PurgeHandoff":        1,
+	"Controller.cleanRestore":        1,
+	"Controller.composeExecTarget":   1,
+	"Controller.composePins":         1,
+	"Controller.composeReady":        1,
+	"Controller.composeWorkloads":    2,
+	"Controller.existingVolumes":     1,
+	"Controller.handoffOverride":     1,
+	"Controller.handoffVolumes":      1,
+	"Controller.removeVolume":        1,
+	"Controller.restoreJob":          1,
+	"Controller.runComposeCommand":   1,
+	"Controller.waitContainersGone":  1,
 }
 
 // packageLevel names the uses in a package-level declaration, such as a var set to a method expression, which no function

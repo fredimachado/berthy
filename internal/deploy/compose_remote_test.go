@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	"kedgr/internal/api"
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
 	"kedgr/internal/nodeproto"
@@ -25,6 +27,9 @@ type composeCalls struct {
 	reads   []string
 	failing map[string]bool
 	dirs    map[string][]string // the run's Dir by command, for each server
+	// deployed holds each server that keeps the project's directory, as a kedgr node does: from an up until a down
+	// --volumes or a forget down that succeeds.
+	deployed map[string]bool
 }
 
 func (c *composeCalls) taken() []string {
@@ -59,7 +64,23 @@ func (r recordingRunner) Run(ctx context.Context, run engine.ComposeRun) ([]byte
 	}
 	r.calls.dirs[r.server+" "+command] = append(r.calls.dirs[r.server+" "+command], run.Dir)
 	r.calls.mu.Unlock()
-	return r.inner.Run(ctx, run)
+	stdout, stderr, err := r.inner.Run(ctx, run)
+	if err == nil {
+		r.calls.mu.Lock()
+		defer r.calls.mu.Unlock()
+		if r.calls.deployed == nil {
+			r.calls.deployed = map[string]bool{}
+		}
+		switch c := run.Command.(type) {
+		case engine.ComposeUp:
+			r.calls.deployed[r.server] = true
+		case engine.ComposeDown:
+			if c.Volumes || c.Forget {
+				delete(r.calls.deployed, r.server)
+			}
+		}
+	}
+	return stdout, stderr, err
 }
 
 // failingRunner fails every command: the agent's own Compose, which an app placed on b must never reach.
@@ -301,9 +322,17 @@ func (h readsHost) InspectContainer(ctx context.Context, id string) (engine.Cont
 }
 
 func (h readsHost) RunCompose(ctx context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
-	if _, ok := r.Command.(engine.ComposePS); ok {
+	switch r.Command.(type) {
+	case engine.ComposePS:
 		if err := h.read("ps"); err != nil {
 			return nil, nil, err
+		}
+	case engine.ComposeDown:
+		if h.calls.failing[h.server+" down"] {
+			h.calls.mu.Lock()
+			h.calls.runs = append(h.calls.runs, h.server+" down")
+			h.calls.mu.Unlock()
+			return nil, nil, fmt.Errorf("no answer: %w", engine.ErrTransport)
 		}
 	}
 	return h.networkHost.RunCompose(ctx, r)
@@ -357,6 +386,99 @@ func TestComposeReadsDockerStateOnTheAppsServer(t *testing.T) {
 			calls.mu.Unlock()
 			if want := slices.Sorted(slices.Values(tc.reads)); !slices.Equal(reads, want) {
 				t.Errorf("Docker reads %q, want %q", reads, want)
+			}
+		})
+	}
+}
+
+func (h readsHost) ProjectVolumes(ctx context.Context, project string) ([]string, error) {
+	if err := h.read("ProjectVolumes"); err != nil {
+		return nil, err
+	}
+	return h.composeDocker.ProjectVolumes(ctx, project)
+}
+
+func (h readsHost) ProjectNetworks(context.Context, string) ([]string, error) {
+	if err := h.read("ProjectNetworks"); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+// A Compose app placed on b is removed on b: down runs through b's Host, and the project's containers, volumes and
+// networks are read on b, never on the agent's Host. When b cannot be reached, at the lookup or when down gets no answer,
+// the removal fails with b's text and reports no success: no Compose command runs elsewhere, and the app stays applied
+// with its project files, so the removal can be repeated. A removal that succeeds deletes b's copy of the project's
+// files, .env included, though it keeps the volumes; a failed one keeps it (4d).
+func TestComposeRemoveRunsOnTheAppsServer(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		lookup  error  // b's Host lookup fails with it during the removal
+		failing string // the call on b that gets no answer
+		want    string // the removal's error, or "" for success
+		runs    []string
+	}{
+		{name: "b answers", runs: []string{"b config", "b down"}},
+		{name: "b cannot be reached", lookup: &engine.ServerError{Server: "b", Fault: engine.ServerUnreachable}, want: "server b is unreachable"},
+		{name: "down gets no answer", failing: "b down", want: "server b is unreachable", runs: []string{"b config", "b down"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &fakeCompose{config: configOne, hashes: hashOne}
+			c, calls, m := remoteComposeController(t, runner)
+			hs := c.Hosts.(networkHosts)
+			for _, server := range []string{"a", "b"} {
+				h := hs.by[server].(networkHost)
+				h.composeDocker = newComposeDocker()
+				hs.by[server] = readsHost{h, calls}
+			}
+			if got := admitAndDrain(t, c, composeReq("deploy", composeFileOne, m)); got.State != "succeeded" {
+				t.Fatalf("deploy: %s %q", got.State, got.Err)
+			}
+			calls.mu.Lock()
+			calls.runs, calls.reads = nil, nil
+			calls.failing = map[string]bool{tc.failing: true}
+			calls.mu.Unlock()
+			if tc.lookup != nil {
+				hs.fault["b"] = tc.lookup
+			}
+			op, _, err := admit(t, c, context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "remove", Kind: "remove", App: "db"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := waitOperation(t, c, op.ID)
+			if tc.want == "" && got.State != "succeeded" || tc.want != "" && (got.State != "failed" || got.Err != tc.want) {
+				t.Fatalf("remove: %s %q, want %q", got.State, got.Err, tc.want)
+			}
+			if runs := calls.taken(); !slices.Equal(runs, tc.runs) {
+				t.Errorf("Compose runs %q, want %q", runs, tc.runs)
+			}
+			calls.mu.Lock()
+			reads := slices.Clone(calls.reads)
+			calls.mu.Unlock()
+			for _, read := range reads {
+				if !strings.HasPrefix(read, "b ") {
+					t.Errorf("the removal read %q, not on b", read)
+				}
+			}
+			calls.mu.Lock()
+			kept := calls.deployed["b"]
+			calls.mu.Unlock()
+			if kept != (tc.want != "") {
+				t.Errorf("b keeps the project's directory: %t, want %t", kept, tc.want != "")
+			}
+			if tc.want == "" {
+				for _, read := range []string{"b ComposeContainers", "b ProjectVolumes", "b ProjectNetworks"} {
+					if !slices.Contains(reads, read) {
+						t.Errorf("Docker reads %q, want %q among them", reads, read)
+					}
+				}
+				return
+			}
+			if _, err := c.Store.Applied(context.Background(), "db"); err != nil {
+				t.Errorf("db must stay applied: %v", err)
+			}
+			if _, err := os.Stat(c.composeDir(m.ComposeProject(c.Environment, "db"))); err != nil {
+				t.Errorf("the project's files must stay: %v", err)
 			}
 		})
 	}

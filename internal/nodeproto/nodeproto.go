@@ -69,6 +69,7 @@ type ComposeCommand struct {
 	Services []string `json:"services,omitempty"` // hash only
 	Mode     string   `json:"mode,omitempty"`     // up only: replace, guarded or handoff
 	Volumes  bool     `json:"volumes,omitempty"`  // down only
+	Forget   bool     `json:"forget,omitempty"`   // down only: the app is removed, so its directory goes after an exit 0
 }
 
 // The kinds of ComposeCommand.

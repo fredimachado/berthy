@@ -187,8 +187,9 @@ func (n *node) runCompose(ctx context.Context, req composeRequest) (nodeproto.Co
 	case err != nil:
 		return nodeproto.ComposeResult{}, errComposeRun
 	}
-	if down, ok := req.command.(engine.ComposeDown); ok && down.Volumes {
-		// The project and its volumes are gone, so it is no longer Kedgr's here.
+	if down, ok := req.command.(engine.ComposeDown); ok && (down.Volumes || down.Forget) {
+		// The project and its volumes are gone, or the app is removed, so it is no longer Kedgr's here, and its files and
+		// .env do not outlive it.
 		if err := fsretry.RemoveAll(project); err != nil {
 			return nodeproto.ComposeResult{}, err
 		}

@@ -138,6 +138,7 @@ func TestComposeRequestIsStrict(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"mode on a down", body("shop", `{"kind":"down","mode":"replace"}`, file, "", "")},
 		{"volumes on an up", body("shop", `{"kind":"up","mode":"replace","volumes":true}`, file, "", "")},
+		{"forget on a ps", body("shop", `{"kind":"ps","forget":true}`, file, "", "")},
 		{"services on a ps", body("shop", `{"kind":"ps","services":["web"]}`, file, "", "")},
 		{"an unknown kind", body("shop", `{"kind":"build"}`, file, "", "")},
 		{"an up with no mode", body("shop", `{"kind":"up"}`, file, "", "")},
@@ -205,8 +206,9 @@ func TestComposeWithoutTheCLIIs503(t *testing.T) {
 
 // config and hash run in the stage directory and never make the project's directory, so planning claims nothing. up makes
 // it, mode 0700, from the request's files, and it stays after the request; the next up replaces it. A down keeps it; a down
-// --volumes that exits 0 removes it, which ends the project's ownership: the node then refuses a container of that
-// project. A failed down --volumes keeps it. restart and ps run in it, and answer "not deployed" without it (4d).
+// --volumes, or the forget down of an app's removal, that exits 0 removes it, which ends the project's ownership: the node
+// then refuses a container of that project. A failed one keeps it. restart and ps run in it, and answer "not deployed"
+// without it (4d).
 func TestComposeDirsAndOwnership(t *testing.T) {
 	root := t.TempDir()
 	docker := newFakeDocker(t)
@@ -285,6 +287,9 @@ func TestComposeDirsAndOwnership(t *testing.T) {
 	if r := run(nodeproto.ComposeCommand{Kind: "down", Volumes: true}); r.Exit != 3 || !exists(dir) {
 		t.Fatalf("failed down --volumes: %+v, directory kept %t", r, exists(dir))
 	}
+	if r := run(nodeproto.ComposeCommand{Kind: "down", Forget: true}); r.Exit != 3 || !exists(dir) {
+		t.Fatalf("failed forget down: %+v, directory kept %t", r, exists(dir))
+	}
 	if c := call(run(nodeproto.ComposeCommand{Kind: "up", Mode: "replace"})); !slices.Equal(c.Files, []string{".env", "compose.yaml"}) {
 		t.Errorf("the second up ran with %q, want its own files only", c.Files)
 	}
@@ -298,6 +303,14 @@ func TestComposeDirsAndOwnership(t *testing.T) {
 	call(run(nodeproto.ComposeCommand{Kind: "down", Volumes: true}))
 	if exists(dir) || owned() != http.StatusForbidden {
 		t.Fatalf("down --volumes kept the directory (%t) or the container (%d)", exists(dir), owned())
+	}
+	// Removing an app keeps its volumes and still deletes its files, .env included.
+	call(run(nodeproto.ComposeCommand{Kind: "up", Mode: "replace"}))
+	if c := call(run(nodeproto.ComposeCommand{Kind: "down", Forget: true})); slices.Contains(c.Args, "--volumes") {
+		t.Errorf("a forget down ran %q, want no --volumes", c.Args)
+	}
+	if exists(dir) || owned() != http.StatusForbidden {
+		t.Fatalf("a forget down kept the directory (%t) or the container (%d)", exists(dir), owned())
 	}
 	if code, result, body := runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: nodeproto.ComposeCommand{Kind: "down"}, NoFiles: true}); code != http.StatusOK || result.Exit != 0 || exists(dir) {
 		t.Fatalf("a down with no files: %d %s, directory %t", code, body, exists(dir))

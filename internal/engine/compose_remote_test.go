@@ -132,12 +132,12 @@ func TestRemoteComposeShipsTheProject(t *testing.T) {
 	}
 
 	node.answer = answerResult(nodeproto.ComposeResult{Exit: 3, Stdout: []byte("o"), Stderr: []byte("failed")})
-	_, stderr, err = h.RunCompose(t.Context(), ComposeRun{Project: "shop-test-db", Dir: t.TempDir(), Command: ComposeDown{}, NoFiles: true})
+	_, stderr, err = h.RunCompose(t.Context(), ComposeRun{Project: "shop-test-db", Dir: t.TempDir(), Command: ComposeDown{Forget: true}, NoFiles: true})
 	var exit *ComposeExitError
 	if !errors.As(err, &exit) || exit.Code != 3 || string(stderr) != "failed" {
 		t.Fatalf("a failed run: %q %v", stderr, err)
 	}
-	if last := node.requests()[1]; !last.NoFiles || len(last.Files) != 0 || !reflect.DeepEqual(last.Command, nodeproto.ComposeCommand{Kind: "down"}) {
+	if last := node.requests()[1]; !last.NoFiles || len(last.Files) != 0 || !reflect.DeepEqual(last.Command, nodeproto.ComposeCommand{Kind: "down", Forget: true}) {
 		t.Errorf("down request %+v", last)
 	}
 }
