@@ -3,6 +3,7 @@ package deploy
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -488,6 +489,13 @@ func (c *Controller) recordComposeUpFailure(ctx context.Context, opID string, re
 		for _, v := range vars {
 			if v.Sensitive {
 				values = append(values, []byte(v.Value))
+			}
+		}
+		// The registry auth up ran with is base64 of user:password, which the password alone does not match (R-S2).
+		for _, host := range sortedKeys(req.Manifest.Registries) {
+			reg := req.Manifest.Registries[host]
+			if _, value, err := c.Store.Secret(capCtx, reg.PasswordSecret); err == nil {
+				values = append(values, []byte(base64.StdEncoding.EncodeToString([]byte(reg.Username+":"+string(value)))))
 			}
 		}
 		id := scope.ID{Project: req.Manifest.Project, Environment: c.Environment}

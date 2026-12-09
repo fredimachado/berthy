@@ -487,7 +487,9 @@ func checkHostSendsExactlyTheRoutes(t *testing.T, rows []allowRow) {
 	}
 	var missing []string
 	for name := range hostMethods {
-		if !called[name] {
+		// RunCompose sends no Docker request: the node runs Compose itself at nodeproto.ComposePath, which
+		// TestRemoteComposeShipsTheProject and the node's Compose tests cover.
+		if !called[name] && name != "RunCompose" {
 			missing = append(missing, name)
 		}
 	}

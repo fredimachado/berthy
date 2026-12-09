@@ -13,7 +13,7 @@ import (
 
 // tokenSenders are the functions of internal/engine that build or write an HTTP request. TestRemoteRequestsCarryTheToken
 // calls each of them, so a new sender must join that test before it joins this list.
-var tokenSenders = []string{"(*client).get", "(*client).openEvents", "(*client).send", "(*client).upgrade", "(*daemon).Open"}
+var tokenSenders = []string{"(*client).get", "(*client).openEvents", "(*client).send", "(*client).upgrade", "(*daemon).Open", "(*daemon).RunCompose"}
 
 func TestEverySenderCarriesTheToken(t *testing.T) {
 	pkg := enginePackage(t)

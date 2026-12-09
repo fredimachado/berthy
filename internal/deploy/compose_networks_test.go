@@ -55,11 +55,17 @@ func (e networkCluster) InspectNetwork(ctx context.Context, name string) (engine
 	return e.composeDocker.InspectNetwork(ctx, name)
 }
 
-// networkHost is one server's Host: a local network inspect answers from what that daemon knows.
+// networkHost is one server's Host: a local network inspect answers from what that daemon knows, and Compose runs through
+// the test's runner.
 type networkHost struct {
 	*composeDocker
 	server string
 	reads  *networkReads
+	runner ComposeRunner
+}
+
+func (h networkHost) RunCompose(ctx context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
+	return h.runner.Run(ctx, r)
 }
 
 func (h networkHost) InspectNetwork(context.Context, string) (engine.Network, error) {
@@ -108,8 +114,8 @@ func networkController(t *testing.T, config, hashes string) (*Controller, *netwo
 		readyNode(netNodeB, "host-b", map[string]string{"kedgr.server": "b"}),
 	}}
 	hs := networkHosts{fault: map[string]error{}, by: map[string]Host{
-		"a": networkHost{docker, "a", reads},
-		"b": networkHost{docker, "b", reads},
+		"a": networkHost{docker, "a", reads, runner},
+		"b": networkHost{docker, "b", reads, runner},
 	}}
 	c.Hosts = hs
 	return c, reads, hs

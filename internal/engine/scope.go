@@ -93,6 +93,7 @@ type Host interface {
 	ProjectVolumes(ctx context.Context, project string) ([]string, error)
 	ProjectNetworks(ctx context.Context, project string) ([]string, error)
 	LocalNetwork(ctx context.Context, name string) (Network, error)
+	RunCompose(ctx context.Context, r ComposeRun) (stdout, stderr []byte, err error)
 }
 
 // DaemonInfo is what a daemon's /info says about itself.

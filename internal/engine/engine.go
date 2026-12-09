@@ -57,7 +57,11 @@ type manager struct {
 }
 
 // daemon is one server's Docker daemon: its containers, images, volumes and its own state.
-type daemon struct{ *client }
+type daemon struct {
+	*client
+	// compose runs the Compose commands of the agent's own Host; UseCompose sets it. A registered server's Host has none.
+	compose *Compose
+}
 
 var (
 	_ Cluster = (*manager)(nil)

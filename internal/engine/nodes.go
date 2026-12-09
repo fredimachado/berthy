@@ -52,7 +52,7 @@ type NodeSnapshot struct {
 
 // OwnNode reads the node of the manager's own daemon, which is the agent's server.
 func (e *manager) OwnNode(ctx context.Context) (NodeSnapshot, error) {
-	id, err := (&daemon{e.client}).NodeID(ctx)
+	id, err := (&daemon{client: e.client}).NodeID(ctx)
 	if err != nil {
 		return NodeSnapshot{}, err
 	}

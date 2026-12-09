@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"kedgr/internal/logs"
+	"kedgr/internal/nodeproto"
 )
 
 var nodeToken = []byte("the node token \x00\xff")
@@ -47,6 +49,8 @@ func serveHeaderNode(t *testing.T, l *pipeListener) *headerNode {
 			io.WriteString(w, `{"Id":"x"}`) //nolint:errcheck // The client's decode determines the result.
 		case "/v1.44/containers/c1/json":
 			io.WriteString(w, `{"Config":{"Tty":false}}`) //nolint:errcheck // The client's decode determines the result.
+		case nodeproto.ComposePath:
+			io.WriteString(w, `{"exit":0,"stdout":null,"stderr":null}`) //nolint:errcheck // The client's decode determines the result.
 		case "/v1.44/events", "/v1.44/containers/c1/logs":
 			w.WriteHeader(http.StatusOK)
 		case "/v1.44/containers/c1/attach":
@@ -64,7 +68,7 @@ func serveHeaderNode(t *testing.T, l *pipeListener) *headerNode {
 }
 
 // callEverySender makes one call through each HTTP sender of the engine's client: get, sendRequest, openEvents (finite and
-// live), Open with follow, and upgrade.
+// live), Open with follow, upgrade, and RunCompose, which the agent's own Host without a Compose answers sending nothing.
 func callEverySender(ctx context.Context, h *daemon) error {
 	if _, err := h.Info(ctx); err != nil {
 		return err
@@ -89,7 +93,14 @@ func callEverySender(ctx context.Context, h *daemon) error {
 	if err != nil {
 		return err
 	}
-	return out.Close()
+	if err := out.Close(); err != nil {
+		return err
+	}
+	_, _, err = h.RunCompose(ctx, ComposeRun{Project: "shop", Command: ComposeDown{}, NoFiles: true})
+	if h.token == nil && errors.Is(err, errComposeUnavailable) {
+		return nil
+	}
+	return err
 }
 
 // Every request of a remote host carries the node token, once, as a bearer token; the same calls on the agent's own host
@@ -101,9 +112,10 @@ func TestRemoteRequestsCarryTheToken(t *testing.T) {
 		name string
 		host func(dialFunc) *daemon
 		auth string
+		more []string // the requests only this host sends
 	}{
-		{"remote", func(d dialFunc) *daemon { return newRemoteHost(Remote{NodeID: "n2", Token: nodeToken}, d) }, "Bearer " + base64.RawURLEncoding.EncodeToString(nodeToken)},
-		{"local", func(d dialFunc) *daemon { return &daemon{client: dialClient(d)} }, ""},
+		{"remote", func(d dialFunc) *daemon { return newRemoteHost(Remote{NodeID: "n2", Token: nodeToken}, d) }, "Bearer " + base64.RawURLEncoding.EncodeToString(nodeToken), []string{"POST " + nodeproto.ComposePath}},
+		{"local", func(d dialFunc) *daemon { return &daemon{client: dialClient(d)} }, "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -115,7 +127,7 @@ func TestRemoteRequestsCarryTheToken(t *testing.T) {
 					t.Fatal(err)
 				}
 				var expected []string
-				for _, r := range want {
+				for _, r := range append(slices.Clone(want), tc.more...) {
 					expected = append(expected, r+" ["+tc.auth+"]")
 				}
 				if got := n.requests(); !slices.Equal(got, expected) {

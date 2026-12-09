@@ -294,6 +294,7 @@ type composeChecked struct {
 	Config     composeConfigFile         // the staged file's configuration, to read the expectations again after up
 	Hashes     map[string]string         // service -> config hash the staged file asks for, references resolved by composeRefHashes when it could
 	Containers []engine.ComposeContainer // the project's containers when it was planned
+	Site       composeSite               // where the app's Compose commands run
 }
 
 // composeGuardHolds reports whether a guarded up left the project as Compose was told to: every container the plan saw

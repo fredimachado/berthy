@@ -39,6 +39,16 @@ import (
 
 const contractImage = "alpine:3.20"
 
+// contractCompose is the Compose CLI both Hosts run: KEDGR_TEST_COMPOSE, split on spaces, such as the path of a
+// standalone docker-compose, or docker compose. Compose runs with HOME set to the project's directory, so a plugin only
+// under ~/.docker/cli-plugins needs the variable.
+func contractCompose() []string {
+	if command := strings.Fields(os.Getenv("KEDGR_TEST_COMPOSE")); len(command) > 0 {
+		return command
+	}
+	return []string{"docker", "compose"}
+}
+
 // contractSocket is the daemon's socket, or "" when the suite does not run.
 func contractSocket(t *testing.T) string {
 	t.Helper()
@@ -54,6 +64,7 @@ func TestInProcessHostContract(t *testing.T) {
 	sock := contractSocket(t)
 	runHostContract(t, func(t *testing.T) engine.Host {
 		hosts := engine.New(sock, "a", nil).Hosts()
+		hosts.UseCompose(engine.Compose{Command: contractCompose(), Host: "unix://" + sock})
 		h, err := hosts.Host(t.Context(), hosts.AgentServer())
 		if err != nil {
 			t.Fatal(err)
@@ -89,7 +100,7 @@ func contractNode(t *testing.T, sock string, routes []nodeproto.Route) engine.Ho
 	rand.Read(token) //nolint:errcheck // crypto/rand.Read never fails.
 	dialDocker := func(ctx context.Context) (net.Conn, error) { return (&net.Dialer{}).DialContext(ctx, "unix", sock) }
 	f := node.File{Listen: "127.0.0.1:7711", DockerSocket: sock, TokenDigest: nodeproto.TokenDigest(token)}
-	srv := httptest.NewServer(node.Handler(f, allow, dialDocker, allowHostSample{}, engine.Compose{}, t.TempDir()))
+	srv := httptest.NewServer(node.Handler(f, allow, dialDocker, allowHostSample{}, engine.Compose{Command: contractCompose()}, t.TempDir()))
 	t.Cleanup(srv.Close)
 	return engine.NewRemoteHostForTest(engine.Remote{NodeID: "contract", Token: token}, func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
@@ -259,7 +270,62 @@ func TestContractStopsAfterAFailedStep(t *testing.T) {
 }
 
 func contractSteps() []contractStep {
-	return slices.Concat(daemonSteps(), volumeSteps(), imageSteps(), containerSteps(), streamSteps(), endSteps())
+	return slices.Concat(daemonSteps(), volumeSteps(), imageSteps(), containerSteps(), streamSteps(), composeSteps(), endSteps())
+}
+
+// contractComposeFile is a project of one service that labels what Compose makes with the run's labels, so the run's
+// cleanup finds it, and stops at once.
+const contractComposeFile = `services:
+  svc:
+    image: alpine:3.20
+    pull_policy: never
+    command: ["sleep", "300"]
+    stop_signal: SIGKILL
+    labels: {kedgr.project: "%[1]s", kedgr.environment: "%[2]s"}
+networks:
+  default:
+    labels: {kedgr.project: "%[1]s", kedgr.environment: "%[2]s"}
+`
+
+// composeSteps runs one project's config, up, ps and down on the Host. The agent's own Host runs them in the run's
+// directory; a node in its Compose root, from the files the remote Host ships. Both answer alike.
+func composeSteps() []contractStep {
+	return []contractStep{
+		{[]string{"RunCompose"}, func(t *testing.T, c *contract) {
+			dir := t.TempDir()
+			if err := os.WriteFile(dir+"/compose.yaml", []byte(fmt.Sprintf(contractComposeFile, c.project, contractEnvironment)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(dir+"/.env", nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			run := func(command engine.ComposeCommand) []byte {
+				t.Helper()
+				out, stderr, err := c.h.RunCompose(c.ctx, engine.ComposeRun{Project: c.project, Dir: dir, Command: command})
+				if err != nil {
+					t.Fatalf("%T: %v: %s", command, err, stderr)
+				}
+				return out
+			}
+			var cfg struct {
+				Services map[string]struct {
+					Image string `json:"image"`
+				} `json:"services"`
+			}
+			if out := run(engine.ComposeConfig{}); json.Unmarshal(out, &cfg) != nil || cfg.Services["svc"].Image != contractImage {
+				t.Fatalf("config = %s", out)
+			}
+			run(engine.ComposeUp{Mode: engine.UpReplace})
+			var ps struct{ Service, State string }
+			if out := run(engine.ComposePS{}); json.Unmarshal(bytes.TrimSpace(out), &ps) != nil || ps.Service != "svc" || ps.State != "running" {
+				t.Errorf("ps = %s, want svc running", out)
+			}
+			run(engine.ComposeDown{Volumes: true})
+			if out := run(engine.ComposeConfig{}); len(out) == 0 {
+				t.Error("config after down answered nothing")
+			}
+		}},
+	}
 }
 
 func daemonSteps() []contractStep {
