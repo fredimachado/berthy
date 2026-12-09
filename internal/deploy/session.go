@@ -34,6 +34,9 @@ const errSessionAdmin Refusal = "administrator required"
 // errSessionsStopped is the refusal of a session once the agent has begun to stop.
 const errSessionsStopped Refusal = "the agent is stopping"
 
+// errSessionEnded is the refusal of a session whose open was ended, by its request or by a park, before it was wholly open.
+const errSessionEnded Refusal = "the session ended while it opened"
+
 // execSessionEngine is what an exec session needs of Docker beyond choosing the container.
 type execSessionEngine interface {
 	StartExecSession(ctx context.Context, containerID string, command []string, tty bool) (*engine.Stream, string, error)
@@ -55,10 +58,12 @@ type orphanEngine interface {
 }
 
 // sessionSet counts the sessions that are being opened or are open, and lists the open ones. Its zero value is ready. A session
-// is listed only once it is wholly open, so closing the listed ones never meets one that is half made.
+// is listed only once it is wholly open, so closing the listed ones never meets one that is half made. A session being opened
+// is kept apart, so the agent's stopping can end its open without closing what is half made.
 type sessionSet struct {
 	mu      sync.Mutex
 	used    int // slots taken: sessions being opened and sessions open
+	opening map[*Session]struct{}
 	open    map[*Session]struct{}
 	stopped bool // the agent is stopping: no session is admitted any more
 	holds   int  // handlers that have not yet finished with their session, the record of its end included
@@ -85,8 +90,8 @@ func (set *sessionSet) held() int {
 	return set.holds
 }
 
-// reserve takes a slot for a session that is about to be opened.
-func (set *sessionSet) reserve() error {
+// reserve takes a slot for s, a session that is about to be opened.
+func (set *sessionSet) reserve(s *Session) error {
 	set.mu.Lock()
 	defer set.mu.Unlock()
 	if set.stopped {
@@ -96,23 +101,33 @@ func (set *sessionSet) reserve() error {
 		return ErrTooManySessions
 	}
 	set.used++
+	if set.opening == nil {
+		set.opening = map[*Session]struct{}{}
+	}
+	set.opening[s] = struct{}{}
 	return nil
 }
 
-// unreserve gives back the slot of a session that could not be opened.
-func (set *sessionSet) unreserve() {
+// unreserve gives back the slot of s, a session that could not be opened.
+func (set *sessionSet) unreserve(s *Session) {
 	set.mu.Lock()
 	defer set.mu.Unlock()
+	delete(set.opening, s)
 	set.used--
 }
 
-// publish lists a session that is wholly open. It refuses once the agent is stopping, which closes every session it lists.
+// publish lists a session that is wholly open. It refuses once the agent is stopping, which closes every session it lists,
+// and a session whose open was ended meanwhile.
 func (set *sessionSet) publish(s *Session) error {
 	set.mu.Lock()
 	defer set.mu.Unlock()
+	delete(set.opening, s)
 	if set.stopped {
 		s.shutdown.Store(true)
 		return errSessionsStopped
+	}
+	if s.ctx.Err() != nil {
+		return errSessionEnded
 	}
 	if set.open == nil {
 		set.open = map[*Session]struct{}{}
@@ -125,8 +140,19 @@ func (set *sessionSet) publish(s *Session) error {
 func (set *sessionSet) remove(s *Session) {
 	set.mu.Lock()
 	defer set.mu.Unlock()
+	delete(set.opening, s)
 	delete(set.open, s)
 	set.used--
+}
+
+// endOpening ends the open of every session being opened: its start, which may wait on a server, fails, and its slot comes
+// back once OpenSession returns.
+func (set *sessionSet) endOpening() {
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	for s := range set.opening {
+		s.cancel()
+	}
 }
 
 func (set *sessionSet) all() []*Session {
@@ -177,19 +203,24 @@ func (c *Controller) OpenSession(ctx context.Context, actor Actor, req session.R
 		}
 	}
 	s := &Session{Kind: req.Kind, App: req.App, TTY: req.TTY, c: c}
-	if err := c.sessions.reserve(); err != nil {
+	s.ctx, s.cancel = context.WithCancel(context.WithoutCancel(ctx))
+	if err := c.sessions.reserve(s); err != nil {
+		s.cancel()
 		return nil, err
 	}
-	s.ctx, s.cancel = context.WithCancel(context.WithoutCancel(ctx))
+	// The session outlives the request once it is open. While it opens, the request ending ends it, and so does the agent's
+	// stopping (endOpening): a start that waits on a server that never answers gives its slot back.
+	stopOpen := context.AfterFunc(ctx, s.cancel)
 	var err error
 	if req.Kind == "exec" {
 		err = c.openExecSession(ctx, s, req)
 	} else {
 		err = c.openRunSession(ctx, s, req)
 	}
+	stopOpen()
 	if err != nil {
 		s.cancel()
-		c.sessions.unreserve()
+		c.sessions.unreserve(s)
 		return nil, err
 	}
 	published := false
@@ -423,6 +454,7 @@ func (c *Controller) closeOpenSessions(ctx context.Context, stopAdmission bool) 
 		c.sessions.stopped = true
 		c.sessions.mu.Unlock()
 	}
+	c.sessions.endOpening()
 	var wg sync.WaitGroup
 	for _, s := range c.sessions.all() {
 		s.shutdown.Store(true)

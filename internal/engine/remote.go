@@ -98,6 +98,21 @@ func (e *daemon) hello(ctx context.Context, nodeID string) (int, ServerFault) {
 // deploy lock without bound.
 const remoteConnectTimeout = 5 * time.Second
 
+// remoteHeaderTimeout bounds the wait for a registered server's node to answer a request that nothing else bounds: a log
+// stream, whose context may last as long as the person reading it, and the handshake of an exec or attach stream, whose
+// context outlives the request that opened it. Once the node answers, the stream lasts as long as its context. Every other
+// remote request is bounded already: by the client's timeout, or by the deadline a stream request must carry.
+const remoteHeaderTimeout = 30 * time.Second
+
+// errNoAnswer is a registered server's node that took a request and did not answer it within remoteHeaderTimeout.
+var errNoAnswer = errors.New("the server's node did not answer in time")
+
+// noAnswer reports whether err is a remote client's wait for an answer that ran out, rather than ctx ending.
+func (e *client) noAnswer(ctx context.Context, err error) bool {
+	var timeout interface{ Timeout() bool }
+	return e.token != nil && ctx.Err() == nil && errors.As(err, &timeout) && timeout.Timeout()
+}
+
 // newRemoteHost is the Host of the registered server r, reached through its kedgr node with its node token on every
 // request. Its connections come from dial, or over TCP to r.Address when dial is nil, each within remoteConnectTimeout.
 // The HTTP client keeps the agent's own client's timeout, and every request its deadline rule.
@@ -118,11 +133,14 @@ func newRemoteHost(r Remote, dial dialFunc) *daemon {
 	// A connection kept for another request is read while idle, and net/http logs what a peer sends then through the
 	// standard logger. A remote client keeps none, so nothing a node sends reaches that log.
 	base.DisableKeepAlives = true
+	streams := base.Clone()
+	streams.ResponseHeaderTimeout = remoteHeaderTimeout
 	return &daemon{client: &client{
 		http: &http.Client{Transport: authTransport{base: base, token: token}, Timeout: 5 * time.Second,
 			CheckRedirect: noRedirect},
-		dial:  connect,
-		token: token,
+		streams: &http.Client{Transport: authTransport{base: streams, token: token}, CheckRedirect: noRedirect},
+		dial:    connect,
+		token:   token,
 	}}
 }
 

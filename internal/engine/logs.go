@@ -27,8 +27,11 @@ func (e *daemon) Open(ctx context.Context, id string, opts logs.OpenOptions) (io
 	if err != nil {
 		return nil, false, err
 	}
-	resp, err := doDocker(e.untimed(), req)
+	resp, err := doDocker(e.streaming(), req)
 	if err != nil {
+		if e.noAnswer(ctx, err) {
+			return nil, false, &remoteError{message: errNoAnswer.Error(), cause: errNoAnswer}
+		}
 		return nil, false, e.transportError(ctx, err)
 	}
 	if resp.StatusCode != http.StatusOK {

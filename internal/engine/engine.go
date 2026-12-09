@@ -36,6 +36,9 @@ type Engine struct {
 // client is one connection to a Docker daemon's API. The manager and the daemon of the agent's server share it.
 type client struct {
 	http *http.Client
+	// streams sends a registered server's long streams, such as a followed log: it has no total timeout, and bounds only
+	// the wait for the answer's headers (remoteHeaderTimeout). The agent's own client has none, and streams with untimed.
+	streams *http.Client
 	// dial opens every connection to Docker: the HTTP client's and an exec or attach session's.
 	dial dialFunc
 	// token is the node token of a registered server's client, which upgrade sends on its raw connection; the HTTP client's
@@ -117,6 +120,15 @@ func dialClient(dial dialFunc) *client {
 // transport and the redirect rule.
 func (e *client) untimed() *http.Client {
 	return &http.Client{Transport: e.http.Transport, CheckRedirect: e.http.CheckRedirect}
+}
+
+// streaming is the client of a stream that only its context ends: a registered server's streams client, which bounds the
+// wait for the node's answer, or the agent's own untimed client.
+func (e *client) streaming() *http.Client {
+	if e.streams != nil {
+		return e.streams
+	}
+	return e.untimed()
 }
 
 // dialTransport is the HTTP transport whose connections come from dial.
