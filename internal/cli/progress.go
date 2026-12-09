@@ -38,6 +38,7 @@ type progressLine struct {
 	enabled bool
 	animate bool
 	mu      sync.Mutex
+	step    string
 	label   string
 	started time.Time
 	visible bool
@@ -56,7 +57,8 @@ func newProgressLine(out io.Writer, enabled bool) *progressLine {
 
 func (p *progressLine) Start(label string) {
 	p.Close()
-	p.label = terminalSafe(label)
+	p.step = terminalSafe(label)
+	p.label = p.step
 	p.started = time.Now()
 	if !p.animate {
 		return
@@ -100,6 +102,13 @@ func (p *progressLine) Start(label string) {
 	}(p.stop, p.done)
 }
 
+// Label updates the text while keeping the active step and its start time.
+func (p *progressLine) Label(label string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.label = terminalSafe(label)
+}
+
 func (p *progressLine) clear() {
 	if p.visible {
 		fmt.Fprint(p.out, "\r\033[2K")
@@ -121,14 +130,14 @@ func (p *progressLine) Finish(out io.Writer, r setup.StepResult, words bool) {
 	marker := setupGlyphs[r.Status]
 	if words {
 		marker = styleFor(out, true).Status(r.Status)
-		if p.label == terminalSafe(r.Step) && !p.started.IsZero() {
+		if p.step == terminalSafe(r.Step) && !p.started.IsZero() {
 			fmt.Fprintf(out, "%s %-10s  %s (%.1fs)\n", marker, terminalSafe(r.Step), terminalSafe(r.Detail), time.Since(p.started).Seconds())
-			p.label = ""
+			p.step, p.label = "", ""
 			return
 		}
 	}
 	fmt.Fprintf(out, "%s %-10s  %s\n", marker, terminalSafe(r.Step), terminalSafe(r.Detail))
-	p.label = ""
+	p.step, p.label = "", ""
 }
 
 func (p *progressLine) Close() {
