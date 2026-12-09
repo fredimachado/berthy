@@ -11,10 +11,18 @@ import (
 )
 
 // A server that is not a key of the manifest's servers is refused with a fixed error that does not repeat it, so a
-// hand-edited name never reaches the checks, the stats or the server list. Without the key the hostname still names the
-// server.
+// hand-edited name never reaches the checks, the stats or the server list. Parsing refuses it, for a caller such as setup
+// recovery that reads agent.json without validating it, and so does Validate. Without the key the hostname still names
+// the server.
 func TestAgentFileRefusesAMalformedServer(t *testing.T) {
 	const want = "server must be a name of the manifest's servers: lowercase letters, digits, - and _"
+	parse := map[string]func([]byte) error{
+		"ParseFile": func(b []byte) error { _, err := ParseFile(b); return err },
+		"ParseFileWithClusterPresence": func(b []byte) error {
+			_, _, err := ParseFileWithClusterPresence(b)
+			return err
+		},
+	}
 	for _, name := range []string{"edge 1", "edge\n", "Edge", "-edge", "edge.example", strings.Repeat("a", 254), strings.Repeat("a", 64)} {
 		f := testFile(testHosted("shop", "prod", "shop-prod"))
 		f.Server = name
@@ -22,19 +30,29 @@ func TestAgentFileRefusesAMalformedServer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		parsed, err := ParseFile(b)
-		if err != nil {
-			t.Fatalf("%q: %v", name, err)
+		for parser, read := range parse {
+			if err := read(b); err == nil || err.Error() != "agent.json: "+want {
+				t.Errorf("%s(%q): %v, want %q", parser, name, err, "agent.json: "+want)
+			}
 		}
-		if err := parsed.Validate(); err == nil || err.Error() != want {
-			t.Errorf("%q: %v, want %q", name, err, want)
+		if err := f.Validate(); err == nil || err.Error() != want {
+			t.Errorf("Validate(%q): %v, want %q", name, err, want)
 		}
 	}
 	for _, name := range []string{"", "edge", "api-1", "db_2", strings.Repeat("a", 63)} {
 		f := testFile(testHosted("shop", "prod", "shop-prod"))
 		f.Server = name
+		b, err := json.Marshal(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for parser, read := range parse {
+			if err := read(b); err != nil {
+				t.Errorf("%s(%q): %v", parser, name, err)
+			}
+		}
 		if err := f.Validate(); err != nil {
-			t.Errorf("%q: %v", name, err)
+			t.Errorf("Validate(%q): %v", name, err)
 		}
 	}
 }

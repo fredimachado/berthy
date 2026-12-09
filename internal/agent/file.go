@@ -89,8 +89,25 @@ func ParseFileWithClusterPresence(b []byte) (File, bool, error) {
 	if err := strictjson.Unmarshal(b, &f); err != nil {
 		return File{}, false, fmt.Errorf("agent.json: %w", err)
 	}
+	// Setup recovery reads agent.json without validating it, so the parser refuses a malformed server itself.
+	if err := checkServerName(f.Server); err != nil {
+		return File{}, false, fmt.Errorf("agent.json: %w", err)
+	}
 	_, hasCluster := keys["cluster"]
 	return f, hasCluster, nil
+}
+
+// errServerName refuses an agent.json server that is not a key of the manifest's servers. It does not repeat the value,
+// which may hold a line break.
+var errServerName = errors.New("server must be a name of the manifest's servers: lowercase letters, digits, - and _")
+
+// checkServerName checks agent.json's server, which the parsers and Validate share. The name reaches the checks, the
+// stats and the server list, so it follows the manifest's grammar. An empty name is the hostname's.
+func checkServerName(name string) error {
+	if name != "" && !manifest.ValidServerName(name) {
+		return errServerName
+	}
+	return nil
 }
 
 // ServerName is the name of the agent's server: the file's server, or else the hostname.
@@ -135,10 +152,8 @@ func parseAgentFile(path string) (File, error) {
 }
 
 func (f File) Validate() error {
-	// The name reaches the checks, the stats and the server list, so it follows the manifest's grammar, and the error
-	// does not repeat a value that may hold a line break.
-	if f.Server != "" && !manifest.ValidServerName(f.Server) {
-		return errors.New("server must be a name of the manifest's servers: lowercase letters, digits, - and _")
+	if err := checkServerName(f.Server); err != nil {
+		return err
 	}
 	switch f.LogFormat {
 	case "", "text", "json":
