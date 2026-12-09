@@ -49,7 +49,7 @@ type lookupOver interface {
 }
 
 func (hs engineHosts) over(ctx context.Context, nodes []engine.Node) (serverLookup, error) {
-	r, err := hs.Hosts.ResolverOver(ctx, nodes)
+	r, err := hs.ResolverOver(ctx, nodes)
 	if err != nil {
 		return nil, err
 	}
