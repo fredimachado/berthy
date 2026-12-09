@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"sync"
@@ -30,6 +31,8 @@ type pullServers struct {
 	reads  []string        // the servers whose image was inspected, in order
 	// incomplete servers answer an inspect of an image they do not hold with 200 and {}, an image with no ID.
 	incomplete map[string]bool
+	// healthcheck is the HEALTHCHECK of the image a server holds, or none.
+	healthcheck json.RawMessage
 }
 
 func (s *pullServers) Host(_ context.Context, server string) (Host, error) {
@@ -70,7 +73,7 @@ func (h pullHost) InspectImage(context.Context, string) (engine.Image, error) {
 	if !h.servers.held[h.server] {
 		return engine.Image{}, &engine.StatusError{Code: 404}
 	}
-	return engine.Image{ID: "sha256:image-" + h.server}, nil
+	return engine.Image{ID: "sha256:image-" + h.server, Healthcheck: h.servers.healthcheck}, nil
 }
 
 func (h pullHost) PullImage(context.Context, string, *engine.RegistryAuth) error {

@@ -83,7 +83,8 @@ func (c *Controller) imageDrift(ctx context.Context, release state.Release, m ma
 	err = c.readImage(ctx, releaseWheres(m, app, false), func(h Host) bool {
 		got, err := h.InspectImage(ctx, prepared.Image)
 		img = got
-		return err == nil
+		// An answer of {} decodes to an image with no ID, which shows nothing held there (r2 F7).
+		return err == nil && got.ID != ""
 	})
 	if errors.Is(err, errImageNotRead) {
 		return nil, nil, errImageNotRead
