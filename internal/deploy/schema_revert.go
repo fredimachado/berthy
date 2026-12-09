@@ -93,8 +93,8 @@ func (c *Controller) runSchemaRevert(ctx context.Context, op state.Operation, ac
 		}
 		return state.Outcome{State: "failed", Err: "schema revert unavailable"}
 	}
-	// The image rollback is resolved and checked against the stateful designation before anything is reserved or pulled,
-	// so a refused revert changes neither Docker nor the record of acquired images.
+	// The image rollback is resolved and checked against the stateful designation and the cluster's placement before
+	// anything is reserved or pulled, so a refused revert changes neither Docker nor the record of acquired images.
 	var resolved Request
 	if sr.Image != nil {
 		imgReq := req
@@ -108,6 +108,14 @@ func (c *Controller) runSchemaRevert(ctx context.Context, op state.Operation, ac
 			c.recordPreflight(ctx, op.ID, "stateful designation", err)
 			var r Refusal
 			if errors.As(err, &r) {
+				return state.Outcome{State: "failed", Err: string(r)}
+			}
+			return state.Outcome{State: "failed", Err: "deployment preflight failed"}
+		}
+		if err = c.checkPlacement(ctx, resolved.Manifest, []string{resolved.App}); err != nil {
+			c.recordPreflight(ctx, op.ID, "placement", err)
+			var r Refusal
+			if errors.As(err, &r) && placementRefusal(r) {
 				return state.Outcome{State: "failed", Err: string(r)}
 			}
 			return state.Outcome{State: "failed", Err: "deployment preflight failed"}
