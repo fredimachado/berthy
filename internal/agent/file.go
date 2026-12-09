@@ -135,6 +135,11 @@ func parseAgentFile(path string) (File, error) {
 }
 
 func (f File) Validate() error {
+	// The name reaches the checks, the stats and the server list, so it follows the manifest's grammar, and the error
+	// does not repeat a value that may hold a line break.
+	if f.Server != "" && !manifest.ValidServerName(f.Server) {
+		return errors.New("server must be a name of the manifest's servers: lowercase letters, digits, - and _")
+	}
 	switch f.LogFormat {
 	case "", "text", "json":
 	default:

@@ -470,6 +470,9 @@ var logOptionKey = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 // ValidNetwork reports whether name is a valid network name, by the rule the manifest applies to its network.
 func ValidNetwork(name string) bool { return identifier.MatchString(name) }
 
+// ValidServerName reports whether name satisfies the grammar of a key of the manifest's servers.
+func ValidServerName(name string) bool { return identifier.MatchString(name) }
+
 // ValidAppName reports whether name satisfies the manifest's app name grammar.
 func ValidAppName(name string) bool { return identifier.MatchString(name) }
 

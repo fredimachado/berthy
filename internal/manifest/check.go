@@ -51,7 +51,7 @@ func (m *Manifest) check(submitted bool) Problems {
 	}
 	for _, name := range sortedKeys(m.Servers) {
 		path := join("servers", name)
-		if !identifier.MatchString(name) {
+		if !ValidServerName(name) {
 			p.add(path, "invalid server name %q", name)
 		}
 		srv := m.Servers[name]
