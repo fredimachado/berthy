@@ -66,6 +66,18 @@ func runNode(args []string, out, errout io.Writer) (code int) {
 		return 1
 	}
 	logger := slog.New(slog.NewTextHandler(errout, nil))
+	socket := f.DockerSocket
+	docker := func(ctx context.Context) (net.Conn, error) {
+		var dialer net.Dialer
+		return dialer.DialContext(ctx, "unix", socket)
+	}
+	// The handler recovers the Compose root before the node listens: a root it cannot recover stops the node, which
+	// never serves with ownership a directory's presence alone would grant.
+	handler, err := node.Handler(f, allow, docker, metrics.NewHostReader(), engine.Compose{Command: f.ComposeCommand}, nodeproto.ComposeRoot)
+	if err != nil {
+		logger.Error("node cannot recover its Compose root")
+		return 1
+	}
 	ln, err := net.Listen("tcp", f.Listen)
 	if err != nil {
 		logger.Error(listenFailure(f.Listen, err))
@@ -74,12 +86,6 @@ func runNode(args []string, out, errout io.Writer) (code int) {
 	defer ln.Close() //nolint:errcheck // Serve's result determines the exit code.
 	ctx, cancel := commandContext()
 	defer finishInterrupt(ctx, cancel, &code)
-	socket := f.DockerSocket
-	docker := func(ctx context.Context) (net.Conn, error) {
-		var dialer net.Dialer
-		return dialer.DialContext(ctx, "unix", socket)
-	}
-	handler := node.Handler(f, allow, docker, metrics.NewHostReader(), engine.Compose{Command: f.ComposeCommand}, nodeproto.ComposeRoot)
 	logger.Info(fmt.Sprintf("kedgr node %s listening on %s", version.String(), f.Listen))
 	switch err := node.Serve(ctx, ln, handler, logger); {
 	case errors.Is(err, node.ErrUncleanShutdown):

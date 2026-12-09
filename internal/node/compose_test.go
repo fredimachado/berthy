@@ -95,7 +95,11 @@ func composeHandler(t *testing.T, docker *fakeDocker, root string) http.Handler 
 	}
 	f := File{Listen: "127.0.0.1:7711", DockerSocket: DefaultDockerSocket, TokenDigest: nodeproto.TokenDigest(testToken)}
 	helper := engine.Compose{Command: []string{os.Args[0], "-test.run=^TestNodeComposeHelperProcess$", "--", "node-compose-sentinel"}}
-	return Handler(f, allow, docker.dial, fakeHost{}, helper, root)
+	h, err := Handler(f, allow, docker.dial, fakeHost{}, helper, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
 }
 
 // calls is the helper's call log in root.
@@ -222,14 +226,20 @@ func TestComposeWithoutTheCLIIs503(t *testing.T) {
 	}
 	f := File{Listen: "127.0.0.1:7711", DockerSocket: DefaultDockerSocket, TokenDigest: nodeproto.TokenDigest(testToken)}
 	root := t.TempDir()
-	h := Handler(f, allow, newFakeDocker(t).dial, fakeHost{}, engine.Compose{Command: []string{filepath.Join(root, "no-compose")}}, root)
+	h, err := Handler(f, allow, newFakeDocker(t).dial, fakeHost{}, engine.Compose{Command: []string{filepath.Join(root, "no-compose")}}, root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	code, _, body := runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: nodeproto.ComposeCommand{Kind: "config"}, Files: composeFiles()})
 	if code != http.StatusServiceUnavailable || !strings.Contains(string(body), `"compose"`) {
 		t.Fatalf("answer %d %s, want 503 compose", code, body)
 	}
 	// A docker binary whose Compose plugin is missing is found on the path, but the whole configured command does not
 	// run: every Compose request is 503 compose before the node writes anything (4d review F10).
-	noPlugin := Handler(f, allow, newFakeDocker(t).dial, fakeHost{}, engine.Compose{Command: []string{os.Args[0], "-test.run=^TestNodeComposeHelperProcess$", "--", "node-compose-no-plugin"}}, root)
+	noPlugin, err := Handler(f, allow, newFakeDocker(t).dial, fakeHost{}, engine.Compose{Command: []string{os.Args[0], "-test.run=^TestNodeComposeHelperProcess$", "--", "node-compose-no-plugin"}}, root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, kind := range []string{"config", "up", "down"} {
 		mode := map[string]string{"up": "replace"}[kind]
 		code, _, body := runCompose(t, noPlugin, nodeproto.ComposeRequest{Project: "shop", Command: nodeproto.ComposeCommand{Kind: kind, Mode: mode}, Files: composeFiles()})

@@ -114,7 +114,8 @@ func TestNodeRefusesForeignContainers(t *testing.T) {
 		"GET /v1.44/exec/"+idExecWeb+"/json", "GET /v1.44/containers/"+idWeb+"/json", "POST /v1.44/exec/"+idExecWeb+"/start")
 	expect(t, h, d, "DELETE", "/v1.44/volumes/data", nil, http.StatusOK, "", "GET /v1.44/volumes/data", "DELETE /v1.44/volumes/data")
 
-	// A Compose-labelled object is Kedgr's only while its project's directory exists under the Compose root.
+	// A Compose-labelled object is Kedgr's only while its project's directory under the Compose root is committed: it
+	// holds the commit marker, which the node writes once up exits 0 there (4d review r2 F4).
 	stopCompose := "/v1.44/containers/compose-web-1/stop"
 	inspectCompose := "GET /v1.44/containers/compose-web-1/json"
 	expect(t, h, d, "POST", stopCompose, nil, forbidden, nodeproto.FaultScope, inspectCompose)
@@ -125,13 +126,25 @@ func TestNodeRefusesForeignContainers(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "filed"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// A candidate directory an up has not committed makes nothing Kedgr's, nor does a marker that is not a regular file.
+	expect(t, h, d, "POST", stopCompose, nil, forbidden, nodeproto.FaultScope, inspectCompose)
+	if err := os.Mkdir(filepath.Join(root, "shop", nodeproto.ComposeCommitMarker), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, h, d, "POST", stopCompose, nil, forbidden, nodeproto.FaultScope, inspectCompose)
+	if err := os.Remove(filepath.Join(root, "shop", nodeproto.ComposeCommitMarker)); err != nil {
+		t.Fatal(err)
+	}
+	if err := commit(filepath.Join(root, "shop")); err != nil {
+		t.Fatal(err)
+	}
 	expect(t, h, d, "POST", stopCompose, nil, http.StatusOK, "", inspectCompose, "POST /v1.44/containers/"+idCompose+"/stop")
 	expect(t, h, d, "GET", "/v1.44/volumes/compose_data", nil, http.StatusOK, "", "GET /v1.44/volumes/compose_data", "GET /v1.44/volumes/compose_data")
 	// A project name Compose would refuse, even one that names the directory on a file system that ignores case, and a
 	// project whose path is a file, are not Kedgr's.
 	expect(t, h, d, "POST", "/v1.44/containers/compose-caps/stop", nil, forbidden, nodeproto.FaultScope, "GET /v1.44/containers/compose-caps/json")
 	expect(t, h, d, "POST", "/v1.44/containers/compose-file/stop", nil, forbidden, nodeproto.FaultScope, "GET /v1.44/containers/compose-file/json")
-	if err := os.Remove(filepath.Join(root, "shop")); err != nil {
+	if err := os.RemoveAll(filepath.Join(root, "shop")); err != nil {
 		t.Fatal(err)
 	}
 	expect(t, h, d, "POST", stopCompose, nil, forbidden, nodeproto.FaultScope, inspectCompose)

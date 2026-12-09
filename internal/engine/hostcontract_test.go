@@ -115,7 +115,11 @@ func contractNode(t *testing.T, sock string, routes []nodeproto.Route, behind st
 	rand.Read(token) //nolint:errcheck // crypto/rand.Read never fails.
 	dialDocker := func(ctx context.Context) (net.Conn, error) { return (&net.Dialer{}).DialContext(ctx, "unix", sock) }
 	f := node.File{Listen: "127.0.0.1:7711", DockerSocket: sock, TokenDigest: nodeproto.TokenDigest(token)}
-	srv := httptest.NewServer(node.Handler(f, allow, dialDocker, allowHostSample{}, engine.Compose{Command: contractCompose()}, t.TempDir()))
+	handler, err := node.Handler(f, allow, dialDocker, allowHostSample{}, engine.Compose{Command: contractCompose()}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	dial := func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())

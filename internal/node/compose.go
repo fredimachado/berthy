@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -126,8 +127,8 @@ func commandFieldsAllowed(command map[string]json.RawMessage) bool {
 }
 
 // compose runs one Compose command for a project in the node's Compose root, laid out as the comment on runCompose says
-// (plan 4d). config and hash never make the project's directory; up makes it, which makes the project Kedgr's on this
-// node. The request's context bounds the run. Nothing of the request's files reaches a log.
+// (plan 4d). config and hash never make the project's directory; an up that exits 0 commits it, which makes the project
+// Kedgr's on this node. The request's context bounds the run. Nothing of the request's files reaches a log.
 func (n *node) compose(w http.ResponseWriter, r *http.Request) {
 	req, ok := decodeCompose(r.Body)
 	if !ok {
@@ -147,11 +148,6 @@ func (n *node) compose(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := n.composer.Version(r.Context(), n.composeRoot); err != nil {
 		refuse(w, r, http.StatusServiceUnavailable, nodeproto.FaultCompose)
-		return
-	}
-	if n.composeSwept != nil {
-		logctx.From(r.Context(), nil).Warn("node could not clear its Compose root at start")
-		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 	defer n.composeLocks.lock(req.Project)()
@@ -181,38 +177,46 @@ var (
 )
 
 // projectDirs are the Compose root's entries for one project.
-type projectDirs struct{ project, stage, run, next, prev string }
+type projectDirs struct{ project, stage, run, next, prev, trash string }
 
 func dirsOf(root, project string) projectDirs {
 	p := filepath.Join(root, project)
-	return projectDirs{project: p, stage: p + ".stage", run: p + ".run", next: p + ".next", prev: p + ".prev"}
+	return projectDirs{project: p, stage: p + ".stage", run: p + ".run", next: p + ".next", prev: p + ".prev", trash: p + ".trash"}
 }
 
 // The Compose root's entries, for a project P (plan 4d):
 //
-//   - P is the deployed project: the files of its last up that Compose ran to exit 0, .env included. A real directory
-//     there makes P's objects Kedgr's on this node (scope.go). A symlink or any other entry at P is refused before
-//     anything runs, and an Lstat error other than not-exist is a fault, never taken for absence.
+//   - P is the project's directory. It is committed when it holds the regular file nodeproto.ComposeCommitMarker, which
+//     the node writes, through a rename, only after Compose up exits 0 in it (or an install's config does). Only a
+//     committed P makes P's objects Kedgr's on this node (scope.go) or lets a restart, a ps or a down run in it; the
+//     directory's name and presence alone say nothing. A P without the marker is a candidate an up has not finished.
+//     A symlink or any other entry at P is refused before anything runs, and an Lstat error other than not-exist is a
+//     fault, never taken for absence.
 //   - P.stage holds one request's files when it runs outside P: a config, a hash, or a down without P. It is removed when
-//     that request ends, on success and on failure, and every request for P removes a stale one.
+//     that request ends, on success and on failure.
 //   - P.run holds one run's override files (extra/) and registry auth (auth/). It is removed when the run ends; its
 //     removal is set up before the first write, so a write that fails partway leaves nothing.
-//   - P.next holds an up's files until they become P, and P.prev holds the P they replace until Compose up exits 0. A
-//     failed up puts P.prev back; a failed first up, which has none, leaves no P and so no ownership. An install, an
-//     adoption's, replaces P the same way and runs nothing, so it succeeds once its files are P.
+//   - P.next holds an up's files until they become the candidate P, and P.prev holds the committed P they replace until
+//     the candidate commits. A failed up removes the candidate and puts P.prev back; a failed first up, which has none,
+//     leaves no P. At commit P.prev is renamed to P.trash, which is only ever removed: a removal cut short can never be
+//     taken for a project. A down --volumes or a forget down that exits 0 renames P to P.trash the same way.
 //
-// A node stopped during a request leaves some of these behind. Handler sweeps the root before the node serves: P.prev
-// goes back to P, because the up it belonged to never reported success, and P.stage, P.run and P.next are removed. A
-// down --volumes or a forget down that exits 0 removes P. Every directory is mode 0700 and every file mode 0600.
+// Before any request for P, and for every project before the node serves, recover puts P back in one of two states,
+// committed or absent: it removes P.stage, P.run, P.next and P.trash; a committed P makes P.prev stale, and it is
+// removed; otherwise the candidate P is removed and P.prev, committed, becomes P again. Every directory is mode 0700 and
+// every file mode 0600.
 //
-// runCompose prepares req's directories and runs it. An error is a file the node could not write or remove,
-// errComposeEntry, or errComposeRun.
+// runCompose recovers req's project, prepares its directories and runs it. An error is a file the node could not write
+// or remove, errComposeEntry, or errComposeRun.
 func (n *node) runCompose(ctx context.Context, req composeRequest) (result nodeproto.ComposeResult, err error) {
 	if err := os.MkdirAll(n.composeRoot, 0700); err != nil {
 		return nodeproto.ComposeResult{}, err
 	}
 	d := dirsOf(n.composeRoot, req.Project)
-	deployed, err := isDeployed(d.project)
+	if err := recoverProject(d); err != nil {
+		return nodeproto.ComposeResult{}, err
+	}
+	deployed, err := committed(d.project)
 	if err != nil {
 		return nodeproto.ComposeResult{}, err
 	}
@@ -244,24 +248,24 @@ func (n *node) runCompose(ctx context.Context, req composeRequest) (result nodep
 	if err != nil || result.Exit != 0 {
 		return result, err
 	}
-	if down, ok := req.command.(engine.ComposeDown); ok && (down.Volumes || down.Forget) {
+	if down, ok := req.command.(engine.ComposeDown); ok && (down.Volumes || down.Forget) && deployed {
 		// The project and its volumes are gone, or the app is removed, so it is no longer Kedgr's here, and its files and
-		// .env do not outlive it.
-		if err := fsretry.RemoveAll(d.project); err != nil {
+		// .env do not outlive it. The rename ends its ownership at once; a removal cut short leaves only P.trash.
+		if err := fsretry.Rename(d.project, d.trash); err != nil {
+			return nodeproto.ComposeResult{}, err
+		}
+		if err := fsretry.RemoveAll(d.trash); err != nil {
 			return nodeproto.ComposeResult{}, err
 		}
 	}
 	return result, nil
 }
 
-// up installs req's files as the project's directory and runs Compose up there; an install runs nothing. The directory
-// it replaces stays as P.prev until up exits 0; any other ending puts it back, or, for a first up, leaves no directory.
+// up installs req's files as the candidate P and runs Compose up there; an install runs nothing. The candidate commits
+// when up exits 0; any other ending removes it and puts P.prev back, or, for a first up, leaves no directory.
 func (n *node) up(ctx context.Context, req composeRequest, d projectDirs, deployed bool) (result nodeproto.ComposeResult, err error) {
 	defer removeTransient(d.next, &err)
 	if err := writeDir(d.next, req.Files); err != nil {
-		return nodeproto.ComposeResult{}, err
-	}
-	if err := fsretry.RemoveAll(d.prev); err != nil {
 		return nodeproto.ComposeResult{}, err
 	}
 	if deployed {
@@ -275,21 +279,28 @@ func (n *node) up(ctx context.Context, req composeRequest, d projectDirs, deploy
 	if _, install := req.command.(engine.ComposeInstall); !install {
 		result, err = n.run(ctx, req, d, d.project)
 	}
+	if err == nil && result.Exit == 0 {
+		err = commit(d.project)
+	}
 	if err != nil || result.Exit != 0 {
 		if rerr := restore(d, deployed); rerr != nil {
 			return nodeproto.ComposeResult{}, rerr
 		}
 		return result, err
 	}
-	// Compose up exited 0: the new files are the project's. A P.prev the node cannot remove would be put back at the
-	// next start, so the up reports a failure instead of a success that start would undo.
-	if err := fsretry.RemoveAll(d.prev); err != nil {
-		return nodeproto.ComposeResult{}, err
+	// The candidate is committed: the directory it replaced is only ever removed now.
+	if deployed {
+		if err := fsretry.Rename(d.prev, d.trash); err != nil {
+			return nodeproto.ComposeResult{}, err
+		}
+		if err := fsretry.RemoveAll(d.trash); err != nil {
+			return nodeproto.ComposeResult{}, err
+		}
 	}
 	return result, nil
 }
 
-// restore undoes an up that did not succeed: the candidate directory goes, and P.prev, when the up replaced one, is the
+// restore undoes an up that did not commit: the candidate directory goes, and P.prev, when the up replaced one, is the
 // project's directory again.
 func restore(d projectDirs, deployed bool) error {
 	if err := fsretry.RemoveAll(d.project); err != nil {
@@ -336,9 +347,27 @@ func (n *node) run(ctx context.Context, req composeRequest, d projectDirs, dir s
 	return nodeproto.ComposeResult{Stdout: stdout, Stderr: stderr}, nil
 }
 
-// isDeployed reports whether p, a project's entry under the Compose root, is a deployed project's directory. An entry
-// that is not a directory, a symlink included, is errComposeEntry; an Lstat error other than not-exist is returned.
-func isDeployed(p string) (bool, error) {
+// commit marks p, a candidate whose Compose run exited 0, as committed: the marker is written and synced under another
+// name, then renamed into place, so p holds either no marker or a whole one.
+func commit(p string) error {
+	tmp := filepath.Join(p, nodeproto.ComposeCommitMarker+".tmp")
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString("committed\n"); err != nil {
+		return errors.Join(err, f.Close())
+	}
+	if err := errors.Join(f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	return fsretry.Rename(tmp, filepath.Join(p, nodeproto.ComposeCommitMarker))
+}
+
+// committed reports whether p, a project's entry under the Compose root, is a committed project's directory: a real
+// directory holding the commit marker as a regular file. An entry that is not a directory, a symlink included, is
+// errComposeEntry; an Lstat error other than not-exist is returned.
+func committed(p string) (bool, error) {
 	info, err := os.Lstat(p)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -348,7 +377,42 @@ func isDeployed(p string) (bool, error) {
 	case !info.IsDir():
 		return false, errComposeEntry
 	}
-	return true, nil
+	marker, err := os.Lstat(filepath.Join(p, nodeproto.ComposeCommitMarker))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return marker.Mode().IsRegular(), nil
+}
+
+// recoverProject puts the project of d back in one of its two settled states, committed or absent, as the comment on
+// runCompose says. Run again after a recovery cut short, it ends in the same state.
+func recoverProject(d projectDirs) error {
+	for _, dir := range []string{d.stage, d.run, d.next, d.trash} {
+		if err := fsretry.RemoveAll(dir); err != nil {
+			return err
+		}
+	}
+	ok, err := committed(d.project)
+	if err != nil {
+		return err
+	}
+	if ok {
+		return fsretry.RemoveAll(d.prev)
+	}
+	if err := fsretry.RemoveAll(d.project); err != nil {
+		return err
+	}
+	prev, err := committed(d.prev)
+	switch {
+	case errors.Is(err, errComposeEntry) || err == nil && !prev:
+		return fsretry.RemoveAll(d.prev)
+	case err != nil:
+		return err
+	}
+	return fsretry.Rename(d.prev, d.project)
 }
 
 // removeTransient removes dir, a directory of one request, and reports a failure in *err when nothing else failed.
@@ -358,31 +422,49 @@ func removeTransient(dir string, err *error) {
 	}
 }
 
-// sweepComposeRoot clears what a node stopped during a request left in root, as the comment on runCompose says: P.prev
-// becomes P again, and P.stage, P.run and P.next are removed. Other entries stay.
+// errComposeSweep is a Compose root the node could not recover at start. The node does not serve then: ownership must
+// never come from a directory recovery did not settle.
+var errComposeSweep = errors.New("node cannot recover its Compose root")
+
+// sweepComposeRoot recovers every project with an entry in root, as the comment on runCompose says, before the node
+// serves. A project whose entry is not a directory is left as it is: every request for it is refused, and it is no
+// project of Kedgr's. Entries of no project stay.
 func sweepComposeRoot(root string) error {
-	entries, err := os.ReadDir(root)
-	if errors.Is(err, fs.ErrNotExist) {
+	// A root that is not there yet has nothing to recover; anything else at root that is not a directory is a fault, which
+	// a directory read on some systems would report as absence.
+	info, err := os.Lstat(root)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return nil
+	case err != nil:
+		return errors.Join(errComposeSweep, err)
+	case !info.IsDir():
+		return errComposeSweep
 	}
+	entries, err := os.ReadDir(root)
 	if err != nil {
-		return err
+		return errors.Join(errComposeSweep, err)
+	}
+	projects := map[string]bool{}
+	for _, e := range entries {
+		project, suffix, _ := strings.Cut(e.Name(), ".")
+		switch suffix {
+		case "", "stage", "run", "next", "prev", "trash":
+			if engine.ValidComposeProject(project) {
+				projects[project] = true
+			}
+		}
 	}
 	var errs []error
-	for _, e := range entries {
-		project, suffix, ok := strings.Cut(e.Name(), ".")
-		if !ok || !engine.ValidComposeProject(project) {
-			continue
-		}
-		d := dirsOf(root, project)
-		switch suffix {
-		case "prev":
-			errs = append(errs, restore(d, true))
-		case "stage", "run", "next":
-			errs = append(errs, fsretry.RemoveAll(filepath.Join(root, e.Name())))
+	for _, project := range slices.Sorted(maps.Keys(projects)) {
+		if err := recoverProject(dirsOf(root, project)); err != nil && !errors.Is(err, errComposeEntry) {
+			errs = append(errs, err)
 		}
 	}
-	return errors.Join(errs...)
+	if len(errs) > 0 {
+		return errors.Join(append([]error{errComposeSweep}, errs...)...)
+	}
+	return nil
 }
 
 // writeDir makes dir afresh, mode 0700, and writes files into it, each mode 0600 under directories of mode 0700.

@@ -169,7 +169,10 @@ func newRecordingNode(t *testing.T, docker http.Handler, routes []nodeproto.Rout
 		return (&net.Dialer{}).DialContext(ctx, "tcp", dockerSrv.Listener.Addr().String())
 	}
 	f := node.File{Listen: "127.0.0.1:7711", DockerSocket: node.DefaultDockerSocket, TokenDigest: nodeproto.TokenDigest(token)}
-	handler := node.Handler(f, allow, dialDocker, allowHostSample{}, engine.Compose{}, t.TempDir())
+	handler, err := node.Handler(f, allow, dialDocker, allowHostSample{}, engine.Compose{}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	rec := &recordingNode{}
 	nodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec.mu.Lock()

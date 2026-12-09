@@ -96,10 +96,16 @@ type ComposeResult struct {
 // ComposeNotDeployed is the stderr of a restart or ps of a project with no directory on the node.
 const ComposeNotDeployed = "project not deployed on this server"
 
+// ComposeCommitMarker is the file a node writes in a project's directory once Compose up exits 0 there: only a directory
+// that holds it is a deployed project, whose objects are Kedgr's on that node (4d review r2 F4). No ComposeFile may have
+// its name, or the name it is written under first.
+const ComposeCommitMarker = ".kedgr-committed"
+
 // ValidComposeFileName reports whether name is a ComposeFile's name: relative, "/"-separated, every segment non-empty and
-// neither "." nor "..", with no backslash, colon or NUL. It means the same on every operating system.
+// neither "." nor "..", with no backslash, colon or NUL, and neither ComposeCommitMarker nor its temporary name. It means
+// the same on every operating system.
 func ValidComposeFileName(name string) bool {
-	if name == "" || strings.ContainsAny(name, "\\:\x00") {
+	if name == "" || strings.ContainsAny(name, "\\:\x00") || name == ComposeCommitMarker || name == ComposeCommitMarker+".tmp" {
 		return false
 	}
 	for _, segment := range strings.Split(name, "/") {

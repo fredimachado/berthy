@@ -3,6 +3,7 @@ package node
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net/http"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"testing"
 
+	"kedgr/internal/engine"
 	"kedgr/internal/nodeproto"
 )
 
@@ -114,15 +116,18 @@ func TestComposeLeavesNoSecretUnderTheRoot(t *testing.T) {
 	})
 	t.Run("a node stopped during a request", func(t *testing.T) {
 		root := t.TempDir()
-		for _, dir := range []string{"shop.stage", "shop.run/auth", "shop.run/extra", "shop.next", "cart"} {
+		for _, dir := range []string{"shop.stage", "shop.run/auth", "shop.run/extra", "shop.next", "shop.trash", "cart"} {
 			if err := os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
 				t.Fatal(err)
 			}
 		}
-		for _, f := range []string{"shop.stage/.env", "shop.run/auth/config.json", "shop.run/extra/pins.yaml", "shop.next/.env"} {
+		for _, f := range []string{"shop.stage/.env", "shop.run/auth/config.json", "shop.run/extra/pins.yaml", "shop.next/.env", "shop.trash/.env"} {
 			if err := os.WriteFile(filepath.Join(root, f), []byte(secretSentinel), 0600); err != nil {
 				t.Fatal(err)
 			}
+		}
+		if err := commit(filepath.Join(root, "cart")); err != nil {
+			t.Fatal(err)
 		}
 		composeHandler(t, newFakeDocker(t), root)
 		if found := holdsSentinel(t, root); len(found) > 0 {
@@ -179,7 +184,7 @@ func TestComposeFailedUpKeepsThePreviousFiles(t *testing.T) {
 		}
 		return names
 	}
-	if got := files(); !slices.Equal(got, []string{".env", "compose.yaml", "old.txt"}) || owned(h) != http.StatusOK {
+	if got := files(); !slices.Equal(got, []string{".env", nodeproto.ComposeCommitMarker, "compose.yaml", "old.txt"}) || owned(h) != http.StatusOK {
 		t.Fatalf("after a failed up the project holds %q, owned %d; want the previous up's files, still Kedgr's", got, owned(h))
 	}
 	if entries, _ := os.ReadDir(root); len(entries) != 2 { //nolint:errcheck // The listing is what the test reads.
@@ -193,7 +198,7 @@ func TestComposeFailedUpKeepsThePreviousFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	fresh := composeHandler(t, docker, root)
-	if got := files(); !slices.Equal(got, []string{".env", "compose.yaml", "old.txt"}) || owned(fresh) != http.StatusOK {
+	if got := files(); !slices.Equal(got, []string{".env", nodeproto.ComposeCommitMarker, "compose.yaml", "old.txt"}) || owned(fresh) != http.StatusOK {
 		t.Fatalf("after an interrupted up the project holds %q, owned %d; want the previous files", got, owned(fresh))
 	}
 	// A node stopped between moving the project aside and installing the candidate.
@@ -201,14 +206,14 @@ func TestComposeFailedUpKeepsThePreviousFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	composeHandler(t, docker, root)
-	if got := files(); !slices.Equal(got, []string{".env", "compose.yaml", "old.txt"}) {
+	if got := files(); !slices.Equal(got, []string{".env", nodeproto.ComposeCommitMarker, "compose.yaml", "old.txt"}) {
 		t.Fatalf("after an up interrupted before its candidate the project holds %q, want the previous files", got)
 	}
 	// An up that succeeds keeps nothing of the directory it replaced.
 	if r := up("new.txt"); r.Exit != 0 {
 		t.Fatalf("up: %+v", r)
 	}
-	if entries, _ := os.ReadDir(root); len(entries) != 2 || !slices.Equal(files(), []string{".env", "compose.yaml", "new.txt"}) { //nolint:errcheck // The listing is what the test reads.
+	if entries, _ := os.ReadDir(root); len(entries) != 2 || !slices.Equal(files(), []string{".env", nodeproto.ComposeCommitMarker, "compose.yaml", "new.txt"}) { //nolint:errcheck // The listing is what the test reads.
 		t.Errorf("after a successful up the root holds %v and the project %q, want the project with the new files and the call log", entries, files())
 	}
 }
@@ -285,7 +290,7 @@ func TestComposeInstallMakesTheProjectRestartable(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	if !slices.Equal(names, []string{".env", "compose.yaml", "new.txt"}) {
+	if !slices.Equal(names, []string{".env", nodeproto.ComposeCommitMarker, "compose.yaml", "new.txt"}) {
 		t.Errorf("the project holds %q, want the second install's files", names)
 	}
 	if code := serve(h, http.MethodGet, "/v1.44/containers/"+container+"/json", authorized()).Code; code != http.StatusOK {
@@ -295,5 +300,142 @@ func TestComposeInstallMakesTheProjectRestartable(t *testing.T) {
 	var c composeCall
 	if code != http.StatusOK || result.Exit != 0 || json.Unmarshal(result.Stdout, &c) != nil || c.Dir != dir {
 		t.Fatalf("restart after install: %d %s, want a run in the project's directory", code, body)
+	}
+}
+
+// projectState is a project's directory under root as the tests compare it: its file names, sorted, and whether the
+// project's container is Kedgr's through h. A missing directory has no names.
+func projectState(t *testing.T, h http.Handler, root string) ([]string, int) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(root, "shop"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names, serve(h, http.MethodGet, "/v1.44/containers/"+committedContainer+"/json", authorized()).Code
+}
+
+// committedContainer is a container of the Compose project shop.
+const committedContainer = "c0ffee0000000000000000000000000000000000000000000000000000000002"
+
+// seedProject writes dir under root with the request files of names and, when committed, the commit marker.
+func seedProject(t *testing.T, root, dir string, committed bool, names ...string) {
+	t.Helper()
+	if err := writeDir(filepath.Join(root, dir), composeFiles(names...)); err != nil {
+		t.Fatal(err)
+	}
+	if committed {
+		if err := commit(filepath.Join(root, dir)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Ownership and commit come from the commit marker, never from a directory's name or presence (4d review r2 F4, F13). A
+// node restarted in each state an interrupted up, install or removal can leave comes back with the project committed or
+// absent: an uncommitted first candidate gives no ownership; a committed P keeps its files whatever is left of the P it
+// replaced, as P.prev or a P.trash removal cut short, also after a second interruption during that cleanup; and a
+// candidate with a committed P.prev comes back as P.prev.
+func TestComposeCommitMarkerSettlesOwnership(t *testing.T) {
+	committedFiles := func(names ...string) []string {
+		return append([]string{".env", nodeproto.ComposeCommitMarker, "compose.yaml"}, names...)
+	}
+	for _, tc := range []struct {
+		name  string
+		seed  func(t *testing.T, root string)
+		files []string // nil: no project directory
+		owned int
+	}{
+		{"an interrupted first up", func(t *testing.T, root string) {
+			seedProject(t, root, "shop", false, "candidate.txt")
+		}, nil, http.StatusForbidden},
+		{"a P.prev with no candidate and no marker", func(t *testing.T, root string) {
+			seedProject(t, root, "shop.prev", false, "old.txt")
+		}, nil, http.StatusForbidden},
+		{"a candidate over a committed P.prev", func(t *testing.T, root string) {
+			seedProject(t, root, "shop.prev", true, "old.txt")
+			seedProject(t, root, "shop", false, "candidate.txt")
+		}, committedFiles("old.txt"), http.StatusOK},
+		{"a commit before P.prev became P.trash", func(t *testing.T, root string) {
+			seedProject(t, root, "shop.prev", true, "old.txt")
+			seedProject(t, root, "shop", true, "new.txt")
+		}, committedFiles("new.txt"), http.StatusOK},
+		{"a P.trash removal cut short", func(t *testing.T, root string) {
+			seedProject(t, root, "shop", true, "new.txt")
+			// What a recursive removal of the old directory left: its marker and its .env are gone.
+			if err := writeDir(filepath.Join(root, "shop.trash"), []nodeproto.ComposeFile{{Name: "old.txt", Data: []byte("old")}}); err != nil {
+				t.Fatal(err)
+			}
+		}, committedFiles("new.txt"), http.StatusOK},
+		{"a removal of a forgotten project cut short", func(t *testing.T, root string) {
+			seedProject(t, root, "shop.trash", true, "old.txt")
+		}, nil, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			docker := newFakeDocker(t)
+			docker.addContainer(committedContainer, map[string]string{"com.docker.compose.project": "shop"})
+			// Before the node restarts, ownership already needs the marker.
+			tc.seed(t, root)
+			check := func(h http.Handler, when string) {
+				t.Helper()
+				files, owned := projectState(t, h, root)
+				if !slices.Equal(files, tc.files) || owned != tc.owned {
+					t.Errorf("%s: the project holds %q, owned %d; want %q, %d", when, files, owned, tc.files, tc.owned)
+				}
+				entries, err := os.ReadDir(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, e := range entries {
+					if e.Name() != "shop" {
+						t.Errorf("%s: the root also holds %s", when, e.Name())
+					}
+				}
+			}
+			check(composeHandler(t, docker, root), "after a restart")
+			// A second interruption, during the first restart's cleanup, leaves the same state again: the next start
+			// settles it the same way.
+			tc.seed(t, root)
+			check(composeHandler(t, docker, root), "after a second restart")
+		})
+	}
+}
+
+// A node whose Compose root cannot be recovered does not start: Handler returns errComposeSweep and no handler, so the
+// node never serves with ownership a directory recovery did not settle (4d review r2 F13).
+func TestComposeRootThatCannotBeRecoveredStopsTheNode(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "root")
+	if err := os.WriteFile(root, []byte("not a directory"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	allow, err := nodeproto.NewAllowlist(nodeproto.Routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := File{Listen: "127.0.0.1:7711", DockerSocket: DefaultDockerSocket, TokenDigest: nodeproto.TokenDigest(testToken)}
+	h, err := Handler(f, allow, newFakeDocker(t).dial, fakeHost{}, engine.Compose{}, root)
+	if h != nil || !errors.Is(err, errComposeSweep) || err.Error() == "" {
+		t.Fatalf("Handler: %v %v, want no handler and errComposeSweep", h, err)
+	}
+}
+
+// The commit marker's name, and the name it is written under first, are no request file's name: a project could
+// otherwise ship a candidate that looks committed (4d review r2 F4).
+func TestComposeFileCannotBeTheCommitMarker(t *testing.T) {
+	root := t.TempDir()
+	h := composeHandler(t, newFakeDocker(t), root)
+	for _, name := range []string{nodeproto.ComposeCommitMarker, nodeproto.ComposeCommitMarker + ".tmp"} {
+		files := append(composeFiles(), nodeproto.ComposeFile{Name: name, Data: []byte("committed\n")})
+		code, _, body := runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: nodeproto.ComposeCommand{Kind: "up", Mode: "replace"}, Files: files})
+		if code != http.StatusBadRequest {
+			t.Errorf("a file named %s: %d %s, want 400", name, code, body)
+		}
+	}
+	if c := calls(t, root); len(c) != 0 {
+		t.Errorf("Compose ran %q", c)
 	}
 }

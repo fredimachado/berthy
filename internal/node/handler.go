@@ -26,10 +26,13 @@ type DialFunc func(ctx context.Context) (net.Conn, error)
 
 // Handler serves one node: token check, then HelloPath, HostPath, ComposePath, or a Docker request matched against the
 // allowlist. composeRoot is nodeproto.ComposeRoot in production and a temp dir in tests. compose runs Compose against the
-// node's Docker socket: its Command, or ["docker","compose"] when it names none. Handler clears what a node stopped
-// during a Compose request left under composeRoot before it returns, so before the node serves; when it cannot, the node
-// refuses every Compose request.
-func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.HostReader, compose engine.Compose, composeRoot string) http.Handler {
+// node's Docker socket: its Command, or ["docker","compose"] when it names none. Handler recovers what a node stopped
+// during a Compose request left under composeRoot before it returns, so before the node serves. When it cannot, it
+// returns errComposeSweep and no handler: the node must not serve with ownership recovery did not settle.
+func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.HostReader, compose engine.Compose, composeRoot string) (http.Handler, error) {
+	if err := sweepComposeRoot(composeRoot); err != nil {
+		return nil, err
+	}
 	if len(compose.Command) == 0 {
 		compose.Command = []string{"docker", "compose"}
 	}
@@ -45,7 +48,6 @@ func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.Ho
 		DisableCompression: true,
 	}
 	n := &node{digest: []byte(f.TokenDigest), allow: allow, docker: transport, host: host, composeRoot: composeRoot, composer: compose}
-	n.composeSwept = sweepComposeRoot(composeRoot)
 	n.proxy = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.Out.URL.Scheme, r.Out.URL.Host, r.Out.Host = "http", "docker", "docker"
@@ -74,7 +76,7 @@ func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.Ho
 			w.WriteHeader(http.StatusBadGateway)
 		},
 	}
-	return n
+	return n, nil
 }
 
 type node struct {
@@ -86,12 +88,11 @@ type node struct {
 	hostMu sync.Mutex
 	host   metrics.HostReader
 	proxy  *httputil.ReverseProxy
-	// composeRoot holds a directory for each Compose project deployed on this node, which makes its objects Kedgr's.
+	// composeRoot holds a committed directory for each Compose project deployed on this node, which makes its objects
+	// Kedgr's.
 	composeRoot  string
 	composer     engine.Compose
 	composeLocks composeLocks
-	// composeSwept is the failure of the start's sweep of composeRoot, or nil.
-	composeSwept error
 }
 
 func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {

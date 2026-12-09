@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -145,8 +144,8 @@ func (n *node) ownedVolume(ctx context.Context, name string) (string, error) {
 }
 
 // kedgrs reports whether an object with labels is Kedgr's on this node: it carries Kedgr's scope labels, or it belongs to
-// a Compose project P that Compose would accept and whose entry under the Compose root is a directory, not a symlink
-// (plan §2.8).
+// a Compose project P that Compose would accept and whose entry under the Compose root is a committed directory, not a
+// symlink and not a candidate an up has not finished (plan §2.8, 4d review r2 F4).
 func (n *node) kedgrs(labels map[string]string) bool {
 	if nodeproto.Kedgrs(labels) {
 		return true
@@ -155,9 +154,8 @@ func (n *node) kedgrs(labels map[string]string) bool {
 	if !engine.ValidComposeProject(p) {
 		return false
 	}
-	// Lstat, not Stat: a symlink under the root, even to a directory, is not a project directory the node made.
-	info, err := os.Lstat(filepath.Join(n.composeRoot, p))
-	return err == nil && info.IsDir()
+	ok, err := committed(filepath.Join(n.composeRoot, p))
+	return err == nil && ok
 }
 
 // inspect reads one object from Docker, in one round trip, into v. Docker's 404 is a *notFound; any other answer that is

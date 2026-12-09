@@ -259,7 +259,11 @@ func newTestHandlerAt(t *testing.T, dial DialFunc, host metrics.HostReader, root
 		t.Fatal(err)
 	}
 	f := File{Listen: "127.0.0.1:7711", DockerSocket: DefaultDockerSocket, TokenDigest: nodeproto.TokenDigest(testToken)}
-	return Handler(f, allow, dial, host, engine.Compose{}, root)
+	h, err := Handler(f, allow, dial, host, engine.Compose{}, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
 }
 
 // serve runs one request without a body through h and answers the recorded response.
