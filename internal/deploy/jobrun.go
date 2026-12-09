@@ -191,17 +191,22 @@ func (c *Controller) jobOutput(ctx context.Context, host Host, container string,
 	return d.Logs
 }
 
-// runComposeCommand runs the command as an exec in the running container of the job's service. Docker cannot stop an exec, so a
-// command that runs past its time limit is recorded as timed out and may go on, as may one whose run is cancelled: the outcome's
-// Exec names it. A command that is streamed ends with its stream.
+// runComposeCommand runs the command as an exec in the running container of the job's service, on the app's server
+// (dockerSite). Docker cannot stop an exec, so a command that runs past its time limit is recorded as timed out and may go
+// on, as may one whose run is cancelled: the outcome's Exec names it. A command that is streamed ends with its stream. A
+// lookup, list or exec that gets no answer from the app's server records that server's text.
 func (c *Controller) runComposeCommand(ctx context.Context, m manifest.Manifest, job manifest.Job, st jobs.Streams) (jobs.Outcome, error) {
-	e, ok := c.agentHostOr().(composeJobEngine)
+	site, err := c.dockerSite(ctx, m, job.App)
+	if err != nil {
+		return refusedRun(jobs.Outcome{}, err)
+	}
+	e, ok := site.host.(composeJobEngine)
 	if !ok {
 		return jobs.Outcome{}, errors.New("exec unavailable")
 	}
 	containers, err := e.ComposeContainers(ctx, m.ComposeProject(c.Environment, job.App))
 	if err != nil {
-		return jobs.Outcome{}, err
+		return refusedRun(jobs.Outcome{}, site.failure(err, err))
 	}
 	id, err := jobs.PickComposeContainer(containers, job.Service)
 	switch {
@@ -228,9 +233,20 @@ func (c *Controller) runComposeCommand(ctx context.Context, m manifest.Manifest,
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		out.TimedOut, out.Output = true, c.lastLines(capCtx, tail)
 	default:
-		return out, err
+		return refusedRun(out, site.failure(err, err))
 	}
 	return out, nil
+}
+
+// refusedRun is out with a refusal's text as its Detail, for a command that a refusal kept from running or ending, such as
+// its server's fault; any other error is returned as it is.
+func refusedRun(out jobs.Outcome, err error) (jobs.Outcome, error) {
+	var r Refusal
+	if errors.As(err, &r) {
+		out.Detail = string(r)
+		return out, nil
+	}
+	return out, err
 }
 
 // lastLines is the last diagnosticLogLines lines of the tail of a command's output, redacted. A tail that filled its buffer
