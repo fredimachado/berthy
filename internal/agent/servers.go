@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"sort"
+	"sync"
 
 	"kedgr/internal/api"
 	"kedgr/internal/engine"
+	"kedgr/internal/nodeproto"
 	"kedgr/internal/scope"
 )
 
@@ -54,6 +56,7 @@ func clusterServers(ctx context.Context, e *engine.Engine, id scope.ID) ([]api.S
 			Availability: n.Availability, Tasks: tasks[n.ID], Labels: labels})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
+	setNodeStates(ctx, hs, rows)
 	return rows, nil
 }
 
@@ -83,4 +86,43 @@ func runningTasksByNode(ctx context.Context, cluster engine.Cluster, id scope.ID
 		}
 	}
 	return counts, nil
+}
+
+// nodeState is a server row's node: current or behind by the protocol a registered server's hello named, or the fault
+// of a server the lookup cannot use. Any other failure, such as a node list that could not be read, is unreachable.
+func nodeState(protocol int, err error) string {
+	var serverErr *engine.ServerError
+	switch {
+	case err == nil && protocol == nodeproto.Protocol:
+		return "current"
+	case err == nil && protocol == nodeproto.Protocol-1:
+		return "behind"
+	case errors.As(err, &serverErr):
+		switch serverErr.Fault {
+		case engine.ServerRefused:
+			return "refused"
+		case engine.ServerMismatch:
+			return "mismatch"
+		case engine.ServerUnsupported:
+			return "unsupported"
+		case engine.ServerUnregistered:
+			return "unregistered"
+		}
+	}
+	return "unreachable"
+}
+
+// setNodeStates sets each row's node: agent for the agent's own server, and for every other server what its node's
+// hello answers, all looked up at once through one Resolver, so a node that does not answer delays no other.
+func setNodeStates(ctx context.Context, hs *engine.Hosts, rows []api.Server) {
+	names := hs.Resolver()
+	var wg sync.WaitGroup
+	for i := range rows {
+		if rows[i].Agent {
+			rows[i].Node = "agent"
+			continue
+		}
+		wg.Go(func() { rows[i].Node = nodeState(names.Protocol(ctx, rows[i].Name)) })
+	}
+	wg.Wait()
 }

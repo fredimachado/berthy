@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"kedgr/internal/logs"
 	"net/http"
@@ -28,10 +27,12 @@ func (e *daemon) Open(ctx context.Context, id string, opts logs.OpenOptions) (io
 	if err != nil {
 		return nil, false, err
 	}
-	client := http.Client{Transport: e.http.Transport}
-	resp, err := doDocker(&client, req)
+	resp, err := doDocker(e.streaming(), req)
 	if err != nil {
-		return nil, false, fmt.Errorf("Docker unavailable: %w", err) //nolint:staticcheck // Docker is a proper name.
+		if e.noAnswer(ctx, err) {
+			return nil, false, &remoteError{message: errNoAnswer.Error(), cause: errNoAnswer}
+		}
+		return nil, false, e.transportError(ctx, err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close() //nolint:errcheck // The HTTP status determines the refusal.

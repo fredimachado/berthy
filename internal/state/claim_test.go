@@ -24,6 +24,23 @@ func TestCheckOwnerNeverWritesAndRefusesAMissingOwner(t *testing.T) {
 	}
 }
 
+// A store with only one of its two owner rows is not unowned: CheckOwner refuses it as Claim does, as another owner.
+func TestCheckOwnerRefusesHalfAnOwner(t *testing.T) {
+	for _, row := range []string{"project", "environment"} {
+		s, _, _ := testStoreEnv(t, "dev")
+		if _, err := s.db.Exec(`INSERT INTO metadata VALUES(?,?)`, row, []byte("alpha")); err != nil {
+			t.Fatal(err)
+		}
+		var oe *OwnerError
+		if err := s.Claim(t.Context(), "alpha"); !errors.As(err, &oe) {
+			t.Fatalf("Claim with only %s: %v, want an *OwnerError", row, err)
+		}
+		if err := s.CheckOwner(t.Context(), "alpha"); !errors.As(err, &oe) || errors.Is(err, ErrNoOwner) {
+			t.Errorf("CheckOwner with only %s: %v, want an *OwnerError", row, err)
+		}
+	}
+}
+
 func TestClaimIsKeptAndRefusesAnotherProject(t *testing.T) {
 	s, dir, key := testStoreEnv(t, "dev")
 	ctx := context.Background()

@@ -109,6 +109,7 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 		"cli/alias.go:commandSummaries:map key:jobs":        1,
 		"cli/alias.go:commandSummaries:map key:key":         1,
 		"cli/alias.go:commandSummaries:map key:logs":        1,
+		"cli/alias.go:commandSummaries:map key:node":        1,
 		"cli/alias.go:commandSummaries:map key:remove":      1,
 		"cli/alias.go:commandSummaries:map key:restore":     1,
 		"cli/alias.go:commandSummaries:map key:run":         1,

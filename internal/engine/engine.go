@@ -6,8 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"kedgr/internal/api"
+	"kedgr/internal/logctx"
 	"kedgr/internal/metrics"
+	"kedgr/internal/nodeproto"
+	"kedgr/internal/strictjson"
 	"net"
 	"net/http"
 	"net/url"
@@ -32,8 +36,14 @@ type Engine struct {
 // client is one connection to a Docker daemon's API. The manager and the daemon of the agent's server share it.
 type client struct {
 	http *http.Client
+	// streams sends a registered server's long streams, such as a followed log: it has no total timeout, and bounds only
+	// the wait for the answer's headers (remoteHeaderTimeout). The agent's own client has none, and streams with untimed.
+	streams *http.Client
 	// dial opens every connection to Docker: the HTTP client's and an exec or attach session's.
 	dial dialFunc
+	// token is the node token of a registered server's client, which upgrade sends on its raw connection; the HTTP client's
+	// authTransport sends it on every other request. The agent's own client has none.
+	token []byte
 }
 
 // manager is the Swarm manager API of the agent's cluster, which the agent's daemon serves.
@@ -60,14 +70,20 @@ const agentServerName = "agent"
 // connection. The metrics collector's four concurrent stats calls fit within it too.
 const inspectWorkers = 8
 
-// New builds the Engine of the Docker socket of the agent's server, which is named server.
-func New(socket, server string) *Engine {
+// New builds the Engine of the agent server's Docker socket, the server being named server, and of the servers registered
+// when the agent started.
+func New(socket, server string, remotes []Remote) *Engine {
 	if socket == "" {
 		socket = "/var/run/docker.sock"
 	}
-	return engineOf(dialClient(func(ctx context.Context) (net.Conn, error) {
+	e := engineOf(dialClient(func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}), server)
+	e.hosts.remotes = make(map[string]*daemon, len(remotes))
+	for _, r := range remotes {
+		e.hosts.remotes[r.NodeID] = newRemoteHost(r, nil)
+	}
+	return e
 }
 
 // Assemble is the Engine of the cluster c and the hosts hs. It gives hs the cluster's node list, which names the server of
@@ -97,10 +113,29 @@ func (e *Engine) Hosts() *Hosts {
 
 // dialClient is the client whose connections come from dial. Tests in this package pass a TCP loopback dialer.
 func dialClient(dial dialFunc) *client {
-	tr := &http.Transport{Proxy: nil, MaxIdleConnsPerHost: inspectWorkers, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	return &client{http: &http.Client{Transport: dialTransport(dial), Timeout: 5 * time.Second}, dial: dial}
+}
+
+// untimed is e's HTTP client without its timeout, for a stream or a request under the caller's deadline. It keeps the
+// transport and the redirect rule.
+func (e *client) untimed() *http.Client {
+	return &http.Client{Transport: e.http.Transport, CheckRedirect: e.http.CheckRedirect}
+}
+
+// streaming is the client of a stream that only its context ends: a registered server's streams client, which bounds the
+// wait for the node's answer, or the agent's own untimed client.
+func (e *client) streaming() *http.Client {
+	if e.streams != nil {
+		return e.streams
+	}
+	return e.untimed()
+}
+
+// dialTransport is the HTTP transport whose connections come from dial.
+func dialTransport(dial dialFunc) *http.Transport {
+	return &http.Transport{Proxy: nil, MaxIdleConnsPerHost: inspectWorkers, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return dial(ctx)
 	}}
-	return &client{http: &http.Client{Transport: tr, Timeout: 5 * time.Second}, dial: dial}
 }
 
 // engineOf is the Engine whose manager and the daemon of its one server, named server or else "agent", both use c.
@@ -120,16 +155,41 @@ func (e *client) get(ctx context.Context, path string, out any) error {
 	}
 	resp, err := doDocker(e.http, req)
 	if err != nil {
-		return fmt.Errorf("Docker unavailable: %w", err) //nolint:staticcheck // Docker is a proper name.
+		return e.transportError(ctx, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return &StatusError{Code: resp.StatusCode}
+		return &StatusError{Code: resp.StatusCode, NotKedgrs: e.token != nil && resp.StatusCode == http.StatusForbidden && scopeRefusal(resp.Body)}
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return e.parseError(ctx, err)
+	}
+	return nil
 }
 
-type StatusError struct{ Code int }
+// StatusError is a Docker answer other than success. NotKedgrs marks a kedgr node's 403 scope refusal: the object exists,
+// and it is not Kedgr's, so a reader treats it as one it cannot see.
+type StatusError struct {
+	Code      int
+	NotKedgrs bool
+}
+
+// maxRefusal bounds the refusal body read from a kedgr node.
+const maxRefusal = 256
+
+// scopeRefusal reports whether body is a kedgr node's refusal with the scope fault.
+func scopeRefusal(body io.Reader) bool {
+	b, err := io.ReadAll(io.LimitReader(body, maxRefusal+1))
+	var refusal nodeproto.ErrorBody
+	return err == nil && len(b) <= maxRefusal && strictjson.Unmarshal(b, &refusal) == nil && refusal.Fault == nodeproto.FaultScope
+}
+
+// shows reports whether a reader of this client lists a container with labels. The agent's own daemon shows every
+// container. A registered server's node refuses to show one that is not Kedgr's, so its readers skip a container without
+// Kedgr's scope labels rather than ask for it and be refused.
+func (e *client) shows(labels map[string]string) bool {
+	return e.token == nil || nodeproto.Kedgrs(labels)
+}
 
 func (e *StatusError) Error() string { return fmt.Sprintf("Docker API status %d", e.Code) }
 
@@ -201,6 +261,7 @@ type task struct {
 	}
 }
 type inspect struct {
+	ID           string `json:"Id"`
 	RestartCount int
 	State        struct {
 		OOMKilled bool
@@ -208,34 +269,75 @@ type inspect struct {
 	}
 }
 
+// AppsOption changes how Apps reads.
+type AppsOption struct {
+	resolver *Resolver
+}
+
+// Through has Apps look its servers up through r, so the rest of the caller's request reuses those lookups: a server
+// Apps reached, or failed to reach, answers the same way afterwards.
+func Through(r *Resolver) AppsOption { return AppsOption{resolver: r} }
+
 // Apps lists the Swarm services and Compose projects of the cluster, each replica with its container's details as the host
-// that runs it reports them. Every host's containers are listed before the cluster's services. A task with no node yet, or on
-// a node the cluster no longer lists, keeps its replica without a server and without details. The nodes are listed at most
-// once.
-func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
+// that runs it reports them. It reads the agent's own server and every server registered with a kedgr node. A task with no
+// node yet, or on a node the cluster no longer lists, keeps its replica without a server and without details; a task on a
+// node without a registered server keeps its server and has no details. The nodes are listed at most once, and only when a
+// server is registered or a task runs elsewhere.
+//
+// Every local read comes first, on ctx: the containers of each server whose Host the lookup holds itself, the cluster's
+// services, the node list, and those servers' container details. The registered servers are then read at once, each on
+// its own, under remoteContext, a child of ctx that ends before it: a server that stalls uses up only that share, never
+// another server's read, and never the time the caller's own reads after Apps need. A registered server that fails, at
+// its hello, its inventory or its details, leaves its Swarm replicas without details and its Compose replicas out of the
+// answer, and gets one log line. The agent's own server failing is Apps' error.
+//
+// Apps looks its servers up through a Resolver of its own, or through the caller's with Through.
+func (e *Engine) Apps(ctx context.Context, opts ...AppsOption) ([]api.App, error) {
 	hs := e.Hosts()
-	servers := hs.Servers()
-	inventories := make(map[string]HostReplicas, len(servers))
-	for _, server := range servers {
-		h, err := hs.Host(server)
-		if err != nil {
-			return nil, err
+	nodes := hs.Resolver()
+	for _, o := range opts {
+		if o.resolver != nil {
+			nodes = o.resolver
 		}
-		if inventories[server], err = h.ReplicaInventory(ctx); err != nil {
-			return nil, err
+	}
+	failed := map[string]bool{}
+	// fail decides a server's failure: the agent's own is the error, any other server is left out and logged.
+	fail := func(server string, err error) error {
+		if server == hs.agent {
+			return err
+		}
+		failed[server] = true
+		logctx.From(ctx, nil).WarnContext(ctx, "server unavailable for apps", "server", server)
+		return nil
+	}
+	hosts := map[string]Host{}
+	inventories := map[string]HostReplicas{}
+	local := hs.localServers()
+	for _, server := range local {
+		h, err := nodes.Host(ctx, server)
+		if err == nil {
+			hosts[server] = h
+			inventories[server], err = h.ReplicaInventory(ctx)
+		}
+		if err != nil {
+			if err = fail(server, err); err != nil {
+				return nil, err
+			}
 		}
 	}
 	swarm, taskNodes, err := e.cluster.SwarmApps(ctx)
 	if err != nil {
 		return nil, err
 	}
-	apps := map[string]*api.App{}
-	// The server of each replica: a Swarm replica by its task ID, a Compose replica by its container ID.
-	taskServer, containerServer := map[string]string{}, map[string]string{}
-	serverOf := hs.serverNamer(ctx)
+	servers, err := nodes.appServers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Each Swarm replica on a known node gets its server now, from the one node list, and goes to that server's list. The
+	// slice does not grow after this, so the pointers stay valid, and each server's reads touch only its own replicas.
+	placed := map[string][]*api.Replica{}
 	for i := range swarm {
 		a := &swarm[i]
-		apps["swarm:"+a.Ref.Name] = a
 		for ri := range a.Roles {
 			for pi := range a.Roles[ri].Replicas {
 				r := &a.Roles[ri].Replicas[pi]
@@ -243,7 +345,7 @@ func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 				if node == "" {
 					continue
 				}
-				server, err := serverOf(node)
+				server, err := nodes.serverOf(ctx, node)
 				var unknown *UnknownNodeError
 				if errors.As(err, &unknown) {
 					continue
@@ -251,48 +353,41 @@ func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 				if err != nil {
 					return nil, err
 				}
-				taskServer[r.TaskID], r.Server = server, server
-				if r.ContainerID == "" {
-					r.ContainerID = inventories[server].TaskContainers[r.TaskID]
-				}
+				r.Server = server
+				placed[server] = append(placed[server], r)
 			}
 		}
 	}
-	for _, server := range servers {
-		for _, c := range inventories[server].Compose {
-			for ri := range c.Roles {
-				for pi := range c.Roles[ri].Replicas {
-					r := &c.Roles[ri].Replicas[pi]
-					containerServer[r.ContainerID], r.Server = server, server
-				}
-			}
-			addComposeApp(apps, c)
-		}
-	}
-	// Pointers are taken only now, after every append, so they cannot go stale.
-	targets := map[string][]*api.Replica{}
-	for _, a := range apps {
-		for ri := range a.Roles {
-			for pi := range a.Roles[ri].Replicas {
-				r := &a.Roles[ri].Replicas[pi]
-				server := containerServer[r.ContainerID]
-				if r.TaskID != "" {
-					server = taskServer[r.TaskID]
-				}
-				targets[server] = append(targets[server], r)
-			}
-		}
-	}
-	for _, server := range servers {
-		if len(targets[server]) == 0 {
+	for _, server := range local {
+		if failed[server] {
 			continue
 		}
-		h, err := hs.Host(server)
-		if err != nil {
-			return nil, err
+		inv := inventories[server]
+		if err := fillServer(ctx, hosts[server], server, placed[server], &inv); err != nil {
+			if err = fail(server, err); err != nil {
+				return nil, err
+			}
 		}
-		if err := h.FillReplicaDetails(ctx, targets[server]); err != nil {
-			return nil, err
+	}
+	remote := slices.DeleteFunc(slices.Clone(servers), func(s string) bool { return slices.Contains(local, s) })
+	read := readRemoteServers(ctx, nodes, remote, placed)
+	for i, server := range remote {
+		if read[i].err != nil {
+			fail(server, read[i].err) //nolint:errcheck // fail records a registered server's failure and answers nil.
+			continue
+		}
+		inventories[server] = read[i].inv
+	}
+	apps := map[string]*api.App{}
+	for i := range swarm {
+		apps["swarm:"+swarm[i].Ref.Name] = &swarm[i]
+	}
+	for _, server := range servers {
+		if failed[server] {
+			continue
+		}
+		for _, c := range inventories[server].Compose {
+			addComposeApp(apps, c)
 		}
 	}
 	out := make([]api.App, 0, len(apps))
@@ -302,6 +397,86 @@ func (e *Engine) Apps(ctx context.Context) ([]api.App, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Ref.Kind+out[i].Ref.Name < out[j].Ref.Kind+out[j].Ref.Name })
 	return out, nil
+}
+
+// remoteAppsTimeout bounds Apps' reads on the registered servers for a caller whose context has no deadline.
+const remoteAppsTimeout = 5 * time.Second
+
+// remoteContext is the context of Apps' reads on the registered servers: a child of ctx that ends at half of what is left
+// of ctx's deadline, or after remoteAppsTimeout without one. The caller keeps the other half for its reads after Apps.
+func remoteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Deadline(); ok {
+		return context.WithTimeout(ctx, time.Until(deadline)/2)
+	}
+	return context.WithTimeout(ctx, remoteAppsTimeout)
+}
+
+// remoteRead is one registered server's inventory with its details filled, or why it could not be read.
+type remoteRead struct {
+	inv HostReplicas
+	err error
+}
+
+// readRemoteServers reads every registered server in servers at once, one goroutine each, under one remoteContext, and
+// joins them all before it returns: each answer is at the server's index. A goroutine writes only its own answer and the
+// Swarm replicas placed on its own server.
+func readRemoteServers(ctx context.Context, nodes *Resolver, servers []string, placed map[string][]*api.Replica) []remoteRead {
+	rctx, cancel := remoteContext(ctx)
+	defer cancel()
+	out := make([]remoteRead, len(servers))
+	var wg sync.WaitGroup
+	for i, server := range servers {
+		swarm := placed[server]
+		wg.Go(func() {
+			h, err := nodes.Host(rctx, server)
+			if err == nil {
+				out[i].inv, err = h.ReplicaInventory(rctx)
+			}
+			if err == nil {
+				err = fillServer(rctx, h, server, swarm, &out[i].inv)
+			}
+			out[i].err = err
+		})
+	}
+	wg.Wait()
+	return out
+}
+
+// fillServer fills the details of the replicas server runs: swarm, its Swarm replicas, and the Compose replicas of its
+// inventory inv. The details are filled into copies and kept only when every inspect succeeds, so a failed server's
+// replicas read as if it had none.
+func fillServer(ctx context.Context, h Host, server string, swarm []*api.Replica, inv *HostReplicas) error {
+	var targets []*api.Replica
+	for _, r := range swarm {
+		if r.ContainerID == "" {
+			r.ContainerID = inv.TaskContainers[r.TaskID]
+		}
+		targets = append(targets, r)
+	}
+	for ci := range inv.Compose {
+		for ri := range inv.Compose[ci].Roles {
+			for pi := range inv.Compose[ci].Roles[ri].Replicas {
+				r := &inv.Compose[ci].Roles[ri].Replicas[pi]
+				r.Server = server
+				targets = append(targets, r)
+			}
+		}
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	filled := make([]api.Replica, len(targets))
+	copies := make([]*api.Replica, len(filled))
+	for i, r := range targets {
+		filled[i], copies[i] = *r, &filled[i]
+	}
+	if err := h.FillReplicaDetails(ctx, copies); err != nil {
+		return err
+	}
+	for i, r := range targets {
+		*r = filled[i]
+	}
+	return nil
 }
 
 // addComposeApp adds one host's Compose app to apps, joining the roles of a project another host also runs.
@@ -378,6 +553,9 @@ func (e *daemon) ReplicaInventory(ctx context.Context) (HostReplicas, error) {
 	apps := map[string]*api.App{}
 	var projects []string
 	for _, c := range cs {
+		if !e.shows(c.Labels) {
+			continue
+		}
 		if id := c.Labels["com.docker.swarm.task.id"]; id != "" {
 			inv.TaskContainers[id] = c.ID
 		}
@@ -426,7 +604,8 @@ func activeTask(t task) bool {
 // error wins and cancels the inspects still in flight. Targets are still handed
 // out after a failure or a dead context: details then fails fast in e.Get, so a
 // parent deadline is reported as an error instead of being skipped. A container
-// this daemon does not have (404) leaves its replica without details.
+// this daemon does not have (404), or that a node refuses because it is not Kedgr's, leaves its replica without details.
+// A node's inspect must name the container asked for: one that is null, or of another container, is an error.
 func (e *daemon) FillReplicaDetails(ctx context.Context, targets []*api.Replica) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -461,13 +640,17 @@ func (e *client) details(ctx context.Context, r *api.Replica) error {
 	if r.ContainerID == "" {
 		return nil
 	}
-	var d inspect
+	var d *inspect
 	if err := e.get(ctx, "/containers/"+url.PathEscape(r.ContainerID)+"/json", &d); err != nil {
-		if status, ok := err.(*StatusError); ok && status.Code == 404 {
+		if status, ok := err.(*StatusError); ok && (status.Code == 404 || status.NotKedgrs) {
 			return nil
 		}
 		return err
-	} else {
+	} else if e.token != nil && (d == nil || d.ID != r.ContainerID) {
+		// A node's inspect that is null, or of another container, is a failed read, never details: a zero inspect would
+		// read as a container with no health check and no restarts.
+		return &remoteError{message: errInvalidResponse.Error(), cause: errInvalidResponse}
+	} else if d != nil {
 		r.RestartCount = &d.RestartCount
 		r.OOMKilled = &d.State.OOMKilled
 		if d.State.Health == nil {
@@ -485,7 +668,9 @@ func (e *daemon) Containers(ctx context.Context) ([]metrics.ContainerRef, error)
 	}
 	out := make([]metrics.ContainerRef, 0, len(cs))
 	for _, c := range cs {
-		out = append(out, metrics.ContainerRef{ID: c.ID, Labels: c.Labels})
+		if e.shows(c.Labels) {
+			out = append(out, metrics.ContainerRef{ID: c.ID, Labels: c.Labels})
+		}
 	}
 	return out, nil
 }

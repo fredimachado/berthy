@@ -35,6 +35,10 @@ func diagnosticRecord(opID string, seq int) string {
 func approvalRecord(id string) string     { return "approval:" + id + ":request" }
 func jobOutputRecord(runID string) string { return "job_output:" + runID }
 
+// serverTokenRecord is the record of a registered server's token. A server belongs to no environment, so its token is
+// sealed for the empty one.
+func serverTokenRecord(nodeID string) string { return "server:" + nodeID + ":token" }
+
 func intentPart(part string) func(a, b string) (string, error) {
 	return func(opID, ordinal string) (string, error) {
 		n, err := strconv.Atoi(ordinal)
@@ -63,6 +67,7 @@ var sealedColumns = []sealedColumn{
 	{"job_runs", "output_sealed", `SELECT rowid,environment,CAST(id AS TEXT),'',output_sealed FROM job_runs WHERE output_sealed IS NOT NULL`, func(id, _ string) (string, error) { return jobOutputRecord(id), nil }},
 	{"approvals", "request_sealed", `SELECT rowid,environment,id,'',request_sealed FROM approvals`, func(id, _ string) (string, error) { return approvalRecord(id), nil }},
 	{"backup_keys", "sealed", `SELECT rowid,environment,key_id,'',sealed FROM backup_keys`, func(id, _ string) (string, error) { return backupKeyRecord(id), nil }},
+	{"servers", "token_sealed", `SELECT rowid,'',node_id,'',token_sealed FROM servers`, func(nodeID, _ string) (string, error) { return serverTokenRecord(nodeID), nil }},
 }
 
 type sealedValue struct {

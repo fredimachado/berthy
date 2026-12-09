@@ -1872,15 +1872,17 @@ In `ps --json` and `describe --json`, each replica has `server`, the name `serve
 
 Scripts that parsed the former `ps` key-value output can use `ps --json` for managed apps or `ps --all --json` for the former full scope. Other commands also accept `--json` for machine-readable output.
 
-`server list` lists the servers of the Swarm cluster the agent runs in: each server's name, role, state, availability and address, how many of the selected environment's tasks run on it, and its labels. The agent's own server shows `manager (agent)`. The agent's own server is always named by the agent's hostname. Any other server wants the first valid one of its `kedgr.server` label and its hostname, in that order: a label that is not a valid name falls through to the hostname. If neither is valid, if the wanted name is the agent's name, or if another server wants the same name (the agent's server included), the server is named by the first 12 characters of its node ID instead, or by its full node ID if those are taken too. A server that can get none of these names is not listed. `server list --json` prints the same rows as JSON objects with `name`, `role`, `agent`, `address`, `state`, `availability`, `tasks` and `labels`.
+`server list` lists the servers of the Swarm cluster the agent runs in: each server's name, role, state, availability, node and address, how many of the selected environment's tasks run on it, and its labels. The agent's own server shows `manager (agent)`. The agent's own server is always named by the agent's hostname. Any other server wants the first valid one of its `kedgr.server` label and its hostname, in that order: a label that is not a valid name falls through to the hostname. If neither is valid, if the wanted name is the agent's name, or if another server wants the same name (the agent's server included), the server is named by the first 12 characters of its node ID instead, or by its full node ID if those are taken too. A server that can get none of these names is not listed. `server list --json` prints the same rows as JSON objects with `name`, `role`, `agent`, `address`, `state`, `availability`, `tasks`, `labels` and `node`.
 
-For example, this cluster has the agent's server and a drained worker:
+The node column says how the server's kedgr node answers the agent: `agent` for the agent's own server, which needs none; `current` when the node speaks the agent's protocol; `behind` when it speaks the protocol before it; `unregistered` when the server has no kedgr node; `unreachable` when the node does not answer; `refused` when it refuses the agent's node token; `mismatch` when it answers as another Swarm node; and `unsupported` when it speaks a protocol the agent does not support.
+
+For example, this cluster has the agent's server and a drained worker whose node does not answer:
 
 <!-- kedgr-output: server-list.golden -->
 ```text
-Name      Role             State  Availability  Address        Tasks  Labels
-desktop   manager (agent)  ready  active        172.21.112.66  3      -
-worker-1  worker           down   drain         10.0.0.5       0      kedgr.server=worker-1, zone=b
+Name      Role             State  Availability  Node         Address        Tasks  Labels
+desktop   manager (agent)  ready  active        agent        172.21.112.66  3      -
+worker-1  worker           down   drain         unreachable  10.0.0.5       0      kedgr.server=worker-1, zone=b
 ```
 
 #### Logs

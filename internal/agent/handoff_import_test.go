@@ -445,7 +445,7 @@ func newTargetHost(t *testing.T) *targetHost {
 	r := host.runtimes[id]
 	docker := newHandoffDocker()
 	hs := sh.Engine.Hosts()
-	agentHost, err := hs.Host(hs.AgentServer())
+	agentHost, err := hs.Host(t.Context(), hs.AgentServer())
 	if err != nil {
 		t.Fatal(err)
 	}

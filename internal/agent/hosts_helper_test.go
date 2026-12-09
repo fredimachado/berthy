@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"reflect"
 
 	"kedgr/internal/deploy"
@@ -31,7 +32,7 @@ type clusterAndHost struct {
 // bothOf is the cluster and the agent server's host of e.
 func bothOf(e *engine.Engine) deployEngineHost {
 	hs := e.Hosts()
-	h, err := hs.Host(hs.AgentServer())
+	h, err := hs.Host(context.Background(), hs.AgentServer())
 	if err != nil {
 		panic(err)
 	}

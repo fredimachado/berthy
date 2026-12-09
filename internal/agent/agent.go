@@ -11,6 +11,7 @@ import (
 	"kedgr/internal/api"
 	"kedgr/internal/deploy"
 	"kedgr/internal/engine"
+	"kedgr/internal/listenaddr"
 	"kedgr/internal/manifest"
 	"kedgr/internal/metrics"
 	"kedgr/internal/monitor"
@@ -18,12 +19,12 @@ import (
 	"kedgr/internal/state"
 	"kedgr/internal/telemetry"
 	"kedgr/internal/version"
-	"net"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
 )
@@ -146,17 +147,8 @@ func (c Config) Validate() error {
 	if err := (scope.ID{Project: c.Project, Environment: c.Environment}).CheckLength(); err != nil {
 		return err
 	}
-	host, port, err := net.SplitHostPort(c.Listen)
-	if err != nil {
-		return fmt.Errorf("invalid listen address: %w", err)
-	}
-	n, err := strconv.Atoi(port)
-	if err != nil || n < 1 || n > 65535 {
-		return fmt.Errorf("invalid listen port")
-	}
-	ip := net.ParseIP(host)
-	if ip == nil || ip.IsUnspecified() || ip.IsMulticast() || !privateAddress(ip) {
-		return fmt.Errorf("listen address must be a loopback, private, or VPN IP")
+	if err := listenaddr.Check(c.Listen); err != nil {
+		return err
 	}
 	if len(c.Tokens) == 0 {
 		return fmt.Errorf("at least one token is required")
@@ -230,15 +222,6 @@ func ValidateAPIURL(name, raw string) error {
 		}
 	}
 	return fmt.Errorf("%s must use https, or http on a loopback host", name)
-}
-
-// vpnRange is the range of the VPN that the agent may listen on, and that the host checks do not call public.
-var vpnRange = &net.IPNet{IP: net.ParseIP("100.64.0.0"), Mask: net.CIDRMask(10, 32)}
-
-// privateAddress reports whether ip is loopback, private (RFC 1918 or ULA) or on the VPN range. It is the rule for the
-// agent's listen address, and the host checks count anything else that listens as public.
-func privateAddress(ip net.IP) bool {
-	return ip.IsLoopback() || ip.IsPrivate() || vpnRange.Contains(ip)
 }
 
 func Handler(c Config, e *engine.Engine) http.Handler {
@@ -373,7 +356,7 @@ func (rt *routeRuntime) handleStats(call routeCall) {
 	w, r := call.w, call.r
 	var result any
 	if r.URL.Query().Get("watch") == "1" && rt.collector != nil {
-		streamStats(w, r, rt.collector, rt.lim, rt.keep)
+		streamStats(w, r, rt.collector, rt.withServers, rt.lim, rt.keep)
 		return
 	}
 	if rt.collector == nil {
@@ -388,7 +371,7 @@ func (rt *routeRuntime) handleStats(call routeCall) {
 		samples := rt.collector.Since(d)
 		filter := snapshotKeep(rt.keep)
 		for i := range samples {
-			samples[i] = samples[i].Only(filter)
+			samples[i] = rt.agentServer(samples[i]).Only(filter)
 		}
 		result = samples
 	} else {
@@ -399,9 +382,50 @@ func (rt *routeRuntime) handleStats(call routeCall) {
 			writeError(w, 503, "sample_not_ready", "sample not ready")
 			return
 		}
-		result = sample.Only(snapshotKeep(rt.keep))
+		result = rt.withServers(call.readCtx, sample).Only(snapshotKeep(rt.keep))
 	}
 	writeReadResult(w, result, nil)
+}
+
+// agentServer is s, a sample of the agent's collector, with the agent's server named on each of its containers.
+func (rt *routeRuntime) agentServer(s metrics.Sample) metrics.Sample {
+	if rt.e == nil || rt.e.Hosts() == nil {
+		return s
+	}
+	for i := range s.Containers {
+		s.Containers[i].Server = rt.e.Hosts().AgentServer()
+	}
+	return s
+}
+
+// withServers is agentServer(s) followed by the containers of each registered server's latest sample, each with its
+// server. A registered server with no sample yet, or whose node the cluster no longer lists, adds no rows. The host
+// section stays the agent's. The result is fresh only when every sample in it is: a server whose listing or one of whose
+// rows failed makes it not fresh. Sample.Only then decides freshness again from the rows it keeps, so a failed row of
+// another environment does not count.
+func (rt *routeRuntime) withServers(ctx context.Context, s metrics.Sample) metrics.Sample {
+	s = rt.agentServer(s)
+	if len(rt.remote) == 0 || rt.e == nil || rt.e.Hosts() == nil {
+		return s
+	}
+	names := rt.e.Hosts().Resolver()
+	for _, nodeID := range slices.Sorted(maps.Keys(rt.remote)) {
+		remote, ok := rt.remote[nodeID].Latest()
+		if !ok {
+			continue
+		}
+		server, err := names.ServerOf(ctx, nodeID)
+		if err != nil {
+			continue
+		}
+		s.ContainersFresh = s.ContainersFresh && remote.ContainersFresh
+		s.ListingFailed = s.ListingFailed || remote.ListingFailed
+		for _, c := range remote.Containers {
+			c.Server = server
+			s.Containers = append(s.Containers, c)
+		}
+	}
+	return s
 }
 
 func (rt *routeRuntime) handleDF(call routeCall) {
@@ -550,7 +574,8 @@ func writeAPIError(w http.ResponseWriter, err error) {
 	_ = json.NewEncoder(w).Encode(public) //nolint:errcheck // This final HTTP response has no remaining error-reporting channel.
 }
 
-func streamStats(w http.ResponseWriter, r *http.Request, c *metrics.Collector, lim *limits, keep func() func(map[string]string) bool) {
+// streamStats sends each new sample of the agent's collector c, with the rows merge adds, as an event.
+func streamStats(w http.ResponseWriter, r *http.Request, c *metrics.Collector, merge func(context.Context, metrics.Sample) metrics.Sample, lim *limits, keep func() func(map[string]string) bool) {
 	select {
 	case lim.followers <- struct{}{}:
 		defer func() { <-lim.followers }()
@@ -575,7 +600,7 @@ func streamStats(w http.ResponseWriter, r *http.Request, c *metrics.Collector, l
 		if !ok || !shouldEmitSample(s.Time, last) {
 			return true
 		}
-		b, err := json.Marshal(s.Only(snapshotKeep(keep)))
+		b, err := json.Marshal(merge(r.Context(), s).Only(snapshotKeep(keep)))
 		if err != nil {
 			return false
 		}

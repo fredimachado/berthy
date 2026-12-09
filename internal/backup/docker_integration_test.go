@@ -37,8 +37,8 @@ func itestEngine(t *testing.T) engine.Host {
 	if socket == "" {
 		t.Skip("KEDGR_DOCKER_SOCKET is not set")
 	}
-	hosts := engine.New(socket, "test").Hosts()
-	h, err := hosts.Host(hosts.AgentServer())
+	hosts := engine.New(socket, "test", nil).Hosts()
+	h, err := hosts.Host(t.Context(), hosts.AgentServer())
 	if err != nil {
 		t.Fatal(err)
 	}

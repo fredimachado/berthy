@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -77,7 +78,7 @@ func printServers(out, errout io.Writer, body []byte, asJSON bool) int {
 	}
 	s := styleFor(out, true)
 	var table cliTable
-	table.header(s, "Name", "Role", "State", "Availability", "Address", "Tasks", "Labels")
+	table.header(s, "Name", "Role", "State", "Availability", "Node", "Address", "Tasks", "Labels")
 	for _, server := range servers {
 		role := server.Role
 		if server.Agent {
@@ -92,7 +93,7 @@ func printServers(out, errout io.Writer, body []byte, asJSON bool) int {
 			labels = strings.Join(pairs, ", ")
 		}
 		table.row(terminalSafe(server.Name), terminalSafe(role), terminalSafe(server.State), terminalSafe(server.Availability),
-			terminalSafe(server.Address), fmt.Sprint(server.Tasks), terminalSafe(labels))
+			terminalSafe(cmp.Or(server.Node, "-")), terminalSafe(server.Address), fmt.Sprint(server.Tasks), terminalSafe(labels))
 	}
 	if err := table.write(out, s); err != nil {
 		fmt.Fprintln(errout, err)

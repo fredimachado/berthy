@@ -661,10 +661,10 @@ func TestNewJobsNeedsStateAndDocker(t *testing.T) {
 	if NewJobs(monitoringConfig(""), nil, &deploy.Controller{Store: s, Environment: "lab"}, nil) != nil {
 		t.Fatal("scheduler without Docker")
 	}
-	if NewJobs(monitoringConfig(""), engine.New(filepath.Join(t.TempDir(), "none.sock"), "test"), nil, nil) != nil {
+	if NewJobs(monitoringConfig(""), engine.New(filepath.Join(t.TempDir(), "none.sock"), "test", nil), nil, nil) != nil {
 		t.Fatal("scheduler without state")
 	}
-	if NewJobs(monitoringConfig(""), engine.New(filepath.Join(t.TempDir(), "none.sock"), "test"), &deploy.Controller{Store: s, Environment: "lab"}, nil) == nil {
+	if NewJobs(monitoringConfig(""), engine.New(filepath.Join(t.TempDir(), "none.sock"), "test", nil), &deploy.Controller{Store: s, Environment: "lab"}, nil) == nil {
 		t.Fatal("no scheduler with state and Docker")
 	}
 }
@@ -673,7 +673,7 @@ func TestNewJobsNeedsStateAndDocker(t *testing.T) {
 // be reached cannot say, which keeps the job running.
 func TestNewJobsAsksDockerAboutACommandLeftRunning(t *testing.T) {
 	s := openIngressStore(t)
-	sched := NewJobs(monitoringConfig(""), engine.New(filepath.Join(t.TempDir(), "none.sock"), "test"), &deploy.Controller{Store: s, Environment: "lab"}, nil)
+	sched := NewJobs(monitoringConfig(""), engine.New(filepath.Join(t.TempDir(), "none.sock"), "test", nil), &deploy.Controller{Store: s, Environment: "lab"}, nil)
 	if sched.ExecRunning == nil {
 		t.Fatal("the scheduler cannot ask about a command left running")
 	}
@@ -735,7 +735,7 @@ func fakeDocker(t *testing.T) *engine.Engine {
 	})}
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })
-	return engine.New(sock, "test")
+	return engine.New(sock, "test", nil)
 }
 
 func TestDescribeIncludesTheAppsJobs(t *testing.T) {

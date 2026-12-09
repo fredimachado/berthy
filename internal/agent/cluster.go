@@ -2,21 +2,26 @@ package agent
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"time"
 
 	"kedgr/internal/api"
+	"kedgr/internal/engine"
 	"kedgr/internal/logctx"
 	"kedgr/internal/metrics"
 	"kedgr/internal/monitor"
 	"kedgr/internal/state"
 )
 
+// The cluster store's owner, as the state package defines it.
 const (
-	ClusterProject     = "(cluster)"
-	ClusterEnvironment = "cluster"
+	ClusterProject     = state.ClusterProject
+	ClusterEnvironment = state.ClusterEnvironment
 )
 
 // Cluster owns the agent's server state and alert configuration.
@@ -152,6 +157,35 @@ func (c *Cluster) checks(ctx context.Context) []monitor.Check {
 	return out
 }
 
+// ReadServers reads the servers registered in the cluster store, for engine.New: each one's Swarm node ID, address and
+// node token. It reads the store without opening it as its owner, before OpenCluster does. A cluster store that does not
+// exist yet, on the agent's first start, or that nobody has claimed, has none.
+func ReadServers(ctx context.Context, c ClusterConfig) ([]engine.Remote, error) {
+	if _, err := os.Stat(filepath.Join(c.StateDir, "state.db")); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	key, err := state.ReadSettledKey(c.KeyFile)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(key)
+	servers, err := state.ReadRegisteredServers(ctx, c.StateDir, key)
+	if errors.Is(err, state.ErrNoOwner) {
+		// Only the cluster's owner registers servers, so a store nobody claimed yet has none; OpenCluster claims it next.
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	remotes := make([]engine.Remote, len(servers))
+	for i, s := range servers {
+		remotes[i] = engine.Remote{NodeID: s.NodeID, Address: s.Address, Token: s.Token}
+	}
+	return remotes, nil
+}
+
 // WriteClusterSecret is the setup credential writer. The service must be stopped to release the store.
 func WriteClusterSecret(ctx context.Context, c ClusterConfig, name string, value []byte) error {
 	if _, err := os.Stat(filepath.Join(c.StateDir, "state.db")); err != nil {
@@ -166,6 +200,39 @@ func WriteClusterSecret(ctx context.Context, c ClusterConfig, name string, value
 		return err
 	}
 	return s.PutSecret(ctx, state.Actor{ID: "setup", Name: "setup"}, state.SecretInfo{Name: name}, value)
+}
+
+// RegisterServer is the server-register writer: it registers the server with its node token in the cluster store. The
+// service must be stopped to release the store.
+func RegisterServer(ctx context.Context, c ClusterConfig, nodeID string, address netip.AddrPort, token []byte) error {
+	return withClusterStore(ctx, c, func(s *state.Store) error { return s.PutServer(ctx, nodeID, address, token) })
+}
+
+// UnregisterServer is the server-unregister writer: it removes the server's registration, and succeeds when there is
+// none. The service must be stopped to release the store.
+func UnregisterServer(ctx context.Context, c ClusterConfig, nodeID string) error {
+	return withClusterStore(ctx, c, func(s *state.Store) error {
+		if err := s.DeleteServer(ctx, nodeID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
+}
+
+// withClusterStore runs write on the cluster store of a stopped agent, once the store is the cluster's.
+func withClusterStore(ctx context.Context, c ClusterConfig, write func(*state.Store) error) error {
+	if _, err := os.Stat(filepath.Join(c.StateDir, "state.db")); err != nil {
+		return err
+	}
+	s, err := state.Open(c.StateDir, c.KeyFile, ClusterEnvironment)
+	if err != nil {
+		return err
+	}
+	defer s.Close() //nolint:errcheck // The write or owner check determines the result; close releases the owner lock.
+	if err := s.CheckOwner(ctx, ClusterProject); err != nil {
+		return err
+	}
+	return write(s)
 }
 
 func (c *Cluster) dockerDataRoot(ctx context.Context) string {

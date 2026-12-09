@@ -16,8 +16,8 @@ import (
 // clusterServers are the servers of a two-node cluster as the agent lists them: its own manager and a drained worker with a
 // label.
 var clusterServers = []api.Server{
-	{Name: "desktop", Role: "manager", Agent: true, Address: "172.21.112.66", State: "ready", Availability: "active", Tasks: 3, Labels: map[string]string{}},
-	{Name: "worker-1", Role: "worker", Address: "10.0.0.5", State: "down", Availability: "drain", Labels: map[string]string{"zone": "b", "kedgr.server": "worker-1"}},
+	{Name: "desktop", Role: "manager", Agent: true, Address: "172.21.112.66", State: "ready", Availability: "active", Tasks: 3, Labels: map[string]string{}, Node: "agent"},
+	{Name: "worker-1", Role: "worker", Address: "10.0.0.5", State: "down", Availability: "drain", Labels: map[string]string{"zone": "b", "kedgr.server": "worker-1"}, Node: "unreachable"},
 }
 
 // serversAgent serves clusterServers at the servers route of demo/dev, and counts the requests it gets.

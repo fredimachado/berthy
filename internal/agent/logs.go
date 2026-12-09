@@ -63,9 +63,11 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 		writeError(w, 503, "docker_unavailable", "docker unavailable")
 		return
 	}
-	hs := e.Hosts()
+	// One Resolver serves the whole request: the inventory, the replica selection, the environment reads and the opens
+	// share each server's lookup, so a registered server answers one hello.
+	hosts := e.Hosts().Resolver()
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	apps, err := appInventory(ctx, e, deployment)
+	apps, err := appInventory(ctx, e, deployment, engine.Through(hosts))
 	cancel()
 	if err != nil {
 		writeAPIError(w, dockerReadError(err))
@@ -80,11 +82,13 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 		}
 		return
 	}
+	ctx, cancel = context.WithTimeout(r.Context(), 5*time.Second)
 	readable := func(server string) bool {
-		_, err := hs.Host(server)
+		_, err := hosts.Host(ctx, server)
 		return err == nil
 	}
 	ids, status, message := logSources(app, q.Get("role"), q.Get("replica"), readable)
+	cancel()
 	if status != 200 {
 		code := "not_found"
 		if status == 400 {
@@ -98,7 +102,7 @@ func serveLogs(w http.ResponseWriter, r *http.Request, e *engine.Engine, name st
 		return
 	}
 	ctx, cancel = context.WithTimeout(r.Context(), 5*time.Second)
-	src := routedSourceOf(hs, app)
+	src := routedSourceOf(hosts, app)
 	secrets, err := managedLogSecrets(ctx, deployment, e.Cluster(), src, app, ids)
 	cancel()
 	if err != nil {
@@ -313,13 +317,13 @@ func logSources(app api.App, wantRole, wantReplica string, readable func(server 
 
 // routedSource reads each container's logs and environment through the host of the server that runs it.
 type routedSource struct {
-	hosts  *engine.Hosts
+	hosts  *engine.Resolver
 	server map[string]string // container ID to the name of its server
 }
 
 // routedSourceOf maps the containers of the app's replicas to their servers.
-func routedSourceOf(hs *engine.Hosts, app api.App) routedSource {
-	s := routedSource{hosts: hs, server: map[string]string{}}
+func routedSourceOf(hosts *engine.Resolver, app api.App) routedSource {
+	s := routedSource{hosts: hosts, server: map[string]string{}}
 	for _, role := range app.Roles {
 		for _, rep := range role.Replicas {
 			if rep.ContainerID != "" {
@@ -330,16 +334,16 @@ func routedSourceOf(hs *engine.Hosts, app api.App) routedSource {
 	return s
 }
 
-func (s routedSource) host(id string) (engine.Host, error) {
+func (s routedSource) host(ctx context.Context, id string) (engine.Host, error) {
 	server, ok := s.server[id]
 	if !ok {
 		return nil, fmt.Errorf("container %s has no server", id)
 	}
-	return s.hosts.Host(server)
+	return s.hosts.Host(ctx, server)
 }
 
 func (s routedSource) Open(ctx context.Context, id string, opts logs.OpenOptions) (io.ReadCloser, bool, error) {
-	h, err := s.host(id)
+	h, err := s.host(ctx, id)
 	if err != nil {
 		return nil, false, err
 	}
@@ -347,7 +351,7 @@ func (s routedSource) Open(ctx context.Context, id string, opts logs.OpenOptions
 }
 
 func (s routedSource) ContainerEnv(ctx context.Context, id string) ([]string, error) {
-	h, err := s.host(id)
+	h, err := s.host(ctx, id)
 	if err != nil {
 		return nil, err
 	}

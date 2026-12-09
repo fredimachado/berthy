@@ -43,7 +43,7 @@ func runtimeConfig(t *testing.T) (Shared, Config) {
 	}
 	c := Config{Project: "demo", Environment: "lab", Listen: "127.0.0.1:19501", StateDir: dir, KeyFile: key,
 		Tokens: []Token{{Name: "reader", Digest: Digest(apReadToken), Scope: "read"}}}
-	return Shared{Engine: engine.New(filepath.Join(dir, "missing.sock"), "test")}, c
+	return Shared{Engine: engine.New(filepath.Join(dir, "missing.sock"), "test", nil)}, c
 }
 
 func TestARuntimeServesItsEnvironmentAndCloseReleasesTheState(t *testing.T) {

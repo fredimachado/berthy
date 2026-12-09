@@ -104,7 +104,7 @@ func TestServersRouteListsTheAgentsServer(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("GET %s: %d %s", path, w.Code, w.Body.String())
 	}
-	want := []api.Server{{Name: "box", Role: "manager", Agent: true, Address: "10.0.0.1", State: "ready", Availability: "active", Labels: map[string]string{}}}
+	want := []api.Server{{Name: "box", Role: "manager", Agent: true, Address: "10.0.0.1", State: "ready", Availability: "active", Labels: map[string]string{}, Node: "agent"}}
 	if got := decodeServers(t, w.Body.String()); !reflect.DeepEqual(got, want) {
 		t.Fatalf("servers %+v; want %+v", got, want)
 	}

@@ -61,27 +61,32 @@ func logicalInventory(apps []api.App, bindings []state.Binding, ids map[string]s
 	sort.Slice(out, func(i, j int) bool { return out[i].Ref.Kind+":"+out[i].Ref.Name < out[j].Ref.Kind+":"+out[j].Ref.Name })
 	return out
 }
-func appInventory(ctx context.Context, e *engine.Engine, d *deploy.Controller) ([]api.App, error) {
+func appInventory(ctx context.Context, e *engine.Engine, d *deploy.Controller, opts ...engine.AppsOption) ([]api.App, error) {
 	if e == nil {
 		return nil, errors.New("Docker unavailable") //nolint:staticcheck // Docker is a proper name and the public wording is shared.
 	}
-	apps, err := e.Apps(ctx)
-	if err != nil {
-		return nil, err
-	}
+	// Every state and cluster read comes before Apps. A registered server that stalls uses up only its share of the
+	// caller's budget inside Apps, which then degrades that server; the reads after Apps, such as an app's jobs and
+	// drift, get the rest.
 	onlyOwned := false
+	var foreign map[state.Claim]bool
 	if d != nil && d.Foreign != nil {
-		foreign, err := d.Foreign(ctx)
+		f, err := d.Foreign(ctx)
 		if err != nil {
 			if d.Store == nil {
 				return nil, err
 			}
 			onlyOwned = true
 		} else {
-			apps = slices.DeleteFunc(apps, func(app api.App) bool { return foreign.Claims[inventoryClaim(app)] })
+			foreign = f.Claims
 		}
 	}
 	if d == nil || d.Store == nil {
+		apps, err := e.Apps(ctx, opts...)
+		if err != nil {
+			return nil, err
+		}
+		apps = slices.DeleteFunc(apps, func(app api.App) bool { return foreign[inventoryClaim(app)] })
 		for i := range apps {
 			managed := false
 			apps[i].Managed = &managed
@@ -97,13 +102,7 @@ func appInventory(ctx context.Context, e *engine.Engine, d *deploy.Controller) (
 	if err != nil {
 		return nil, err
 	}
-	listedIDs := make(map[string]string, len(bindings))
-	for _, app := range apps {
-		if app.Ref.Kind == "swarm" {
-			listedIDs[app.Ref.Name] = app.ServiceID
-		}
-	}
-	ids := map[string]string{}
+	liveIDs := map[string]string{}
 	for _, b := range bindings {
 		live, err := e.Cluster().InspectService(ctx, b.Name)
 		if err != nil {
@@ -113,15 +112,26 @@ func appInventory(ctx context.Context, e *engine.Engine, d *deploy.Controller) (
 			}
 			return nil, err
 		}
-		if live.ID == listedIDs[b.Name] {
-			ids[b.Name] = live.ID
+		liveIDs[b.Name] = live.ID
+	}
+	var claims []state.Claim
+	if onlyOwned {
+		if claims, err = d.Store.Claims(ctx); err != nil {
+			return nil, err
+		}
+	}
+	apps, err := e.Apps(ctx, opts...)
+	if err != nil {
+		return nil, err
+	}
+	apps = slices.DeleteFunc(apps, func(app api.App) bool { return foreign[inventoryClaim(app)] })
+	ids := map[string]string{}
+	for _, app := range apps {
+		if live, ok := liveIDs[app.Ref.Name]; ok && app.Ref.Kind == "swarm" && live == app.ServiceID {
+			ids[app.Ref.Name] = live
 		}
 	}
 	if onlyOwned {
-		claims, err := d.Store.Claims(ctx)
-		if err != nil {
-			return nil, err
-		}
 		owned := make(map[state.Claim]bool, len(claims)+len(bindings))
 		for _, claim := range claims {
 			owned[claim] = true

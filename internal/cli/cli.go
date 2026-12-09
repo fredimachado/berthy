@@ -146,6 +146,10 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 	if isDeploymentCommand(cmd) {
 		return runDeployment(cmd, args, out, errout, dir, intent)
 	}
+	if cmd == "node" {
+		// Local: it serves this server's Docker to the control agent from node.json.
+		return runNode(args, out, errout)
+	}
 	if cmd == "agent" && len(args) > 0 && args[0] == "key-wrap" {
 		return runKeyWrap(args[1:], os.Stdin, out, errout)
 	}
@@ -154,6 +158,9 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 	}
 	if cmd == "agent" && len(args) > 0 && args[0] == "setup-cluster-secret" {
 		return runSetupClusterSecretWriter(args[1:], os.Stdin, errout)
+	}
+	if cmd == "agent" && len(args) > 0 && slices.Contains(serverCommands, args[0]) {
+		return runServerCommand(args[0], args[1:], out, errout)
 	}
 	if cmd == "agent" && len(args) > 0 && args[0] == "has-applied-apps" {
 		return runHasAppliedApps(args[1:], out, errout)
@@ -264,6 +271,18 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			return 1
 		}
 		logger := f.NewLogger(errout)
+		serverName, err := os.Hostname()
+		if err != nil {
+			logger.Info("cannot read server hostname")
+			return 1
+		}
+		// The registered servers are read before the agent listens: an agent that cannot read them does not serve without
+		// them.
+		eng, err := agentEngine(context.Background(), f, serverName, agent.ReadServers)
+		if err != nil {
+			logger.Error("cannot read registered servers")
+			return 1
+		}
 		ln, err := net.Listen("tcp", f.Listen)
 		if err != nil {
 			logger.Error(listenFailure(f.Listen, err))
@@ -275,12 +294,6 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		ctx, cancel := commandContext()
 		defer finishInterrupt(ctx, cancel, &code)
 		ctx = logctx.With(ctx, logger)
-		serverName, err := os.Hostname()
-		if err != nil {
-			log("cannot read server hostname")
-			return 1
-		}
-		eng := engine.New(f.DockerSocket, serverName)
 		// The one reader of Docker's event feed. It wakes the monitor and the rollouts early; their own reads still decide.
 		events := engine.NewEventHub(eng)
 		eventsDone := make(chan struct{})
@@ -290,20 +303,28 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		}()
 		defer func() { cancel(); <-eventsDone }()
 		hosts := eng.Hosts()
-		agentDocker, err := hosts.Host(hosts.AgentServer())
+		agentDocker, err := hosts.Host(ctx, hosts.AgentServer())
 		if err != nil {
 			log(err.Error())
 			return 1
 		}
 		collector := metrics.New(metrics.NewHostReader(), agentDocker)
+		// Each registered server has a collector of its own, which reads it through its node.
+		collectors := map[string]*metrics.Collector{}
+		for nodeID, m := range hosts.RemoteMetrics() {
+			collectors[nodeID] = metrics.New(m.Host, m.Docker)
+		}
 		// Connections wait in the listener backlog until the startup result for every hosted environment is settled.
-		host, err := agent.Open(agent.Shared{Engine: eng, Collector: collector, Log: logger}, f)
+		host, err := agent.Open(agent.Shared{Engine: eng, Collector: collector, Collectors: collectors, Log: logger}, f)
 		if err != nil {
 			log(err.Error())
 			return 1
 		}
 		defer func() { cancel(); host.Close() }()
 		go collector.Run(ctx)
+		for _, c := range collectors {
+			go c.Run(ctx)
+		}
 		if err = host.Start(ctx); err != nil {
 			log(err.Error())
 			return 1
@@ -444,6 +465,21 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		u.RawQuery = q.Encode()
 	}
 	return runReadRequest(ctx, newReadClient(cmd, watch || follow), &u, token, cmd, scope.ID{Project: target.Project, Environment: target.Env}, watch || follow, jsonOutput, cluster, all, out, errout)
+}
+
+// agentEngine builds the agent's engine with the servers read finds registered. Each remote host keeps its own copy of its
+// node token, so the tokens read are cleared before agentEngine returns, whatever it returns.
+func agentEngine(ctx context.Context, f agent.File, server string, read func(context.Context, agent.ClusterConfig) ([]engine.Remote, error)) (*engine.Engine, error) {
+	remotes, err := read(ctx, f.Cluster)
+	defer func() {
+		for _, r := range remotes {
+			clear(r.Token)
+		}
+	}()
+	if err != nil {
+		return nil, err
+	}
+	return engine.New(f.DockerSocket, server, remotes), nil
 }
 
 func listenFailure(addr string, err error) string {

@@ -70,7 +70,7 @@ func hostedFile(t *testing.T, ids ...scope.ID) (Shared, File) {
 	if err := f.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	return Shared{Engine: engine.New(filepath.Join(root, "missing.sock"), "test")}, f
+	return Shared{Engine: engine.New(filepath.Join(root, "missing.sock"), "test", nil)}, f
 }
 
 // adminOf is the admin token hostedFile made for the n-th environment of the file.

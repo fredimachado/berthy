@@ -61,7 +61,8 @@ type subscription struct {
 // service event is kept. The hub only wakes readers early: each reader still decides what is its own.
 func NewEventHub(e *Engine) *EventHub {
 	hs := e.Hosts()
-	agent, err := hs.Host(hs.AgentServer())
+	// The agent's own server is its daemon: Host makes no call for it, so no context bounds the lookup.
+	agent, err := hs.Host(context.Background(), hs.AgentServer())
 	h := &EventHub{
 		open: func(ctx context.Context, since time.Time) (EventStream, error) {
 			if err != nil {

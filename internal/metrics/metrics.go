@@ -53,7 +53,9 @@ type RawContainer struct {
 	NetworkRXBytes, NetworkTXBytes, BlockReadBytes, BlockWriteBytes uint64
 }
 type Container struct {
-	ID              string            `json:"id"`
+	ID string `json:"id"`
+	// Server names the server that runs the container. The stats route sets it; a collector leaves it empty.
+	Server          string            `json:"server,omitempty"`
 	CPUPercent      *float64          `json:"cpu_percent"`
 	MemoryUsage     uint64            `json:"memory_usage"`
 	MemoryLimit     uint64            `json:"memory_limit"`
@@ -70,6 +72,9 @@ type Sample struct {
 	Containers      []Container `json:"containers"`
 	DockerError     string      `json:"docker_error,omitempty"`
 	ContainersFresh bool        `json:"containers_fresh"`
+	// ListingFailed is a failed container listing, of this sample or of one merged into it. Only decides freshness from it
+	// and the rows it keeps.
+	ListingFailed bool `json:"-"`
 }
 type baseline struct {
 	raw RawContainer
@@ -110,6 +115,7 @@ func (c *Collector) collect(ctx context.Context) {
 	refs, err := c.docker.Containers(work)
 	if err != nil {
 		s.DockerError = err.Error()
+		s.ListingFailed = true
 	} else {
 		sort.Slice(refs, func(i, j int) bool { return refs[i].ID < refs[j].ID })
 		s.Containers = make([]Container, len(refs))
@@ -209,15 +215,18 @@ func clone(s Sample) Sample {
 }
 
 // Only returns a copy of s whose containers are those keep accepts. A nil keep leaves every container. The host part is
-// unchanged.
+// unchanged. With keep, the copy is fresh when no listing failed and none of the containers it keeps failed: a failed row
+// that keep leaves out does not count.
 func (s Sample) Only(keep func(labels map[string]string) bool) Sample {
 	if keep == nil {
 		return s
 	}
 	kept := make([]Container, 0, len(s.Containers))
+	s.ContainersFresh = !s.ListingFailed
 	for _, c := range s.Containers {
 		if keep(c.Labels) {
 			kept = append(kept, c)
+			s.ContainersFresh = s.ContainersFresh && c.Error == ""
 		}
 	}
 	s.Containers = kept

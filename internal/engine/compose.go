@@ -24,6 +24,9 @@ const MaxComposeOutput = 1 << 20
 // composeProject matches the project names the Compose CLI accepts.
 var composeProject = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,127}$`)
 
+// ValidComposeProject reports whether p is a project name the Compose CLI accepts.
+func ValidComposeProject(p string) bool { return composeProject.MatchString(p) }
+
 // Compose runs the Compose CLI against the agent's Docker daemon.
 type Compose struct {
 	Command []string // e.g. ["docker","compose"]

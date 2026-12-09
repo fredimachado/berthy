@@ -51,6 +51,26 @@ func TestImportImageReportsTheFailureWithoutDockersText(t *testing.T) {
 	}
 }
 
+// TestImportImageRefusesAnEmptyRepositoryOrTag checks each argument on its own: a node refuses an import whose repo or tag
+// is empty, so ImportImage refuses it before any request.
+func TestImportImageRefusesAnEmptyRepositoryOrTag(t *testing.T) {
+	requests := 0
+	e := fakeEngine(func(r *http.Request) (*http.Response, error) {
+		requests++
+		return response(200, `{"status":"sha256:abc"}`), nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	for _, c := range []struct{ repo, tag string }{{"kedgr-helper", ""}, {"", "0123456789ab"}} {
+		if err := e.ImportImage(ctx, c.repo, c.tag, nil, []byte("x")); err == nil {
+			t.Errorf("ImportImage(%q, %q) accepted", c.repo, c.tag)
+		}
+	}
+	if requests != 0 {
+		t.Fatalf("%d requests sent", requests)
+	}
+}
+
 func TestRemoveUnusedImageNeverForces(t *testing.T) {
 	e := fakeEngine(func(r *http.Request) (*http.Response, error) {
 		if r.Method != "DELETE" || r.URL.Path != "/v1.44/images/kedgr-helper:0123456789ab" || r.URL.Query().Get("force") != "" {

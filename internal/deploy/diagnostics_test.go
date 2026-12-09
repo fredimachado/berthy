@@ -434,7 +434,8 @@ func TestDeployReasonAndNotesWhenContainerEvidenceIsUnreadable(t *testing.T) {
 		inspectErr, logsErr             func(context.Context) error
 		publicError                     string
 	}{
-		{"deadline", "starting", "", deadline, waitForDeadline, waitForDeadline, "container inspect timed out; logs timed out"},
+		// A server whose inspect timed out gets no log read in the same capture.
+		{"deadline", "starting", "", deadline, waitForDeadline, waitForDeadline, "container inspect timed out; server timed out"},
 		{"not found", "starting", "", deadline, notFound, notFound, "container not found"},
 		{"logs not found", "starting", "", deadline, nil, notFound, "container not found"},
 		{"unavailable", "starting", "", deadline, unavailable, unavailable, "container unavailable; logs unavailable"},

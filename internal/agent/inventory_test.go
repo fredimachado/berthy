@@ -424,7 +424,7 @@ func inventoryEngine(t *testing.T, handler http.HandlerFunc) *engine.Engine {
 	srv := &http.Server{Handler: handler}
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })
-	return engine.New(sock, "test")
+	return engine.New(sock, "test", nil)
 }
 
 func TestAppInventoryWithoutDockerIsUnavailable(t *testing.T) {

@@ -108,22 +108,26 @@ func (e *client) openEvents(ctx context.Context, since, until time.Time, filters
 	client := e.http
 	if until.IsZero() {
 		// A live feed shares the transport without the timeout used for finite requests.
-		client = &http.Client{Transport: e.http.Transport}
+		client = e.untimed()
 	}
 	resp, err := doDocker(client, req)
 	if err != nil {
-		return nil, fmt.Errorf("Docker unavailable: %w", err) //nolint:staticcheck // Docker is a proper name.
+		return nil, e.transportError(ctx, err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close() //nolint:errcheck // The HTTP status determines the refusal.
 		return nil, &StatusError{Code: resp.StatusCode}
 	}
-	return &eventStream{body: resp.Body, dec: json.NewDecoder(resp.Body)}, nil
+	return &eventStream{body: resp.Body, dec: json.NewDecoder(resp.Body), parseError: func(err error) error {
+		return e.parseError(ctx, err)
+	}}, nil
 }
 
+// eventStream decodes Docker's event feed. parseError is the client's parseError for the feed's request.
 type eventStream struct {
-	body io.ReadCloser
-	dec  *json.Decoder
+	body       io.ReadCloser
+	dec        *json.Decoder
+	parseError func(error) error
 }
 
 func (s *eventStream) Close() error { return s.body.Close() }
@@ -139,7 +143,7 @@ func (s *eventStream) Next() (Event, error) {
 		Time     int64 `json:"time"`
 	}
 	if err := s.dec.Decode(&raw); err != nil {
-		return Event{}, err
+		return Event{}, s.parseError(err)
 	}
 	ev := Event{Type: raw.Type, ID: raw.Actor.ID, Attributes: raw.Actor.Attributes}
 	ev.Action, ev.Detail, _ = strings.Cut(raw.Action, ": ")

@@ -79,7 +79,9 @@ func (s *Stream) Close() error {
 // watch on ctx (call it before closing the connection yourself). path is the part after the API version, with its query. A
 // non-nil body is JSON. Docker switches the socket to a raw stream, so this uses the socket directly and not the HTTP client.
 //
-// Ending ctx drops the connection, which unblocks the handshake and every later read and write. Every error closes it.
+// Ending ctx drops the connection, which unblocks the handshake and every later read and write. Every error closes it. A
+// registered server's node must answer the handshake within remoteHeaderTimeout, since ctx may never end: the deadline is
+// cleared once the stream is established.
 func (e *client) upgrade(ctx context.Context, method, path string, body []byte) (net.Conn, *bufio.Reader, func() bool, error) {
 	var rd io.Reader
 	if body != nil {
@@ -94,6 +96,10 @@ func (e *client) upgrade(ctx context.Context, method, path string, body []byte) 
 	}
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", "tcp")
+	// This request bypasses the HTTP client, so it carries a remote client's node token itself.
+	if e.token != nil {
+		req.Header.Set("Authorization", bearer(e.token))
+	}
 	logger := logctx.From(ctx, nil)
 	status := 0
 	if logger.Enabled(ctx, slog.LevelDebug) {
@@ -117,12 +123,21 @@ func (e *client) upgrade(ctx context.Context, method, path string, body []byte) 
 		}
 		return nil, nil, nil, err
 	}
+	if e.token != nil {
+		conn.SetDeadline(time.Now().Add(remoteHeaderTimeout)) //nolint:errcheck // A connection without deadlines fails no handshake; ctx still ends it.
+	}
 	if err = req.Write(conn); err != nil {
+		if e.noAnswer(ctx, err) {
+			return fail(&remoteError{message: errNoAnswer.Error(), cause: errNoAnswer})
+		}
 		return fail(fmt.Errorf("Docker unavailable")) //nolint:staticcheck // Docker is a proper name.
 	}
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, req)
 	if err != nil {
+		if e.noAnswer(ctx, err) {
+			return fail(&remoteError{message: errNoAnswer.Error(), cause: errNoAnswer})
+		}
 		return fail(fmt.Errorf("Docker unavailable")) //nolint:staticcheck // Docker is a proper name.
 	}
 	status = resp.StatusCode
@@ -132,6 +147,11 @@ func (e *client) upgrade(ctx context.Context, method, path string, body []byte) 
 			return fail(fmt.Errorf("invalid Docker attach response"))
 		}
 		return fail(&StatusError{Code: resp.StatusCode})
+	}
+	if e.token != nil {
+		// Only a connection that is already closed refuses: a peer that ended the stream right after switching protocols
+		// leaves an empty stream, whose first read ends it.
+		conn.SetDeadline(time.Time{}) //nolint:errcheck // The stream's reads report a closed connection.
 	}
 	return conn, br, stop, nil
 }

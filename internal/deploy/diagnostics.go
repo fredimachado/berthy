@@ -23,6 +23,7 @@ const (
 	diagnosticTasksPerRole = 5
 	diagnosticCallTimeout  = 5 * time.Second
 	diagnosticCaptureLimit = time.Minute
+	diagnosticStoreTimeout = 10 * time.Second
 	diagnosticLogLines     = 200
 	diagnosticLogBytes     = 64 << 10
 	diagnosticTotalBytes   = 1 << 20
@@ -103,9 +104,75 @@ func addNote(d *Diagnostic, note string) {
 	}
 }
 
+// dockerHealth is Docker's closed set of health states, with the empty state of a container that has no health check.
+var dockerHealth = map[string]bool{"": true, "starting": true, "healthy": true, "unhealthy": true, "none": true}
+
+// dockerStates is Docker's closed set of container states, with the empty state of an inspect that gives none.
+var dockerStates = map[string]bool{"": true, "created": true, "running": true, "paused": true, "restarting": true, "removing": true, "exited": true, "dead": true}
+
+// errContainerHidden is the note for a registered server's container error that deploy.PublicMessage refuses.
+const errContainerHidden = "container error not shown"
+
+// remoteDiagnosis reads a container on a registered server, through its node. The node's answer is checked like any
+// input from outside the agent: a container state or health state outside Docker's set becomes "unknown", and a container
+// error that is not a public message becomes a fixed note.
+type remoteDiagnosis struct{ diagnosticEngine }
+
+func (r remoteDiagnosis) DiagnoseContainer(ctx context.Context, id string) (engine.ContainerDiagnosis, error) {
+	d, err := r.diagnosticEngine.DiagnoseContainer(ctx, id)
+	if err != nil {
+		return d, err
+	}
+	if !dockerStates[d.State] {
+		d.State = "unknown"
+	}
+	if !dockerHealth[d.Health] {
+		d.Health = "unknown"
+	}
+	if d.Error != "" && !PublicMessage(d.Error) {
+		d.Error = errContainerHidden
+	}
+	return d, nil
+}
+
+// errServerTimedOut refuses a read of a server that has already timed out in the same capture. Its text is the note.
+var errServerTimedOut = errors.New("server timed out")
+
+// stallGuard is one server's diagnosticEngine for one capture. Once a read of the server times out, it sends the server no
+// further read in that capture, so one stalled server cannot spend the capture's budget on each task it ran. A capture
+// reads its tasks one at a time.
+type stallGuard struct {
+	de       diagnosticEngine
+	timedOut bool
+}
+
+func (g *stallGuard) DiagnoseContainer(ctx context.Context, id string) (engine.ContainerDiagnosis, error) {
+	if g.timedOut {
+		return engine.ContainerDiagnosis{}, errServerTimedOut
+	}
+	d, err := g.de.DiagnoseContainer(ctx, id)
+	g.timedOut = readTimedOut(ctx, err)
+	return d, err
+}
+
+func (g *stallGuard) LogTail(ctx context.Context, id string, lines, maxBytes int) (string, bool, error) {
+	if g.timedOut {
+		return "", false, errServerTimedOut
+	}
+	text, truncated, err := g.de.LogTail(ctx, id, lines, maxBytes)
+	g.timedOut = readTimedOut(ctx, err)
+	return text, truncated, err
+}
+
+func readTimedOut(ctx context.Context, err error) bool {
+	return err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded))
+}
+
 func diagnosticReadNote(ctx context.Context, err error, timedOut, unavailable string) string {
 	var status *engine.StatusError
 	switch {
+	case errors.Is(err, errServerTimedOut):
+		return errServerTimedOut.Error()
 	case errors.As(err, &status) && status.Code == 404:
 		return "container not found"
 	case errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -173,11 +240,11 @@ func (c *Controller) captureRollout(ctx context.Context, opID string, work []rol
 	if !redactable {
 		redact = func(string) string { return "" }
 	}
-	de, _ := c.agentHostOr().(diagnosticEngine)
+	hostOf := c.taskDiagnosticHosts()
 	var out []rolloutDiagnostic
 	ready := make(map[string]bool)
 	for _, w := range work {
-		evidence, covered := c.captureRole(ctx, opID, w.intent, de, redact, redactable)
+		evidence, covered := c.captureRole(ctx, opID, w.intent, hostOf, redact, redactable)
 		out = append(out, evidence...)
 		if covered {
 			ready[w.intent.Role] = true
@@ -186,7 +253,56 @@ func (c *Controller) captureRollout(ctx context.Context, opID string, work []rol
 	return out, ready
 }
 
-func (c *Controller) captureRole(ctx context.Context, opID string, intent state.Intent, de diagnosticEngine, redact func(string) string, redactable bool) ([]rolloutDiagnostic, bool) {
+// taskDiagnosticHost answers the server of a task, the host that reads its evidence there, or the note that says why
+// there is none. A task without a container has no evidence to read: it gets its server only.
+type taskDiagnosticHost func(ctx context.Context, t engine.ServiceTask) (server string, de diagnosticEngine, note string)
+
+// taskDiagnosticHosts reads each task's evidence on the server that runs it. It looks each server's host up once for one
+// capture, and reads it through a stallGuard; a registered server's inspect is checked by remoteDiagnosis. A server whose
+// host fails gets its public ServerError text as the note, so it names the server; any other failure the note
+// "container unavailable".
+func (c *Controller) taskDiagnosticHosts() taskDiagnosticHost {
+	type found struct {
+		de   diagnosticEngine
+		note string
+	}
+	servers := map[string]found{}
+	return func(ctx context.Context, t engine.ServiceTask) (string, diagnosticEngine, string) {
+		hs := c.hosts()
+		if hs == nil {
+			return "", nil, ""
+		}
+		server, err := hs.ServerOf(ctx, t.NodeID)
+		if err != nil {
+			return "", nil, "container unavailable"
+		}
+		if t.ContainerID == "" {
+			return server, nil, ""
+		}
+		f, ok := servers[server]
+		if !ok {
+			h, err := hs.Host(ctx, server)
+			var serverErr *engine.ServerError
+			switch {
+			case errors.As(err, &serverErr):
+				f.note = serverErr.Error()
+			case err != nil:
+				f.note = "container unavailable"
+			default:
+				if de, ok := h.(diagnosticEngine); ok {
+					if server != hs.AgentServer() {
+						de = remoteDiagnosis{de}
+					}
+					f.de = &stallGuard{de: de}
+				}
+			}
+			servers[server] = f
+		}
+		return server, f.de, f.note
+	}
+}
+
+func (c *Controller) captureRole(ctx context.Context, opID string, intent state.Intent, hostOf taskDiagnosticHost, redact func(string) string, redactable bool) ([]rolloutDiagnostic, bool) {
 	role, name, serviceID, uptime := intent.Role, intent.Name, intent.ServiceID, intent.Uptime
 	unavailable := func(note string) []rolloutDiagnostic {
 		d := Diagnostic{Kind: "task", Name: name, Role: role, Captured: time.Now().UTC()}
@@ -249,12 +365,21 @@ func (c *Controller) captureRole(ctx context.Context, opID string, intent state.
 			d.ExitCode = &code
 		}
 		var notes []string
-		if t.ContainerID != "" && de != nil {
-			healthy, inspectNote := inspectInto(ctx, de, &d, redact)
-			if uptime == 0 && t.State == "running" && healthy {
-				continue
+		// Every placed task names its server, even one rejected before it had a container; only a container is read.
+		if t.NodeID != "" || t.ContainerID != "" {
+			server, de, note := hostOf(ctx, t)
+			d.Server = server
+			switch {
+			case t.ContainerID == "":
+			case de != nil:
+				healthy, inspectNote := inspectInto(ctx, de, &d, redact)
+				if uptime == 0 && t.State == "running" && healthy {
+					continue
+				}
+				notes = []string{inspectNote, logsInto(ctx, de, &d, redact, redactable)}
+			default:
+				notes = []string{note}
 			}
-			notes = []string{inspectNote, logsInto(ctx, de, &d, redact, redactable)}
 		}
 		out = append(out, rolloutDiagnostic{Diagnostic: d, notes: notes})
 	}
@@ -301,8 +426,11 @@ func capDiagnostics(d []Diagnostic) []Diagnostic {
 }
 
 // storeDiagnostics keeps the evidence with the operation. A failure to store it must not hide the failure it explains.
+// Storing has its own short bound, apart from ctx: a capture that used up its budget still keeps what it read.
 func (c *Controller) storeDiagnostics(ctx context.Context, opID string, d []Diagnostic) {
 	if len(d) > 0 && c.Store != nil {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), diagnosticStoreTimeout)
+		defer cancel()
 		items := make([]json.RawMessage, 0, len(d))
 		for _, item := range d {
 			if b, err := json.Marshal(item); err == nil {

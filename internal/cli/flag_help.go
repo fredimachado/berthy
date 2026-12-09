@@ -83,6 +83,7 @@ var flagHelp = map[string]string{
 	"--watch":             "Stream live metrics until interrupted",
 
 	"agent --config":                          "Agent configuration file (agent.json)",
+	"node --config":                           "Node configuration file (node.json)",
 	"agent token -e":                          "Environment the token is for (required)",
 	"agent token --config":                    "Read the agent URL from this agent configuration file",
 	"apply --commit":                          "Git commit of the environment settings being applied",

@@ -49,8 +49,8 @@ func (s *Store) Claim(ctx context.Context, project string) error {
 	return &OwnerError{Have: haveProject + "/" + haveEnv, Want: project + "/" + s.env}
 }
 
-// CheckOwner reports whether the recorded owner is project and the store's environment. It never writes. A state with no
-// owner, or with only one of the two metadata rows, is ErrNoOwner.
+// CheckOwner reports whether the recorded owner is project and the store's environment. It never writes. A state with
+// neither owner row is ErrNoOwner; one with only one of the two is an *OwnerError, as Claim refuses it.
 func (s *Store) CheckOwner(ctx context.Context, project string) error {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -69,10 +69,10 @@ func checkOwner(ctx context.Context, tx *sql.Tx, project, environment string) er
 	if err != nil {
 		return err
 	}
-	if !projectOK || !envOK {
+	if !projectOK && !envOK {
 		return ErrNoOwner
 	}
-	if haveProject == project && haveEnv == environment {
+	if projectOK && envOK && haveProject == project && haveEnv == environment {
 		return nil
 	}
 	return &OwnerError{Have: haveProject + "/" + haveEnv, Want: project + "/" + environment}

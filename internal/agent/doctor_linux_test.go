@@ -28,7 +28,7 @@ func TestDoctorReportsIncompatibleReachableDocker(t *testing.T) {
 	go server.Serve(l)
 	defer server.Close()
 	token := "bty.demo.lab." + strings.Repeat("a", 64)
-	h := Handler(Config{Project: "demo", Environment: "lab", Tokens: []Token{{Digest: Digest(token), Scope: "read"}}}, engine.New(sock, "test"))
+	h := Handler(Config{Project: "demo", Environment: "lab", Tokens: []Token{{Digest: Digest(token), Scope: "read"}}}, engine.New(sock, "test", nil))
 	r := httptest.NewRequest("GET", "/v1/projects/demo/environments/lab/doctor", nil)
 	r.Header.Set("Authorization", "Bearer "+token)
 	w := httptest.NewRecorder()

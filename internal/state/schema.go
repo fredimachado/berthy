@@ -39,7 +39,8 @@ const bootstrapSchema = `
  CREATE TABLE IF NOT EXISTS handoff_volumes ` + handoffVolumesTable + `;
  CREATE TABLE IF NOT EXISTS handoff_apps ` + handoffAppsTable + `;
  CREATE TABLE IF NOT EXISTS handoff_file_tokens (environment TEXT NOT NULL, name TEXT NOT NULL, digest TEXT NOT NULL, scope TEXT NOT NULL, agent INTEGER NOT NULL, PRIMARY KEY(environment, name));
- CREATE TABLE IF NOT EXISTS handoff_exports (environment TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(environment, kind, name, sha256));`
+ CREATE TABLE IF NOT EXISTS handoff_exports (environment TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(environment, kind, name, sha256));
+ CREATE TABLE IF NOT EXISTS servers ` + serversTable + `;`
 
 // The handoff tables' columns and CHECK constraints, shared by the bootstrap DDL and the schema 27 rebuild. Each
 // constraint holds because only the transitions in handoff.go write these tables:
@@ -97,6 +98,16 @@ const (
 		` CHECK (restarted<=done))`
 )
 
+// serversTable is the servers the agent reaches through kedgr node, by Swarm node ID. Only the cluster store writes it.
+// Each constraint holds because PutServer is the only writer and checks every value first. The pinned SQLite's length()
+// and GLOB stop at a NUL, so each fixed-width text is also checked as text of exactly that many bytes.
+const serversTable = `(node_id TEXT PRIMARY KEY, address TEXT NOT NULL, token_sealed BLOB NOT NULL, token_digest TEXT NOT NULL, registered INTEGER NOT NULL,` +
+	` CHECK (typeof(node_id)='text' AND length(node_id)=25 AND length(CAST(node_id AS BLOB))=25 AND node_id NOT GLOB '*[^0-9a-z]*'),` +
+	` CHECK (typeof(address)='text' AND length(CAST(address AS BLOB)) BETWEEN 3 AND 64 AND length(address)=length(CAST(address AS BLOB))),` +
+	` CHECK (typeof(token_sealed)='blob' AND length(token_sealed)>0),` +
+	` CHECK (typeof(token_digest)='text' AND length(token_digest)=64 AND length(CAST(token_digest AS BLOB))=64 AND token_digest NOT GLOB '*[^0-9a-f]*'),` +
+	` CHECK (typeof(registered)='integer' AND registered>0))`
+
 type schemaStep struct {
 	apply        func(*sql.Tx) error
 	existingOnly bool
@@ -120,6 +131,7 @@ var schemaSteps = [...]schemaStep{
 	25: {apply: schema25, existingOnly: true},
 	26: {}, // The handoff tables are created by the unconditional bootstrap DDL.
 	27: {apply: schema27, existingOnly: true},
+	28: {}, // The servers table is created by the unconditional bootstrap DDL.
 }
 
 const schemaVersion = len(schemaSteps) - 1

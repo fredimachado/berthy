@@ -118,6 +118,8 @@ type HostReplicas struct {
 type Hosts struct {
 	agent  string
 	byName map[string]Host
+	// remotes is the Host of each registered server, by Swarm node ID, reached through its kedgr node.
+	remotes map[string]*daemon
 	// nodes lists the cluster's nodes, which ServerOf names. Assemble sets it; without it only the agent's node has a server.
 	nodes func(context.Context) ([]Node, error)
 	// agentNode caches the Swarm node ID of the agent's server, as its host reports it, once it has been read.
@@ -151,22 +153,94 @@ func HostsOf(agent string, byName map[string]Host) (*Hosts, error) {
 	return &Hosts{agent: agent, byName: copied}, nil
 }
 
-// Host returns the Host of the named server, or an *UnknownServerError.
-func (hs *Hosts) Host(server string) (Host, error) {
-	if h, ok := hs.byName[server]; ok {
-		return h, nil
-	}
-	return nil, &UnknownServerError{Server: server}
+// Host returns the Host of the named server. The agent's own server is its daemon, with no network call. Any other name is
+// a node's, found through ServerNames over one read of the cluster's nodes: a name no node has is an *UnknownServerError,
+// and a node with no registered server a *ServerError (ServerUnregistered). A registered server's node is asked for its
+// hello, once per call and never cached (a Resolver shares one lookup across a request), which must name that node and a
+// protocol this agent speaks; each other answer is a *ServerError with its fault.
+func (hs *Hosts) Host(ctx context.Context, server string) (Host, error) {
+	h, _, err := hs.Resolver().host(ctx, server)
+	return h, err
 }
 
-// Servers returns the server names, sorted. The caller owns the slice.
-func (hs *Hosts) Servers() []string {
+// nodeHost is Host for a server that is a node of names, ServerNames by node ID, and the protocol its node's hello named.
+func (hs *Hosts) nodeHost(ctx context.Context, server string, names map[string]string) (Host, int, error) {
+	nodeID, ok := "", false
+	for id, name := range names {
+		if name == server {
+			nodeID, ok = id, true
+			break
+		}
+	}
+	if !ok {
+		return nil, 0, &UnknownServerError{Server: server}
+	}
+	remote := hs.remotes[nodeID]
+	if remote == nil {
+		return nil, 0, &ServerError{Server: server, Fault: ServerUnregistered}
+	}
+	protocol, fault := hs.hello(ctx, nodeID, remote)
+	if fault != 0 {
+		return nil, 0, &ServerError{Server: server, Fault: fault}
+	}
+	return remote, protocol, nil
+}
+
+// hello asks the node of the server registered as nodeID, through d, for its hello. The agent reads its own server itself,
+// so a registration of the agent's own node is refused as a node answering as another, whatever a node there answers; an
+// agent that cannot read its own node cannot tell, and treats the server as unreachable.
+func (hs *Hosts) hello(ctx context.Context, nodeID string, d *daemon) (int, ServerFault) {
+	own, err := hs.agentNodeID(ctx)
+	switch {
+	case err != nil:
+		return 0, ServerUnreachable
+	case own == nodeID:
+		return 0, ServerMismatch
+	}
+	return d.hello(ctx, nodeID)
+}
+
+// Servers names every server, sorted: those whose Host the lookup holds itself, and every node of the cluster, registered
+// or not, so a caller sees a node it cannot reach. The caller owns the slice.
+func (hs *Hosts) Servers(ctx context.Context) ([]string, error) {
+	names, err := hs.names(ctx)
+	if err != nil {
+		return nil, err
+	}
+	servers := hs.localServers()
+	for _, name := range names {
+		if _, ok := hs.byName[name]; !ok {
+			servers = append(servers, name)
+		}
+	}
+	sort.Strings(servers)
+	return servers, nil
+}
+
+// localServers names the servers whose Host the lookup holds itself, sorted: in an agent, only the agent's own server.
+func (hs *Hosts) localServers() []string {
 	names := make([]string, 0, len(hs.byName))
 	for name := range hs.byName {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	return names
+}
+
+// names is ServerNames over one read of the cluster's nodes, by node ID; nil without a node list.
+func (hs *Hosts) names(ctx context.Context) (map[string]string, error) {
+	if hs.nodes == nil {
+		return nil, nil
+	}
+	agentNode, err := hs.agentNodeID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	nodes, err := hs.nodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return ServerNames(agentNode, hs.agent, nodes), nil
 }
 
 // AgentServer names the server the agent runs on.
@@ -176,36 +250,133 @@ func (hs *Hosts) AgentServer() string { return hs.agent }
 // and the name ServerNames gives any other listed node. An ID the cluster does not list, or no ID, is an *UnknownNodeError,
 // never the agent's server.
 func (hs *Hosts) ServerOf(ctx context.Context, nodeID string) (string, error) {
-	return hs.serverNamer(ctx)(nodeID)
+	return hs.Resolver().serverOf(ctx, nodeID)
 }
 
-// serverNamer is ServerOf for one caller that names many nodes: it lists the nodes at most once, and only for a node that
-// is not the agent's.
-func (hs *Hosts) serverNamer(ctx context.Context) func(nodeID string) (string, error) {
-	var names map[string]string
-	return func(nodeID string) (string, error) {
-		if nodeID == "" {
-			return "", &UnknownNodeError{}
-		}
-		agentNode, err := hs.agentNodeID(ctx)
-		if err != nil {
-			return "", err
-		}
-		if nodeID == agentNode {
-			return hs.agent, nil
-		}
-		if names == nil && hs.nodes != nil {
-			nodes, err := hs.nodes(ctx)
-			if err != nil {
-				return "", err
-			}
-			names = ServerNames(agentNode, hs.agent, nodes)
-		}
-		if name, ok := names[nodeID]; ok {
-			return name, nil
-		}
-		return "", &UnknownNodeError{NodeID: nodeID}
+// Resolver finds servers for one request. It lists the cluster's nodes at most once, and only when it needs a node other
+// than the agent's, and looks each server's Host up at most once, keeping the Host or the failure: every reader in the
+// request shares one answer, and a registered server answers one hello per request. It is safe for concurrent use. A
+// lookup of one server never waits on another server's: only a second lookup of the same server waits for the first.
+type Resolver struct {
+	hs     *Hosts
+	mu     sync.Mutex // guards names, listed and found
+	names  map[string]string
+	listed bool
+	found  map[string]*resolved
+}
+
+// resolved is one server's lookup, a failure included: a server a request could not reach stays unreached for the rest
+// of it. once runs the lookup.
+type resolved struct {
+	once     sync.Once
+	h        Host
+	protocol int // the protocol a registered server's hello named; 0 for a server whose Host the lookup holds itself
+	err      error
+}
+
+// Resolver starts the server lookups of one request. A caller makes one per request and drops it with the request.
+func (hs *Hosts) Resolver() *Resolver {
+	return &Resolver{hs: hs, found: map[string]*resolved{}}
+}
+
+// Host is Hosts.Host for this request: the first lookup of a server decides its answer for the rest of the request.
+func (r *Resolver) Host(ctx context.Context, server string) (Host, error) {
+	f := r.lookup(ctx, server)
+	return f.h, f.err
+}
+
+// Protocol is the node protocol that a registered server's hello named, through the same lookup as Host: 0 for a server
+// whose Host the lookup holds itself, and Host's error for a server it cannot use.
+func (r *Resolver) Protocol(ctx context.Context, server string) (int, error) {
+	f := r.lookup(ctx, server)
+	return f.protocol, f.err
+}
+
+// lookup is the server's one lookup in this request, run by the first caller.
+func (r *Resolver) lookup(ctx context.Context, server string) *resolved {
+	r.mu.Lock()
+	f := r.found[server]
+	if f == nil {
+		f = &resolved{}
+		r.found[server] = f
 	}
+	r.mu.Unlock()
+	f.once.Do(func() { f.h, f.protocol, f.err = r.host(ctx, server) })
+	return f
+}
+
+// host looks the server up.
+func (r *Resolver) host(ctx context.Context, server string) (Host, int, error) {
+	if h, ok := r.hs.byName[server]; ok {
+		return h, 0, nil
+	}
+	names, err := r.all(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	return r.hs.nodeHost(ctx, server, names)
+}
+
+// all is ServerNames over the one node list, by node ID; nil without a node list. The list is a manager read, so it is
+// read under r.mu.
+func (r *Resolver) all(ctx context.Context) (map[string]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.listed {
+		return r.names, nil
+	}
+	names, err := r.hs.names(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r.names, r.listed = names, true
+	return names, nil
+}
+
+// ServerOf is Hosts.ServerOf for this request, over its one node list.
+func (r *Resolver) ServerOf(ctx context.Context, nodeID string) (string, error) {
+	return r.serverOf(ctx, nodeID)
+}
+
+func (r *Resolver) serverOf(ctx context.Context, nodeID string) (string, error) {
+	if nodeID == "" {
+		return "", &UnknownNodeError{}
+	}
+	agentNode, err := r.hs.agentNodeID(ctx)
+	if err != nil {
+		return "", err
+	}
+	if nodeID == agentNode {
+		return r.hs.agent, nil
+	}
+	names, err := r.all(ctx)
+	if err != nil {
+		return "", err
+	}
+	if name, ok := names[nodeID]; ok {
+		return name, nil
+	}
+	return "", &UnknownNodeError{NodeID: nodeID}
+}
+
+// appServers names, sorted, the servers Apps reads: those whose Host the lookup holds itself, and each node with a
+// registered server. It lists the nodes only when a server is registered.
+func (r *Resolver) appServers(ctx context.Context) ([]string, error) {
+	servers := r.hs.localServers()
+	if len(r.hs.remotes) == 0 {
+		return servers, nil
+	}
+	names, err := r.all(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for id, name := range names {
+		if _, local := r.hs.byName[name]; !local && r.hs.remotes[id] != nil {
+			servers = append(servers, name)
+		}
+	}
+	sort.Strings(servers)
+	return servers, nil
 }
 
 // agentNodeID is the Swarm node ID of the agent's server. It is read from the agent's host the first time it is needed and
