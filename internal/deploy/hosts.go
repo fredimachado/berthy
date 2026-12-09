@@ -558,13 +558,26 @@ func (c *Controller) ensureVolumes(ctx context.Context, host Host, server string
 	return nil
 }
 
-// soleHost is the agent's host when the cluster lists exactly one node; otherwise kedgr migrate is refused (plan §2.7).
-// Every exported handoff method starts with it and returns its refusal before it reads or writes anything, so a move
-// changes nothing on a cluster of several servers (TestEveryHandoffEntryRefusesSeveralServers).
+// soleHost is the agent's host when a successful read of the cluster's node list shows exactly one node, and that node
+// is the agent's own, as everyHost requires: it has an ID and names the agent's server. Several nodes are
+// errMigrateOneServer; a node list that cannot be read, an engine without one, and a sole node that is not the agent's
+// are refused too (plan §2.7). Every exported handoff method starts with it and returns its refusal before it reads or
+// writes anything, so a move changes nothing on a cluster of several servers (TestEveryHandoffEntryRefusesSeveralServers).
 func (c *Controller) soleHost(ctx context.Context) (Host, error) {
+	e := c.engine()
+	if e == nil {
+		return nil, errHostsUnavailable
+	}
+	if _, listed := e.(nodeLister); !listed {
+		// viewPlacement reads such a test engine as one node; a move needs the cluster's own list.
+		return nil, errPlacementCheck
+	}
 	err := c.withView(ctx, func(pc placementView) error {
 		if len(pc.nodes) != 1 {
 			return errMigrateOneServer
+		}
+		if n := pc.nodes[0]; n.ID == "" || pc.server[n.ID] != pc.agent {
+			return errPlacementCheck
 		}
 		return nil
 	})

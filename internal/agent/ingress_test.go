@@ -29,6 +29,13 @@ func (planEngine) InspectNetwork(_ context.Context, name string) (engine.Network
 	return engine.Network{ID: "net", Name: name, Driver: "overlay", Scope: "swarm", Attachable: true}, nil
 }
 
+// Nodes lists the cluster's one node, the agent's server "test" as hostOf names it: what a placement check reads of an
+// engine without a node list, and what a move needs to be listed (SoleHost).
+func (planEngine) Nodes(context.Context) ([]engine.Node, error) {
+	return []engine.Node{{ID: "kedgrtestnode000000000000", Hostname: "test", State: "ready", Availability: "active",
+		Labels: map[string]string{"kedgr.server": "test"}}}, nil
+}
+
 // openIngressStore returns an empty encrypted state store for environment lab.
 func openIngressStore(t *testing.T) *state.Store {
 	t.Helper()

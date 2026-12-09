@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"sync/atomic"
 	"testing"
@@ -158,4 +159,83 @@ func (f *parkFixture) volumes() []state.HandoffVolume {
 		f.t.Fatal(err)
 	}
 	return vols
+}
+
+// listedCluster is the park fixture's Docker in a cluster whose node list is nodes, or fails with err.
+type listedCluster struct {
+	*parkDocker
+	nodes []engine.Node
+	err   error
+}
+
+func (l *listedCluster) Nodes(context.Context) ([]engine.Node, error) { return l.nodes, l.err }
+
+// unlistedCluster is the park fixture's Docker behind an Engine that cannot list the cluster's nodes.
+type unlistedCluster struct{ Engine }
+
+// namedNodes is a cluster's Hosts whose nodes are named by the servers in names; any other node is unknown.
+type namedNodes struct {
+	Hosts
+	names map[string]string
+}
+
+func (h namedNodes) ServerOf(_ context.Context, node string) (string, error) {
+	if s, ok := h.names[node]; ok {
+		return s, nil
+	}
+	return "", &engine.UnknownNodeError{NodeID: node}
+}
+
+// A move needs a successful read of the node list that shows the agent's own node alone, as everyHost does (4c). A
+// sole node of another server, a node without an ID, a node list that cannot be read and an engine without one are
+// refused before anything is read or written: a park records no row and closes no worker.
+func TestMigrateNeedsTheAgentsNodeAlone(t *testing.T) {
+	ctx := context.Background()
+	admin := Actor{ID: "admin", Admin: true}
+	own := readyLabelled("n1", "test", map[string]string{"kedgr.server": "test"})
+	for _, tc := range []struct {
+		name   string
+		engine func(*parkDocker) Engine
+		want   string // the refusal, or "" for any error
+	}{
+		{"the agent's node", func(pd *parkDocker) Engine { return &listedCluster{parkDocker: pd, nodes: []engine.Node{own}} }, "ok"},
+		{"another server's node alone", func(pd *parkDocker) Engine {
+			return &listedCluster{parkDocker: pd, nodes: []engine.Node{readyLabelled("n2", "b", map[string]string{"kedgr.server": "b"})}}
+		}, string(errPlacementCheck)},
+		{"a node without an ID", func(pd *parkDocker) Engine { return &listedCluster{parkDocker: pd, nodes: []engine.Node{{}}} },
+			string(errPlacementCheck)},
+		{"a node list that cannot be read", func(pd *parkDocker) Engine {
+			return &listedCluster{parkDocker: pd, err: errors.New("manager unavailable")}
+		}, ""},
+		{"no node list", func(pd *parkDocker) Engine { return unlistedCluster{pd} }, string(errPlacementCheck)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newParkFixture(t)
+			f.ctrl.Engine = tc.engine(f.docker)
+			// Even a lookup that names a node without an ID as the agent's server does not make that node the agent's.
+			f.ctrl.Hosts = namedNodes{Hosts: f.ctrl.Hosts, names: map[string]string{"n1": "test", "n2": "b", "": "test"}}
+			_, soleErr := f.ctrl.SoleHost(ctx)
+			_, beginErr := f.ctrl.BeginPark(ctx, parkActor, parkFrom, parkTo, nil)
+			if tc.want == "ok" {
+				if soleErr != nil || beginErr != nil {
+					t.Fatalf("the agent's node alone: sole host %v, begin park %v", soleErr, beginErr)
+				}
+				return
+			}
+			closed := false
+			_, parkErr := f.ctrl.Park(ctx, admin, Request{DeployRequest: api.DeployRequest{Kind: "park", RequestID: "park-1"}}, parkFrom, parkTo, nil,
+				func() { closed = true })
+			for what, err := range map[string]error{"sole host": soleErr, "begin park": beginErr, "park": parkErr} {
+				if err == nil || tc.want != "" && errText(err) != tc.want {
+					t.Errorf("%s: %v, want %q", what, err, tc.want)
+				}
+			}
+			if _, ok, err := f.store.Handoff(ctx); err != nil || ok {
+				t.Fatalf("a refused park left a row: %v %v", ok, err)
+			}
+			if closed {
+				t.Fatal("a refused park closed the workers")
+			}
+		})
+	}
 }

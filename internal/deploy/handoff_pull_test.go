@@ -81,8 +81,8 @@ func newPullFixture(t *testing.T, side state.HandoffSide) *pullFixture {
 		t.Fatal(err)
 	}
 	d := &pullDocker{parkDocker: f.docker, local: map[string]bool{dbPin: true}, pullTakes: 90 * time.Second}
-	f.ctrl.Engine = d
-	f.ctrl.Hosts = hostOf(f.ctrl.Engine)
+	f.ctrl.Engine = soleNode(d)
+	f.ctrl.Hosts = hostOf(d)
 	return &pullFixture{parkFixture: f, docker: d, attempt: h.Attempt}
 }
 
@@ -157,8 +157,8 @@ func TestHandoffPullIsAnOperation(t *testing.T) {
 // A failed pull fails the operation with fixed text and marks nothing pulled for that app.
 func TestHandoffPullFailureIsFixedText(t *testing.T) {
 	f := newPullFixture(t, state.HandoffTarget)
-	f.ctrl.Engine = failingPull{f.docker}
-	f.ctrl.Hosts = hostOf(f.ctrl.Engine)
+	f.ctrl.Engine = soleNode(failingPull{f.docker})
+	f.ctrl.Hosts = hostOf(failingPull{f.docker})
 	synctest.Test(t, func(t *testing.T) {
 		op, err := f.ctrl.HandoffPull(t.Context(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "pull"}}, f.attempt)
 		if err != nil {

@@ -87,7 +87,7 @@ func newPurgeFixture(t *testing.T, completed bool, vols ...state.HandoffVolume) 
 		}
 		d.volumes[v.Name] = engine.VolumeInfo{Driver: "local", Labels: maps.Clone(v.Labels), CreatedAt: v.Created}
 	}
-	return &purgeFixture{t: t, ctrl: &Controller{Store: s, Engine: d, Hosts: hostOf(d), Environment: "test"}, docker: d}
+	return &purgeFixture{t: t, ctrl: &Controller{Store: s, Engine: soleNode(d), Hosts: hostOf(d), Environment: "test"}, docker: d}
 }
 
 func (f *purgeFixture) purge() error {

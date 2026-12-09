@@ -96,7 +96,7 @@ func newStartFixture(t *testing.T, stateful bool, containers ...engine.ComposeCo
 	runner := &fakeCompose{config: startConfig, hashes: startHashes, ps: []string{psRunning}}
 	docker := newStartDocker()
 	c, _ := composeController(t, runner, docker.composeDocker)
-	c.Engine = docker
+	c.Engine = soleNode(docker)
 	c.Hosts = hostOf(docker)
 	f := &startFixture{t: t, ctrl: c, runner: runner, docker: docker, m: composeApp(stateful)}
 	if op := f.run(composeReq("deploy", composeFileOne, f.m)); op != "" {
