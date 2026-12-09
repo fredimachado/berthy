@@ -33,10 +33,18 @@ func TestComposeCommandArgs(t *testing.T) {
 			t.Errorf("%s: %q, want %q", tc.site, got, tc.want)
 		}
 	}
-	// A run with no command, an up with no mode, or a run without files that is not a down is refused.
-	for _, bad := range []ComposeRun{{Project: "shop-db", Dir: t.TempDir()}, {Project: "shop-db", Dir: t.TempDir(), Command: ComposeUp{}}, {Project: "shop-db", Dir: t.TempDir(), Command: ComposeRestart{}, NoFiles: true}} {
+	// A run with no command, an up with no mode, a run without files that is not a down, or an install, which only a node
+	// carries out, is refused.
+	for _, bad := range []ComposeRun{{Project: "shop-db", Dir: t.TempDir()}, {Project: "shop-db", Dir: t.TempDir(), Command: ComposeUp{}}, {Project: "shop-db", Dir: t.TempDir(), Command: ComposeRestart{}, NoFiles: true},
+		{Project: "shop-db", Dir: t.TempDir(), Command: ComposeInstall{}}} {
 		if _, _, err := helperCompose().Run(t.Context(), bad); err == nil || err.Error() != "invalid compose command" {
 			t.Errorf("%+v: %v, want invalid compose command", bad, err)
 		}
+	}
+	// An install crosses the wire as its own kind and comes back as itself.
+	if w, ok := WireCommand(ComposeInstall{}); !ok || w.Kind != "install" {
+		t.Errorf("install's wire form: %+v %t", w, ok)
+	} else if c, ok := CommandOfWire(w); !ok || c != (ComposeInstall{}) {
+		t.Errorf("install from the wire: %#v %t", c, ok)
 	}
 }

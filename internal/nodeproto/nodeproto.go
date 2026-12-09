@@ -79,6 +79,9 @@ const (
 	ComposeKindUp      = "up"
 	ComposeKindRestart = "restart"
 	ComposeKindPS      = "ps"
+	// ComposeKindInstall makes a request's files the project's directory without running Compose: an adoption, whose
+	// containers already run as the files say.
+	ComposeKindInstall = "install"
 	ComposeKindDown    = "down"
 )
 

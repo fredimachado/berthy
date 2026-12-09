@@ -65,6 +65,27 @@ type recordingRunner struct {
 }
 
 func (r recordingRunner) Run(ctx context.Context, run engine.ComposeRun) ([]byte, []byte, error) {
+	if _, ok := run.Command.(engine.ComposeInstall); ok {
+		// The node makes the files the project's directory and runs nothing.
+		r.calls.mu.Lock()
+		defer r.calls.mu.Unlock()
+		r.calls.runs = append(r.calls.runs, r.server+" install")
+		if r.calls.deployed == nil {
+			r.calls.deployed = map[string]bool{}
+		}
+		r.calls.deployed[r.server] = true
+		return nil, nil, nil
+	}
+	switch run.Command.(type) {
+	case engine.ComposeRestart, engine.ComposePS:
+		// As a node answers a project it holds no directory for.
+		r.calls.mu.Lock()
+		deployed := r.calls.deployed[r.server]
+		r.calls.mu.Unlock()
+		if !deployed {
+			return nil, []byte(nodeproto.ComposeNotDeployed), &engine.ComposeExitError{Code: 1}
+		}
+	}
 	command := run.Args()[0]
 	if command == "config" && slices.Contains(run.Args(), "--hash") {
 		command = "hash"
@@ -401,7 +422,10 @@ func (h readsHost) RunCompose(ctx context.Context, r engine.ComposeRun) ([]byte,
 		}
 		return h.networkHost.RunCompose(ctx, r)
 	}
-	command := r.Args()[0]
+	command := "install"
+	if args := r.Args(); len(args) > 0 {
+		command = args[0]
+	}
 	if command == "config" && slices.Contains(r.Args(), "--hash") {
 		command = "hash"
 	}
@@ -714,5 +738,57 @@ func TestComposeBindInsideTheAgentsRootIsBlocked(t *testing.T) {
 	}
 	if !slices.Contains(plan.Compose.Blockers, bindBlocker("database")) {
 		t.Fatalf("a bind in the agent's Compose root: blockers %q, want %q", plan.Compose.Blockers, bindBlocker("database"))
+	}
+}
+
+// An adoption on b installs the adopted project's files on b's node, as the agent installs its own copy, before it
+// reports success; it starts and recreates nothing (4d review F7). A restart afterwards finds the project on b. When the
+// install gets no answer, the adoption fails with b's text and records no release.
+func TestRemoteComposeAdoptionInstallsTheProjectOnTheNode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		lost bool
+	}{{"b answers", false}, {"the install gets no answer", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &fakeCompose{config: configOne, hashes: hashOne}
+			c, calls, m := remoteComposeController(t, runner)
+			hs := c.Hosts.(networkHosts)
+			b := hs.by["b"].(networkHost)
+			b.composeDocker = newComposeDocker(keptComposeContainer("c1", "database", "hash-0000000000000001"))
+			hs.by["b"] = readsHost{b, calls}
+			if tc.lost {
+				calls.failing = map[string]bool{"b install": true}
+			}
+			req := composeReq("adopt", composeFileOne, m)
+			req.Adopt = true
+			admin := Actor{ID: "admin", Admin: true}
+			op, _, err := admit(t, c, context.Background(), admin, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := waitOperation(t, c, op.ID)
+			if runs := calls.taken(); !slices.Contains(runs, "b install") || slices.ContainsFunc(runs, func(r string) bool { return strings.HasPrefix(r, "b up") || !strings.HasPrefix(r, "b ") }) {
+				t.Errorf("Compose runs %q, want the install on b and no up", runs)
+			}
+			if tc.lost {
+				if got.State != "failed" || got.Err != "server b is unreachable" {
+					t.Fatalf("adoption: %s %q, want b's text", got.State, got.Err)
+				}
+				if _, err := c.Store.Applied(context.Background(), "db"); err == nil {
+					t.Fatal("the failed adoption recorded a release")
+				}
+				return
+			}
+			if got.State != "succeeded" {
+				t.Fatalf("adoption: %s %q", got.State, got.Err)
+			}
+			restart, _, err := admit(t, c, context.Background(), admin, Request{DeployRequest: api.DeployRequest{RequestID: "restart", Kind: "restart", App: "db"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := waitOperation(t, c, restart.ID); got.State != "succeeded" {
+				t.Fatalf("restart after adoption: %s %q", got.State, got.Err)
+			}
+		})
 	}
 }

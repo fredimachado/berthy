@@ -1121,6 +1121,13 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 		return failedWith(errComposeJournal)
 	}
 	if req.Adopt {
+		// On another server the node has no directory for the project yet, so a restart or down there would find nothing:
+		// install the adopted files there, as replaceProjectDir did here, and start nothing (4d review F7).
+		if checked.Site.remote {
+			if _, _, err := checked.Site.RunCompose(ctx, engine.ComposeRun{Project: project, Dir: dir, Command: engine.ComposeInstall{}}); err != nil {
+				return failedWith(checked.Site.failure(err, errComposeFiles))
+			}
+		}
 		return state.Outcome{State: "succeeded", Protected: req.Manifest.Protected, Release: release, Settings: settings}
 	}
 	if handoff && len(req.handoffServices) == 0 {

@@ -2,6 +2,7 @@ package node
 
 import (
 	"bytes"
+	"encoding/json"
 	"io/fs"
 	"net/http"
 	"os"
@@ -252,5 +253,47 @@ func TestComposeRefusesAProjectEntryThatIsNotADirectory(t *testing.T) {
 				t.Errorf("the root holds %v, want the entry only", entries)
 			}
 		})
+	}
+}
+
+// An install makes the request's files the project's directory, as an up does, without running Compose: the project is
+// Kedgr's afterwards and a restart runs in it. It replaces a previous directory whole (4d review F7).
+func TestComposeInstallMakesTheProjectRestartable(t *testing.T) {
+	root := t.TempDir()
+	docker := newFakeDocker(t)
+	const container = "c0ffee0000000000000000000000000000000000000000000000000000000001"
+	docker.addContainer(container, map[string]string{"com.docker.compose.project": "shop"})
+	h := composeHandler(t, docker, root)
+	dir := filepath.Join(root, "shop")
+	install := func(files ...string) {
+		t.Helper()
+		code, result, body := runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: nodeproto.ComposeCommand{Kind: "install"}, Files: composeFiles(files...)})
+		if code != http.StatusOK || result.Exit != 0 {
+			t.Fatalf("install: %d %s", code, body)
+		}
+	}
+	install("old.txt")
+	install("new.txt")
+	if c := calls(t, root); len(c) != 0 {
+		t.Errorf("an install ran Compose: %q", c)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if !slices.Equal(names, []string{".env", "compose.yaml", "new.txt"}) {
+		t.Errorf("the project holds %q, want the second install's files", names)
+	}
+	if code := serve(h, http.MethodGet, "/v1.44/containers/"+container+"/json", authorized()).Code; code != http.StatusOK {
+		t.Errorf("the installed project's container: %d, want Kedgr's", code)
+	}
+	code, result, body := runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: nodeproto.ComposeCommand{Kind: "restart"}, Files: composeFiles()})
+	var c composeCall
+	if code != http.StatusOK || result.Exit != 0 || json.Unmarshal(result.Stdout, &c) != nil || c.Dir != dir {
+		t.Fatalf("restart after install: %d %s, want a run in the project's directory", code, body)
 	}
 }

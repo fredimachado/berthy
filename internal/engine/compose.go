@@ -65,6 +65,11 @@ type ComposePS struct{}
 // It adds no flag: on the agent's own server, the removal deletes the agent's copy itself.
 type ComposeDown struct{ Volumes, Forget bool }
 
+// ComposeInstall runs no Compose command: a kedgr node makes the run's files the project's directory, as an up does,
+// and starts nothing. An adoption sends it to the app's server, whose containers already match the files (4d). It has
+// no arguments, so Compose.Run refuses it.
+type ComposeInstall struct{}
+
 // UpMode is how a ComposeUp treats what already runs.
 type UpMode int
 
@@ -102,6 +107,8 @@ func (u ComposeUp) composeArgs() []string {
 
 func (ComposeRestart) composeArgs() []string { return []string{"restart"} }
 
+func (ComposeInstall) composeArgs() []string { return nil }
+
 // composeService is a Compose service name as Compose accepts it. A wire command's services must be one, so none holds
 // the "," that joins a hash's services or reads as an option.
 var composeService = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
@@ -125,6 +132,8 @@ func WireCommand(c ComposeCommand) (nodeproto.ComposeCommand, bool) {
 		return nodeproto.ComposeCommand{Kind: nodeproto.ComposeKindPS}, true
 	case ComposeDown:
 		return nodeproto.ComposeCommand{Kind: nodeproto.ComposeKindDown, Volumes: v.Volumes, Forget: v.Forget}, true
+	case ComposeInstall:
+		return nodeproto.ComposeCommand{Kind: nodeproto.ComposeKindInstall}, true
 	}
 	return nodeproto.ComposeCommand{}, false
 }
@@ -160,6 +169,8 @@ func CommandOfWire(w nodeproto.ComposeCommand) (ComposeCommand, bool) {
 		return ComposePS{}, plain
 	case nodeproto.ComposeKindDown:
 		return ComposeDown{Volumes: w.Volumes, Forget: w.Forget}, plain
+	case nodeproto.ComposeKindInstall:
+		return ComposeInstall{}, plain
 	}
 	return nil, false
 }

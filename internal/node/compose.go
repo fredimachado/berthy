@@ -103,6 +103,7 @@ var commandFields = map[string][]string{
 	nodeproto.ComposeKindRestart: {"kind"},
 	nodeproto.ComposeKindPS:      {"kind"},
 	nodeproto.ComposeKindDown:    {"kind", "volumes", "forget"},
+	nodeproto.ComposeKindInstall: {"kind"},
 }
 
 // commandFieldsAllowed reports whether every field present in command, a ComposeCommand's JSON object, is one its kind
@@ -190,7 +191,8 @@ func dirsOf(root, project string) projectDirs {
 //   - P.run holds one run's override files (extra/) and registry auth (auth/). It is removed when the run ends; its
 //     removal is set up before the first write, so a write that fails partway leaves nothing.
 //   - P.next holds an up's files until they become P, and P.prev holds the P they replace until Compose up exits 0. A
-//     failed up puts P.prev back; a failed first up, which has none, leaves no P and so no ownership.
+//     failed up puts P.prev back; a failed first up, which has none, leaves no P and so no ownership. An install, an
+//     adoption's, replaces P the same way and runs nothing, so it succeeds once its files are P.
 //
 // A node stopped during a request leaves some of these behind. Handler sweeps the root before the node serves: P.prev
 // goes back to P, because the up it belonged to never reported success, and P.stage, P.run and P.next are removed. A
@@ -216,7 +218,7 @@ func (n *node) runCompose(ctx context.Context, req composeRequest) (result nodep
 			return nodeproto.ComposeResult{}, err
 		}
 		dir = d.stage
-	case engine.ComposeUp:
+	case engine.ComposeUp, engine.ComposeInstall:
 		return n.up(ctx, req, d, deployed)
 	case engine.ComposeRestart, engine.ComposePS:
 		if !deployed {
@@ -245,8 +247,8 @@ func (n *node) runCompose(ctx context.Context, req composeRequest) (result nodep
 	return result, nil
 }
 
-// up installs req's files as the project's directory and runs Compose up there. The directory it replaces stays as
-// P.prev until up exits 0; any other ending puts it back, or, for a first up, leaves no directory.
+// up installs req's files as the project's directory and runs Compose up there; an install runs nothing. The directory
+// it replaces stays as P.prev until up exits 0; any other ending puts it back, or, for a first up, leaves no directory.
 func (n *node) up(ctx context.Context, req composeRequest, d projectDirs, deployed bool) (result nodeproto.ComposeResult, err error) {
 	defer removeTransient(d.next, &err)
 	if err := writeDir(d.next, req.Files); err != nil {
@@ -263,7 +265,9 @@ func (n *node) up(ctx context.Context, req composeRequest, d projectDirs, deploy
 	if err := fsretry.Rename(d.next, d.project); err != nil {
 		return nodeproto.ComposeResult{}, errors.Join(err, restore(d, deployed))
 	}
-	result, err = n.run(ctx, req, d, d.project)
+	if _, install := req.command.(engine.ComposeInstall); !install {
+		result, err = n.run(ctx, req, d, d.project)
+	}
 	if err != nil || result.Exit != 0 {
 		if rerr := restore(d, deployed); rerr != nil {
 			return nodeproto.ComposeResult{}, rerr
