@@ -808,16 +808,18 @@ func LoadDetailed(dir, env string) (*Loaded, error) {
 
 // DecodeJSON decodes and validates a manifest sent to the agent. It never sets the connector flag.
 func DecodeJSON(data []byte) (*Manifest, error) {
-	return decodeManifest(data, false)
+	return decodeManifest(data, false, true)
 }
 
 // DecodeRelease decodes and validates a manifest that Kedgr stored with a release. connector is true only for the
-// connector's own release, the one manifest that may carry the tunnel token.
+// connector's own release, the one manifest that may carry the tunnel token. The rules that keep data on one server are
+// not applied: a release stored before them stays readable.
 func DecodeRelease(data []byte, connector bool) (*Manifest, error) {
-	return decodeManifest(data, connector)
+	return decodeManifest(data, connector, false)
 }
 
-func decodeManifest(data []byte, connector bool) (*Manifest, error) {
+// decodeManifest decodes and validates data. submitted is false for a stored release; see check.
+func decodeManifest(data []byte, connector, submitted bool) (*Manifest, error) {
 	if !json.Valid(data) {
 		return nil, fmt.Errorf("invalid JSON manifest")
 	}
@@ -847,7 +849,7 @@ func decodeManifest(data []byte, connector bool) (*Manifest, error) {
 	// leaves the manifest unreliable, so it is not.
 	problems := found
 	if len(w.wrong) == 0 {
-		problems = append(problems, m.Check()...)
+		problems = append(problems, m.check(submitted)...)
 	}
 	if len(problems) > 0 {
 		return nil, problems

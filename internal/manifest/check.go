@@ -25,6 +25,12 @@ func (m *Manifest) Validate() error {
 // Check returns every problem of the manifest, in a stable order: the order the sections are checked in, and within a section
 // by name. A check that needs a value that is itself wrong is not made, so one mistake is reported once.
 func (m *Manifest) Check() Problems {
+	return m.check(true)
+}
+
+// check is Check. submitted is false for a manifest Kedgr stored with a release, which skips the rules that keep data on
+// one server: a release stored before them may break them, and it must stay readable.
+func (m *Manifest) check(submitted bool) Problems {
 	var p Problems
 	m.checkIngress(&p)
 	m.checkConnectorPlacement(&p)
@@ -63,7 +69,10 @@ func (m *Manifest) Check() Problems {
 	if dependsOK {
 		m.checkDependsCycle(&p)
 	}
-	m.checkVolumeServers(&p)
+	if submitted {
+		m.checkDataServers(&p)
+		m.checkVolumeServers(&p)
+	}
 	m.checkJobs(&p)
 	m.checkDestinations(&p)
 	m.checkBackups(&p)

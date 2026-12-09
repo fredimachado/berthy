@@ -30,42 +30,61 @@ const composeOnOneServer = "a Compose app runs on one server; use placement.serv
 // dataOnSeveralServers is the refusal of data that a manifest with several servers does not pin to one of them.
 const dataOnSeveralServers = "an app with data must name its server when the manifest lists several servers"
 
-// checkAppPlacement checks the placement of app a at path, which a Compose app gives only as a server. With several
-// servers, a Compose app, whose data stays where it runs, must name one.
+// checkAppPlacement checks the placement of app a at path, which a Compose app gives only as a server.
 func (m *Manifest) checkAppPlacement(p *Problems, path string, a App) {
 	if a.Kind == "compose" && a.Placement != nil && a.Placement.Labels != nil {
 		p.add(path+".labels", "%s.labels: %s", path, composeOnOneServer)
 		return
 	}
 	m.checkPlacement(p, path, a.Placement)
-	if a.Kind == "compose" && m.placementOK(a.Placement) && !m.pinned(a.Placement.resolve()) {
-		p.add(path, "%s: %s", path, dataOnSeveralServers)
-	}
 }
 
-// checkRolePlacement checks the placement of a role of app a at path: a Compose app's roles take none. With several
-// servers, an image role that mounts a volume must resolve to one, from its own placement or else the app's. A role
-// whose placement is wrong is not reported again for its data.
+// checkRolePlacement checks the placement of a role of app a at path: a Compose app's roles take none.
 func (m *Manifest) checkRolePlacement(p *Problems, path string, a App, r Role) {
 	if a.Kind == "compose" && r.Placement != nil {
 		p.add(path, "%s: %s", path, composeOnOneServer)
 		return
 	}
 	m.checkPlacement(p, path, r.Placement)
-	placement := a.Placement
-	if r.Placement != nil {
-		placement = r.Placement
+}
+
+// checkDataServers checks that, with several servers, data is pinned to one: a Compose app, whose data stays where it
+// runs, and an image role that mounts a volume must resolve to one server, from the role's own placement or else the
+// app's. A placement that is itself wrong is reported where it is written, not again for its data. Only a submitted
+// manifest is checked (see check).
+func (m *Manifest) checkDataServers(p *Problems) {
+	if len(m.Servers) < 2 {
+		return
 	}
-	if a.Kind == "image" && len(mountedVolumes(r)) > 0 && m.placementOK(placement) && !m.pinned(placement.resolve()) {
-		p.add(path, "%s: %s", path, dataOnSeveralServers)
+	for _, app := range sortedKeys(m.Apps) {
+		a, path := m.Apps[app], join("apps", app)
+		switch a.Kind {
+		case "compose":
+			// A Compose placement that passes its checks names a server, so only a Compose app with none is unpinned.
+			if a.Placement == nil {
+				p.add(path+".placement", "%s.placement: %s", path, dataOnSeveralServers)
+			}
+		case "image":
+			for _, role := range sortedKeys(a.Roles) {
+				r := a.Roles[role]
+				placement := a.Placement
+				if r.Placement != nil {
+					placement = r.Placement
+				}
+				if _, one := placement.resolve().(OnServer); len(mountedVolumes(r)) > 0 && m.placementOK(placement) && !one {
+					at := path + ".roles." + role + ".placement"
+					p.add(at, "%s: %s", at, dataOnSeveralServers)
+				}
+			}
+		}
 	}
 }
 
 // checkVolumeServers checks that every image role that mounts a volume runs on the volume's one server: the first role in
 // sorted order that mounts it decides, and a later role placed elsewhere is reported once, at its placement, however many
-// of its volumes conflict; it still decides the volumes it mounts first. Only roles
-// pinned to one server are compared: with several servers checkRolePlacement reports any other, and with one server
-// every role runs on it. A role whose placement is wrong is reported there, not here.
+// of its volumes conflict; it still decides the volumes it mounts first. Only roles pinned to one server are compared:
+// with several servers checkDataServers reports any other, and with one server every role runs on it. A role whose
+// placement is wrong is reported where it is written, not here. Only a submitted manifest is checked (see check).
 func (m *Manifest) checkVolumeServers(p *Problems) {
 	if len(m.Servers) < 2 {
 		return
@@ -114,12 +133,6 @@ func (m *Manifest) placementOK(pl *Placement) bool {
 	var ps Problems
 	m.checkPlacement(&ps, "placement", pl)
 	return len(ps) == 0
-}
-
-// pinned reports whether data placed at w stays on one server: always with fewer than two servers, else only OnServer.
-func (m *Manifest) pinned(w Where) bool {
-	_, one := w.(OnServer)
-	return one || len(m.Servers) < 2
 }
 
 // checkPlacement checks the placement block at path: exactly one of server and labels written, labels that select by at
@@ -288,8 +301,8 @@ func (m *Manifest) ConnectorWhere() Where {
 }
 
 // VolumeWhere is the resolved placement of the first role, in sorted order, of any image app, that mounts the named volume.
-// With two or more servers Validate guarantees every such role agrees; with one, they all run on it. ok is false when no
-// role mounts it.
+// With two or more servers Validate guarantees every such role agrees in a submitted manifest, though not in a release
+// stored before that rule; with one server, they all run on it. ok is false when no role mounts it.
 func (m *Manifest) VolumeWhere(volume string) (w Where, ok bool) {
 	for _, app := range sortedKeys(m.Apps) {
 		a := m.Apps[app]
