@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -123,6 +124,30 @@ func (h *cleanupHarness) runText(extra ...string) (int, string, string) {
 		h.t.Fatalf("the token reached the output: %q %q", out.String(), errout.String())
 	}
 	return code, out.String(), errout.String()
+}
+
+func TestCleanupStepLinesShowTheirDuration(t *testing.T) {
+	t.Setenv("TERM", "dumb")
+	t.Setenv("NO_COLOR", "1")
+	h := newCleanupHarness(t, false)
+	var out, errout bytes.Buffer
+	old := stderrTerminal
+	stderrTerminal = func(w io.Writer) bool { return w == &out || w == &errout }
+	t.Cleanup(func() { stderrTerminal = old })
+	args := []string{"--cleanup", "--host", "ops@old", "-e", "dev", "--project", "shop", "--manifest-dir", h.dir, "--config", h.config}
+	if code := runMigrateWithContext(context.Background(), args, &out, &errout); code != 0 {
+		t.Fatalf("cleanup exit %d: stdout %q, stderr %q", code, out.String(), errout.String())
+	}
+	steps, _, found := strings.Cut(out.String(), "\ncleanup of shop/dev:")
+	if !found || steps == "" {
+		t.Fatalf("missing cleanup steps or summary: %q", out.String())
+	}
+	duration := regexp.MustCompile(`\(\d+\.\ds\)$`)
+	for _, line := range strings.Split(steps, "\n") {
+		if !duration.MatchString(line) {
+			t.Errorf("cleanup step has no duration: %q", line)
+		}
+	}
 }
 
 // failure is the report's failed step's detail.
