@@ -113,6 +113,24 @@ func TestPlacementShapes(t *testing.T) {
 	})
 }
 
+// A placement's server is a key of servers, and with no servers there is none to name.
+func TestPlacementNamesAServer(t *testing.T) {
+	const oneOfServers = "must be one of the servers keys"
+	checkShapes(t, []placementShape{
+		{"app", imageApp("placement:\n  server: c", ""), "apps.api.placement.server", oneOfServers},
+		{"role", imageApp("", "placement:\n  server: c"), "apps.api.roles.web.placement.server", oneOfServers},
+		{"compose", composeApp("placement:\n  server: c"), "apps.db.placement.server", oneOfServers},
+		{"connector", connector("placement:\n  server: c"), "ingress.cloudflare.placement.server", oneOfServers},
+	})
+	m := "project: demo\nnetwork: demo\n" + imageApp("placement:\n  server: a", "")
+	_, err := decodeDoc(yamlDoc(t, m))
+	var ps Problems
+	want := Problem{Path: "apps.api.placement.server", Message: "apps.api.placement.server: " + oneOfServers}
+	if !errors.As(err, &ps) || len(ps) != 1 || ps[0] != want {
+		t.Errorf("a manifest without servers: %v, want only %#v", err, want)
+	}
+}
+
 func TestRoleWhereResolves(t *testing.T) {
 	m := mustPlacement(t, `apps:
   api:

@@ -500,6 +500,7 @@ var companions = map[string][]string{
 	"apps.<name>.roles.<role>.port": {"apps.<name>.roles.<role>.hostnames", "apps.<name>.roles.<role>.readiness"},
 	"apps.<name>.env":               {"secrets"},
 	"apps.<name>.env.secret":        {"secrets"},
+	"servers":                       {"apps.<name>.placement", "apps.<name>.roles.<role>.placement", "ingress.cloudflare.placement"},
 }
 
 // TestRequiredKeysAgreeWithValidate removes each key from the full manifest. A manifest without a required key is refused,

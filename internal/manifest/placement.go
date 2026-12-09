@@ -20,13 +20,17 @@ type ConnectorPlacement struct {
 	EveryServer bool              `json:"every_server,omitempty" yaml:"every_server,omitempty"`
 }
 
-// checkPlacement checks the placement block at path: exactly one of server and labels.
-func checkPlacement(p *Problems, path string, pl *Placement) {
+// checkPlacement checks the placement block at path: exactly one of server and labels, and a server that servers lists.
+func (m *Manifest) checkPlacement(p *Problems, path string, pl *Placement) {
 	if pl == nil {
 		return
 	}
 	if (pl.Server != "") == (len(pl.Labels) > 0) {
 		p.add(path, "%s: set exactly one of server and labels", path)
+		return
+	}
+	if _, ok := m.Servers[pl.Server]; pl.Server != "" && !ok {
+		p.add(path+".server", "%s.server: must be one of the servers keys", path)
 	}
 }
 
@@ -39,7 +43,7 @@ func (m *Manifest) checkConnectorPlacement(p *Problems) {
 	const path = "ingress.cloudflare.placement"
 	c := m.Ingress.Cloudflare.Placement
 	if !c.EveryServer {
-		checkPlacement(p, path, &Placement{Server: c.Server, Labels: c.Labels})
+		m.checkPlacement(p, path, &Placement{Server: c.Server, Labels: c.Labels})
 		return
 	}
 	if c.Server != "" {
