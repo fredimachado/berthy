@@ -34,6 +34,10 @@ func (e *handoffRefusal) Error() string { return e.text }
 // errAgentUnreachable is any failure to reach an agent or read its answer. It shows nothing of the cause.
 var errAgentUnreachable = errors.New("the agent could not be reached")
 
+// errDiscardUnconfirmed is a discard answered with a success other than the agent's 204, as a proxy might answer: it does not
+// show that the volumes the move imported are gone (R472-F3).
+var errDiscardUnconfirmed = errors.New("the agent did not confirm that it removed the volumes this move imported")
+
 // refusedWith reports whether err is the agent's refusal with status.
 func refusedWith(err error, status int) bool {
 	var refusal *handoffRefusal
@@ -43,28 +47,34 @@ func refusedWith(err error, status int) bool {
 // call sends one request under the environment's prefix with body as JSON (none when nil), and decodes a 2xx answer into
 // out when out is not nil.
 func (a handoffAgent) call(ctx context.Context, method, path, query string, body, out any) error {
-	var payload []byte
-	if body != nil {
-		var err error
-		if payload, err = json.Marshal(body); err != nil {
-			return err
-		}
-	}
-	r, err := agentclient.DoResult(ctx, a.c, a.t.Base, a.t.Prefix, a.t.Token, method, path, query, payload)
-	if err != nil {
-		return errAgentUnreachable
-	}
-	if r.Status < 200 || r.Status > 299 {
-		return &handoffRefusal{status: r.Status, text: safeSecretText(agentclient.Message(r.Status, r.Data), a.t.Token)}
-	}
-	if out == nil {
-		return nil
+	r, err := a.do(ctx, method, path, query, body)
+	if err != nil || out == nil {
+		return err
 	}
 	dec := json.NewDecoder(bytes.NewReader(r.Data))
 	if dec.Decode(out) != nil {
 		return errAgentUnreachable
 	}
 	return nil
+}
+
+// do sends one request and returns a 2xx answer; anything else is errAgentUnreachable or a handoffRefusal.
+func (a handoffAgent) do(ctx context.Context, method, path, query string, body any) (agentclient.Result, error) {
+	var payload []byte
+	if body != nil {
+		var err error
+		if payload, err = json.Marshal(body); err != nil {
+			return agentclient.Result{}, err
+		}
+	}
+	r, err := agentclient.DoResult(ctx, a.c, a.t.Base, a.t.Prefix, a.t.Token, method, path, query, payload)
+	if err != nil {
+		return agentclient.Result{}, errAgentUnreachable
+	}
+	if r.Status < 200 || r.Status > 299 {
+		return agentclient.Result{}, &handoffRefusal{status: r.Status, text: safeSecretText(agentclient.Message(r.Status, r.Data), a.t.Token)}
+	}
+	return r, nil
 }
 
 // status is GET handoff; running asks the agent to read the workloads of a starting copy too (plan-39 n1).
@@ -156,8 +166,14 @@ func (a handoffAgent) resume(ctx context.Context, attempt string) error {
 	return a.call(ctx, http.MethodPost, "handoff/resume", "", api.HandoffAttempt{Attempt: attempt}, nil)
 }
 
+// discard asks the agent to remove the volumes the move imported. The agent answers 204 once they are gone; any other
+// success, as from a proxy, confirms nothing (R472-F3).
 func (a handoffAgent) discard(ctx context.Context, attempt string) error {
-	return a.call(ctx, http.MethodPost, "handoff/discard", "", api.HandoffAttempt{Attempt: attempt}, nil)
+	r, err := a.do(ctx, http.MethodPost, "handoff/discard", "", api.HandoffAttempt{Attempt: attempt})
+	if err == nil && r.Status != http.StatusNoContent {
+		return errDiscardUnconfirmed
+	}
+	return err
 }
 
 // parkRunning reports whether the agent's deploy lock is held by a park operation that still runs: a re-run must then wait

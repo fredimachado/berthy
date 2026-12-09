@@ -1303,6 +1303,28 @@ func TestAbortSkipsTheDiscardOfACopyItCannotRead(t *testing.T) {
 	}
 }
 
+// A discard answered with a success other than 204 is reported as not done: the abort, which is best effort, still
+// succeeds, and the stopped copy's claim stays as the agent left it (R472-F3).
+func TestAbortReportsAnUnconfirmedDiscard(t *testing.T) {
+	h := newMoveHarness(t)
+	h.dst.absent = false
+	h.dst.row = api.HandoffStatus{Phase: "parked", Side: "target", Attempt: otherAttempt, From: h.src.addr(), To: h.dst.addr(),
+		Volumes: []api.HandoffVolumeStatus{{Name: "shop-dev-data", Movable: true, Status: "done"}}}
+	h.dst.discardAs = 200
+	m := h.newRun(true, false)
+	if !m.run(context.Background()) {
+		t.Fatalf("abort failed: %s %v", h.stepLine(), m.lines)
+	}
+	last := h.steps[len(h.steps)-1]
+	if want := "the copy on the selected server was not discarded: " + errDiscardUnconfirmed.Error(); last.Step != "discard" ||
+		last.Status != setup.StatusSkipped || last.Detail != want {
+		t.Fatalf("steps = %+v, want %q", h.steps, want)
+	}
+	if !slices.Equal(m.lines, []string{migrateParkedLeft}) {
+		t.Fatalf("lines = %q", m.lines)
+	}
+}
+
 // --abort discards a copy of any attempt only on the configured agent's clear answer that it holds no move. A partial
 // answer, here an attempt without a phase, confirms nothing, so the selected server's parked copy of another attempt is not
 // even read (R472-F2).

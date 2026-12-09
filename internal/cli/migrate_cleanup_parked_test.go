@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -307,6 +308,29 @@ func TestCleanupParkedStopsWhenTheDiscardIsRefused(t *testing.T) {
 	}
 	if len(h.srv.Mutations) != 0 || len(h.srv.Containers) != 1 {
 		t.Fatalf("mutations %q, containers %+v", h.srv.Mutations, h.srv.Containers)
+	}
+}
+
+// The agent answers a discard with 204. Another 2xx, as from a proxy, does not show the imported volumes are gone, so
+// cleanup stops before it removes the state that names them, and the key (R472-F3).
+func TestCleanupParkedStopsOnAnUnconfirmedDiscard(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusAccepted} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			h := newParkedCleanupHarness(t, true)
+			h.agent.locked(func() { h.agent.discardAs = status })
+			code, r := h.run()
+			if code != 1 || r.StoppedAt != "discard" || failure(r) != "discard: "+errDiscardUnconfirmed.Error() {
+				t.Fatalf("exit %d, stopped at %q, failure %q", code, r.StoppedAt, failure(r))
+			}
+			if len(h.srv.Mutations) != 0 || len(h.srv.Containers) != 1 {
+				t.Fatalf("mutations %q, containers %+v", h.srv.Mutations, h.srv.Containers)
+			}
+			h.agent.locked(func() {
+				if v := h.agent.row.Volumes[0]; v.Status != "done" {
+					t.Fatalf("the claim after the cleanup: %+v", v)
+				}
+			})
+		})
 	}
 }
 

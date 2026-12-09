@@ -60,6 +60,7 @@ type fakeMoveAgent struct {
 	onPurge    func()            // runs, under the lock, when a purge clears the move
 	volumesAs  string            // GET handoff leaves "volumes" out when "absent", or answers it null when "null"
 	statusBody string            // GET handoff answers 200 with this raw body instead of the row
+	discardAs  int               // POST handoff/discard answers this status with a page and changes nothing
 	pullError  string
 	// downAfterDrop makes every request after the dropped one fail without an answer, as an agent that went away.
 	downAfterDrop, down bool
@@ -424,6 +425,11 @@ func (f *fakeMoveAgent) moveRoute(w http.ResponseWriter, key, attempt, requestID
 		row.Phase, f.parkLock = "restoring", ""
 		w.WriteHeader(http.StatusNoContent)
 	case "POST handoff/discard":
+		if f.discardAs != 0 {
+			w.WriteHeader(f.discardAs)
+			w.Write([]byte("<html>accepted</html>")) //nolint:errcheck // The client reports a broken answer.
+			return true
+		}
 		f.discard(w, attempt)
 	default:
 		return false
