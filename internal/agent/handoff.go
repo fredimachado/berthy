@@ -302,6 +302,9 @@ func (rt *routeRuntime) handleInventory(call routeCall) {
 		refuseToken(w, status)
 		return
 	}
+	if _, ok := rt.soleHost(call); !ok {
+		return
+	}
 	seal, err := rt.d.Store.Inventory(r.Context())
 	if errors.Is(err, state.ErrConflict) {
 		writeError(w, 409, "conflict", "the copy here is not complete")
@@ -323,6 +326,9 @@ func (rt *routeRuntime) handleRetire(call routeCall, read readRouteBody[api.Hand
 		writeError(w, 400, "bad_request", "invalid request")
 		return
 	}
+	if _, ok := rt.soleHost(call); !ok {
+		return
+	}
 	receipt, err := rt.d.Store.RetireHandoff(call.r.Context(), call.stateActor(), body.Attempt, body.Inventory)
 	if err != nil {
 		operationError(w, err)
@@ -340,6 +346,9 @@ func (rt *routeRuntime) handleActivate(call routeCall, read readRouteBody[api.Ha
 	body, err := read()
 	if err != nil {
 		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	if _, ok := rt.soleHost(call); !ok {
 		return
 	}
 	if err := d.Store.ActivateHandoff(ctx, call.stateActor(), body.Attempt, body.Receipt); err != nil {
@@ -396,6 +405,9 @@ func (rt *routeRuntime) handleCompletion(call routeCall) {
 		refuseToken(w, status)
 		return
 	}
+	if _, ok := rt.soleHost(call); !ok {
+		return
+	}
 	h, ok, err := rt.d.Store.Handoff(r.Context())
 	if err != nil {
 		writeError(w, 503, "state_unavailable", "state unavailable")
@@ -415,6 +427,9 @@ func (rt *routeRuntime) handleComplete(call routeCall, read readRouteBody[api.Ha
 	body, err := read()
 	if err != nil {
 		writeError(w, 400, "bad_request", "invalid request")
+		return
+	}
+	if _, ok := rt.soleHost(call); !ok {
 		return
 	}
 	if err := rt.d.Store.AcceptCompletion(ctx, call.stateActor(), body.Attempt, body.Completion); err != nil {

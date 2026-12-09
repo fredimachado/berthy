@@ -48,6 +48,9 @@ func (rt *routeRuntime) parkedSource(call routeCall) (state.Handoff, bool) {
 // source recorded can later be accepted as the one the target installed.
 func (rt *routeRuntime) handleHandoffState(call routeCall) {
 	w, ctx, d := call.w, call.r.Context(), rt.d
+	if _, ok := rt.soleHost(call); !ok {
+		return
+	}
 	h, ok := rt.parkedSource(call)
 	if !ok {
 		return
