@@ -450,6 +450,8 @@ func newTargetHost(t *testing.T) *targetHost {
 		t.Fatal(err)
 	}
 	r.deployment.Hosts = hostOf(hostTransferEngine{Host: agentHost, docker: docker})
+	// A move asks the Cluster how many servers it has: one, the agent's, whose Docker the fake stands for.
+	r.deployment.Engine = listedNodes{Engine: r.deployment.Engine, n: 1}
 	r.backups.agent = &backup.Archiver{Engine: docker, Image: func(context.Context) (string, error) { return "kedgr-helper:test", nil }, Project: id.Project, Env: id.Environment}
 	if err = host.Start(ctx); err != nil {
 		host.Close()

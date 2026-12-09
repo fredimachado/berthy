@@ -36,7 +36,7 @@ type Backups struct {
 	store *state.Store
 	d     *deploy.Controller
 	// agent is the Archiver of the agent's own server: the template of every server's Archiver (archiverOn), and the
-	// handoff's until it moves to SoleHost (§2.7).
+	// handoff's once SoleHost found the agent's server the cluster's only one (§2.7).
 	agent *backup.Archiver
 	// imageOn imports the helper image on a server's Docker and returns its reference. Nil keeps agent's Image, as tests do.
 	imageOn func(ctx context.Context, host helperImageHost) (string, error)

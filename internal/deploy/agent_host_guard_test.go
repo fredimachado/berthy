@@ -10,12 +10,11 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
-// agentHostCallers is every function of internal/deploy that may still use agentHost, agentHostOr or the exported
-// AgentHost, with the number of uses it makes. No package-level declaration may use them. The agent's server serves only the agent's own work: everything else follows placement through roleHost,
+// agentHostCallers is every function of internal/deploy that may still use agentHost or agentHostOr, with the number of
+// uses it makes. No package-level declaration may use them. The agent's server serves only the agent's own work: everything else follows placement through roleHost,
 // appHost, volumeHost, matchingHosts or soleHost. Each entry that is not the agent's own work names the slice that moves it.
 var agentHostCallers = map[string]int{
 	// The agent's own work, and the helpers that answer the agent's server.
-	"Controller.AgentHost":       1, // the agent's probe helper, host checks and df
 	"Controller.agentHostOr":     1,
 	"Controller.agentSite":       1, // a Compose project on the agent's server: placed anywhere or there, and the handoff's
 	"Controller.daemonLogDriver": 1, // the agent daemon's default log driver (R-O2)
@@ -23,33 +22,34 @@ var agentHostCallers = map[string]int{
 	"Controller.soleHost":        1, // a cluster of one server (plan section 2.7)
 
 	// Slice 4d: Compose, its networks and volumes on appHost; an image app's volumes on volumeHost; handoff on soleHost.
-	"Controller.GuardSecret":         3,
-	"Controller.HandoffVolumeIntact": 1,
-	"Controller.PurgeHandoff":        1,
-	"Controller.cleanRestore":        1,
-	"Controller.composePins":         1,
-	"Controller.composeReady":        1,
-	"Controller.composeWorkloads":    2,
-	"Controller.existingVolumes":     1,
-	"Controller.handoffOverride":     1,
-	"Controller.handoffVolumes":      1,
-	"Controller.removeVolume":        1,
-	"Controller.restoreJob":          1,
-	"Controller.runComposeCommand":   1,
-	"Controller.waitContainersGone":  1,
+	// The move's helpers composePins, composeWorkloads, handoffOverride, handoffVolumes and waitContainersGone stay on the
+	// agent's server: they serve only a move, whose every entry soleHost guards (TestEveryHandoffEntryRefusesSeveralServers),
+	// so the agent's server is the cluster's one server (plan section 2.7).
+	"Controller.GuardSecret":        3,
+	"Controller.cleanRestore":       1,
+	"Controller.composePins":        1,
+	"Controller.composeReady":       1,
+	"Controller.composeWorkloads":   2,
+	"Controller.existingVolumes":    1,
+	"Controller.handoffOverride":    1,
+	"Controller.handoffVolumes":     1,
+	"Controller.removeVolume":       1,
+	"Controller.restoreJob":         1,
+	"Controller.runComposeCommand":  1,
+	"Controller.waitContainersGone": 1,
 }
 
 // packageLevel names the uses in a package-level declaration, such as a var set to a method expression, which no function
 // declaration contains: the allowlist never names it.
 const packageLevel = "package-level declaration"
 
-// agentHostCalls is the number of uses of (*Controller).agentHost, agentHostOr and AgentHost in each declaration of the
+// agentHostCalls is the number of uses of (*Controller).agentHost and agentHostOr in each declaration of the
 // package's non-test files: a function by "Receiver.Function" or "Function", any other declaration as packageLevel.
 func agentHostCalls(t *testing.T, pkg *packages.Package) map[string]int {
 	t.Helper()
 	named := pkg.Types.Scope().Lookup("Controller").Type()
 	targets := map[types.Object]bool{}
-	for _, name := range []string{"agentHost", "agentHostOr", "AgentHost"} {
+	for _, name := range []string{"agentHost", "agentHostOr"} {
 		m, _, _ := types.LookupFieldOrMethod(types.NewPointer(named), false, pkg.Types, name)
 		if fn, ok := m.(*types.Func); !ok || fn.Type().(*types.Signature).Recv() == nil {
 			t.Fatalf("*Controller has no method %s", name)
@@ -87,7 +87,7 @@ func agentHostCalls(t *testing.T, pkg *packages.Package) map[string]int {
 	return calls
 }
 
-// The agent's server serves only the agent's own work. Every use of agentHost, agentHostOr and AgentHost is in a function
+// The agent's server serves only the agent's own work. Every use of agentHost and agentHostOr is in a function
 // the allowlist names, as often as it says; a new caller, or a new use in a listed one, fails until it is placed or
 // listed. A package-level use always fails: a var holding the method would let any function call it unlisted.
 func TestAgentHostServesOnlyTheAgentsOwnWork(t *testing.T) {
@@ -101,12 +101,12 @@ func TestAgentHostServesOnlyTheAgentsOwnWork(t *testing.T) {
 	}
 	got := agentHostCalls(t, loaded[0])
 	if n := got[packageLevel]; n > 0 {
-		t.Errorf("a package-level declaration uses agentHost, agentHostOr or AgentHost %d times: call it from a listed function", n)
+		t.Errorf("a package-level declaration uses agentHost or agentHostOr %d times: call it from a listed function", n)
 		delete(got, packageLevel)
 	}
 	for _, name := range slices.Sorted(maps.Keys(got)) {
 		if got[name] != agentHostCallers[name] {
-			t.Errorf("%s uses agentHost, agentHostOr or AgentHost %d times, the allowlist %d: follow placement, or list it with the slice that moves it", name, got[name], agentHostCallers[name])
+			t.Errorf("%s uses agentHost or agentHostOr %d times, the allowlist %d: follow placement, or list it with the slice that moves it", name, got[name], agentHostCallers[name])
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(agentHostCallers)) {

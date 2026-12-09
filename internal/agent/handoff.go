@@ -47,6 +47,10 @@ func (rt *routeRuntime) handleHandoffStatus(call routeCall) {
 		writeError(w, 400, "bad_request", "invalid request")
 		return
 	}
+	sole, ok := rt.soleHost(call)
+	if !ok {
+		return
+	}
 	origin := originConfig
 	if entry.origin == originAPI {
 		origin = "state"
@@ -122,15 +126,15 @@ func (rt *routeRuntime) handleHandoffStatus(call routeCall) {
 		slices.SortFunc(out.Volumes, func(a, b api.HandoffVolumeStatus) int { return strings.Compare(a.Name, b.Name) })
 	}
 	// Each reason is a fixed text of deploy.HandoffStartable; "" is an app a handoff start can start again.
-	notStartable := d.HandoffStartable(ctx, apps)
+	notStartable := d.HandoffStartable(ctx, sole, apps)
 	for _, a := range apps {
 		s := api.HandoffAppStatus{Name: a.Name, Release: a.Release, Compose: a.Compose, Stateful: a.Stateful, Pulled: a.Pulled,
 			Done: a.Done, Restarted: a.Restarted, Startable: notStartable[a.Name] == "", Reason: notStartable[a.Name]}
 		if recorded {
-			s.Target = d.HandoffTarget(ctx, a)
+			s.Target = d.HandoffTarget(ctx, sole, a)
 		}
 		if running && starting {
-			s.Running, s.Reconcile = d.HandoffProgress(ctx, a)
+			s.Running, s.Reconcile = d.HandoffProgress(ctx, sole, a)
 		}
 		out.Apps = append(out.Apps, s)
 	}
@@ -143,6 +147,9 @@ func (rt *routeRuntime) handleHandoffImages(call routeCall) {
 	w, r := call.w, call.r
 	if _, _, status := rt.tokens.verify(r); status != http.StatusOK {
 		refuseToken(w, status)
+		return
+	}
+	if _, ok := rt.soleHost(call); !ok {
 		return
 	}
 	images, err := rt.d.HandoffImages(r.Context())
@@ -174,6 +181,9 @@ func (rt *routeRuntime) handlePark(call routeCall, read readRouteBody[api.Handof
 	}
 	if !api.ValidAgentAddr(body.From) || !api.ValidAgentAddr(body.To) {
 		writeError(w, 409, "conflict", "invalid move address")
+		return
+	}
+	if _, ok := rt.soleHost(call); !ok {
 		return
 	}
 	req := deploy.Request{DeployRequest: api.DeployRequest{Kind: "park", RequestID: body.RequestID}}.InRun(call.run)
@@ -423,6 +433,9 @@ func (rt *routeRuntime) handleResume(call routeCall, read readRouteBody[api.Hand
 		writeError(w, 400, "bad_request", "invalid request")
 		return
 	}
+	if _, ok := rt.soleHost(call); !ok {
+		return
+	}
 	if err = d.Store.ResumeHandoff(ctx, call.stateActor(), body.Attempt); err != nil {
 		operationError(w, err)
 		return
@@ -472,4 +485,16 @@ func handoffDoctorCheck(ctx context.Context, s *state.Store) (api.Check, bool) {
 		return api.Check{}, false
 	}
 	return api.Check{Name: "handoff", Detail: detail}, true
+}
+
+// soleHost is the Host a move runs on: the agent's, when the environment's cluster has one server. Otherwise it answers
+// the fixed refusal and reports false. A handoff route asks it before it reads the move's state, closes a worker or builds
+// an archiver (plan section 2.7).
+func (rt *routeRuntime) soleHost(call routeCall) (deploy.Host, bool) {
+	h, err := rt.d.SoleHost(call.r.Context())
+	if err != nil {
+		operationError(call.w, err)
+		return nil, false
+	}
+	return h, true
 }

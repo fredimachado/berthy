@@ -325,6 +325,13 @@ func TestWorkersRestartAfterResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	recordAppRelease(t, r.deployment.Store, "r1", "api", monitoredManifest(""))
+	// A move asks the Cluster how many servers it has. The runtime's engine has no daemon, so the Cluster lists one node,
+	// which the agent's server alone answers for.
+	agentHost, err := r.deployment.Hosts.Host(t.Context(), r.deployment.Hosts.AgentServer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.deployment.Engine, r.deployment.Hosts = listedNodes{Engine: r.deployment.Engine, n: 1}, hostOf(agentHost)
 	// Each scheduler reads the manifest on every tick while it runs. The volume scheduler reads it again a second later when
 	// nothing is deployed; the state scheduler reads it once a minute, so its clock moves a minute on every tick.
 	looked := make(chan string, 64)

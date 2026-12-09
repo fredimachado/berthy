@@ -495,7 +495,7 @@ func TestDoneRefusesAFailedOrEarlierStart(t *testing.T) {
 	}
 	f.runningOnPins()
 	wantConflict(t, "done with a failed start", f.done(failed.ID), string(errDoneOperation))
-	if _, reconcile := f.ctrl.HandoffProgress(context.Background(), f.recordedApp()); reconcile != "" {
+	if _, reconcile := f.ctrl.HandoffProgress(context.Background(), f.sole(), f.recordedApp()); reconcile != "" {
 		t.Fatalf("a failed start is offered as reconcile %q", reconcile)
 	}
 
@@ -582,7 +582,7 @@ func TestResetLostDoneWorkload(t *testing.T) {
 	}
 	f.runningOnPins()
 	wantConflict(t, "done with the start before the reset", f.done(op.ID), string(errDoneOperation))
-	if running, reconcile := f.ctrl.HandoffProgress(context.Background(), f.recordedApp()); !running || reconcile != "" {
+	if running, reconcile := f.ctrl.HandoffProgress(context.Background(), f.sole(), f.recordedApp()); !running || reconcile != "" {
 		t.Fatalf("after the reset: running %t, reconcile %q, want the old start not offered", running, reconcile)
 	}
 }
@@ -594,18 +594,18 @@ func TestReconciledDoneRecordsRestarted(t *testing.T) {
 	f := newStartFixture(t, true)
 	f.docker.local = map[string]bool{dbPin: true, workerPin: true}
 	a := f.recordMove(state.HandoffArrived, state.HandoffTarget)
-	if running, reconcile := f.ctrl.HandoffProgress(context.Background(), f.recordedApp()); running || reconcile != "" {
+	if running, reconcile := f.ctrl.HandoffProgress(context.Background(), f.sole(), f.recordedApp()); running || reconcile != "" {
 		t.Fatalf("before any start: running %t, reconcile %q", running, reconcile)
 	}
 	op, err := f.handoffStart(moveAttempt, a.Release, "start-1")
 	if err != nil || op.State != "succeeded" {
 		t.Fatalf("start %+v %v", op, err)
 	}
-	if running, reconcile := f.ctrl.HandoffProgress(context.Background(), f.recordedApp()); running || reconcile != "" {
+	if running, reconcile := f.ctrl.HandoffProgress(context.Background(), f.sole(), f.recordedApp()); running || reconcile != "" {
 		t.Fatalf("with the workload gone: running %t, reconcile %q, want neither", running, reconcile)
 	}
 	f.runningOnPins()
-	running, reconcile := f.ctrl.HandoffProgress(context.Background(), f.recordedApp())
+	running, reconcile := f.ctrl.HandoffProgress(context.Background(), f.sole(), f.recordedApp())
 	if !running || reconcile != op.ID {
 		t.Fatalf("running %t, reconcile %q, want running and %s", running, reconcile, op.ID)
 	}
@@ -615,7 +615,7 @@ func TestReconciledDoneRecordsRestarted(t *testing.T) {
 	if got := f.recordedApp(); !got.Done || !got.Restarted || !got.Stateful {
 		t.Fatalf("app %+v, want it done, restarted and stateful", got)
 	}
-	if running, reconcile := f.ctrl.HandoffProgress(context.Background(), f.recordedApp()); !running || reconcile != "" {
+	if running, reconcile := f.ctrl.HandoffProgress(context.Background(), f.sole(), f.recordedApp()); !running || reconcile != "" {
 		t.Fatalf("a done app: running %t, reconcile %q, want running and no reconcile", running, reconcile)
 	}
 }
@@ -685,14 +685,14 @@ func TestLostDoneWithRetainOne(t *testing.T) {
 		t.Fatalf("recorded release retired %t %v, want it retired under retain 1", retired, err)
 	}
 	got := f.recordedApp()
-	if target := f.ctrl.HandoffTarget(ctx, got); target != applied.ID {
+	if target := f.ctrl.HandoffTarget(ctx, f.sole(), got); target != applied.ID {
 		t.Fatalf("target %d, want the applied %d", target, applied.ID)
 	}
-	if reason := f.ctrl.HandoffStartable(ctx, []state.HandoffApp{got})["db"]; reason != "" {
+	if reason := f.ctrl.HandoffStartable(ctx, f.sole(), []state.HandoffApp{got})["db"]; reason != "" {
 		t.Fatalf("the app's target release is not startable: %s", reason)
 	}
 	f.runningOnPins()
-	running, reconcile := f.ctrl.HandoffProgress(ctx, got)
+	running, reconcile := f.ctrl.HandoffProgress(ctx, f.sole(), got)
 	if !running || reconcile != op.ID {
 		t.Fatalf("running %t, reconcile %q, want %s", running, reconcile, op.ID)
 	}
@@ -716,7 +716,17 @@ func TestReconcileIgnoresSourceClock(t *testing.T) {
 		t.Fatalf("start %+v %v", op, err)
 	}
 	f.runningOnPins()
-	if running, reconcile := f.ctrl.HandoffProgress(context.Background(), f.recordedApp()); !running || reconcile != op.ID {
+	if running, reconcile := f.ctrl.HandoffProgress(context.Background(), f.sole(), f.recordedApp()); !running || reconcile != op.ID {
 		t.Fatalf("running %t, reconcile %q, want %s", running, reconcile, op.ID)
 	}
+}
+
+// sole is the Host SoleHost answers the fixture's cluster of one server, which the move's methods without an error take.
+func (f *startFixture) sole() Host {
+	f.t.Helper()
+	h, err := f.ctrl.SoleHost(context.Background())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return h
 }

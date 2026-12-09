@@ -23,6 +23,10 @@ const (
 // that name, or one whose identity cannot be proven, is kept and recorded foreign. Each volume's outcome is recorded as it
 // happens, so a purge cut short runs again from where it stopped. A cleared source changes nothing.
 func (c *Controller) PurgeHandoff(ctx context.Context, actor state.Actor, attempt string) error {
+	sole, err := c.soleHost(ctx)
+	if err != nil {
+		return err
+	}
 	h, ok, err := c.Store.Handoff(ctx)
 	if err != nil {
 		return err
@@ -34,7 +38,7 @@ func (c *Controller) PurgeHandoff(ctx context.Context, actor state.Actor, attemp
 	if err != nil {
 		return err
 	}
-	ve, canRemove := c.agentHostOr().(purgeEngine)
+	ve, canRemove := sole.(purgeEngine)
 	for _, v := range vols {
 		if v.Status != "" {
 			continue

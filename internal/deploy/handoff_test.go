@@ -890,7 +890,9 @@ func dependentApp(app string, deps ...string) string {
 // nothing, and every applied app is listed once. Dependencies that form a cycle across releases are refused with fixed text.
 func TestHandoffAppsOrderAppliedDependencies(t *testing.T) {
 	ctx := context.Background()
-	c := &Controller{Store: openStore(t), Engine: &positiveEngine{}, Project: "demo", Environment: ingressEnv}
+	// A move needs Docker, to know the cluster has one server (soleHost); these apps need nothing else of it.
+	docker := &positiveEngine{}
+	c := &Controller{Store: openStore(t), Engine: docker, Hosts: hostOf(docker), Project: "demo", Environment: ingressEnv}
 	seedAppRelease(t, c.Store, "web", dependentApp("web", "db", "cache"))
 	seedAppRelease(t, c.Store, "cache", dependentApp("cache"))
 	seedAppRelease(t, c.Store, "api", dependentApp("api", "web"))
@@ -906,7 +908,7 @@ func TestHandoffAppsOrderAppliedDependencies(t *testing.T) {
 		t.Fatalf("apps %v, want every applied app once, after the applied apps it depends on", names)
 	}
 
-	cyclic := &Controller{Store: openStore(t), Engine: &positiveEngine{}, Project: "demo", Environment: ingressEnv}
+	cyclic := &Controller{Store: openStore(t), Engine: docker, Hosts: hostOf(docker), Project: "demo", Environment: ingressEnv}
 	seedAppRelease(t, cyclic.Store, "a", dependentApp("a", "b"))
 	seedAppRelease(t, cyclic.Store, "b", dependentApp("b", "a"))
 	seedAppRelease(t, cyclic.Store, "c", dependentApp("c"))

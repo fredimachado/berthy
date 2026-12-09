@@ -102,9 +102,10 @@ func (c *Controller) agentHostOr() Host {
 	return h
 }
 
-// AgentHost is agentHostOr for the agent's routes, which assert the capability they need on it. They ask here rather than
-// read Engine and Hosts, so the lookup has one owner (TestAgentReadsTheControllersDockerOnlyThroughItsMethods).
-func (c *Controller) AgentHost() Host { return c.agentHostOr() }
+// SoleHost is soleHost for the agent's handoff routes, which ask here before they read the move's state, close a worker
+// or build an archiver, and assert the capability they need on the Host. They ask here rather than read Engine and
+// Hosts, so the lookup has one owner (TestAgentReadsTheControllersDockerOnlyThroughItsMethods).
+func (c *Controller) SoleHost(ctx context.Context) (Host, error) { return c.soleHost(ctx) }
 
 // errMigrateOneServer refuses a move of an environment whose cluster has several nodes (plan §2.7).
 const errMigrateOneServer Refusal = "kedgr migrate moves an environment whose cluster has one server"
@@ -558,6 +559,8 @@ func (c *Controller) ensureVolumes(ctx context.Context, host Host, server string
 }
 
 // soleHost is the agent's host when the cluster lists exactly one node; otherwise kedgr migrate is refused (plan §2.7).
+// Every exported handoff method starts with it and returns its refusal before it reads or writes anything, so a move
+// changes nothing on a cluster of several servers (TestEveryHandoffEntryRefusesSeveralServers).
 func (c *Controller) soleHost(ctx context.Context) (Host, error) {
 	err := c.withView(ctx, func(pc placementView) error {
 		if len(pc.nodes) != 1 {

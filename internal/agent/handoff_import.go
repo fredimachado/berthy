@@ -18,6 +18,7 @@ import (
 
 	"kedgr/internal/api"
 	"kedgr/internal/backup"
+	"kedgr/internal/deploy"
 	"kedgr/internal/engine"
 	"kedgr/internal/session"
 	"kedgr/internal/state"
@@ -72,10 +73,9 @@ func (rt *routeRuntime) parkedTarget(call routeCall, attempt string) (state.Hand
 	return h, true
 }
 
-// volumeAdmin is the Docker host of the agent's server for the volume reads of a move, or nil. The deploy controller looks
-// the host up, so a controller without Docker has none here either.
-func (rt *routeRuntime) volumeAdmin() volumeAdmin {
-	v, _ := rt.d.AgentHost().(volumeAdmin) //nolint:errcheck // A missing host or capability is the nil the callers refuse.
+// volumeAdmin is sole, the Host SoleHost returned, for the volume reads of a move, or nil when it cannot do them.
+func volumeAdminOf(sole deploy.Host) volumeAdmin {
+	v, _ := sole.(volumeAdmin) //nolint:errcheck // A missing capability is the nil the callers refuse.
 	return v
 }
 
@@ -121,6 +121,10 @@ func (rt *routeRuntime) serveHandoffImport(call routeCall, read readRouteBody[ap
 		writeError(w, 400, "bad_request", "invalid request")
 		return
 	}
+	sole, ok := rt.soleHost(call)
+	if !ok {
+		return
+	}
 	h, ok := rt.parkedTarget(call, req.Attempt)
 	if !ok {
 		return
@@ -129,7 +133,7 @@ func (rt *routeRuntime) serveHandoffImport(call routeCall, read readRouteBody[ap
 	if !ok {
 		return
 	}
-	archiver, docker := rt.archiver(), rt.volumeAdmin()
+	archiver, docker := rt.archiver(sole), volumeAdminOf(sole)
 	if archiver == nil || docker == nil {
 		writeError(w, 503, "unavailable", archivesDisabled)
 		return
@@ -373,11 +377,15 @@ func (rt *routeRuntime) handleDiscard(call routeCall, read readRouteBody[api.Han
 		writeError(w, 400, "bad_request", "invalid request")
 		return
 	}
+	sole, ok := rt.soleHost(call)
+	if !ok {
+		return
+	}
 	h, ok := rt.parkedTarget(call, body.Attempt)
 	if !ok {
 		return
 	}
-	docker := rt.volumeAdmin()
+	docker := volumeAdminOf(sole)
 	if docker == nil {
 		writeError(w, 503, "unavailable", dockerUnavailable)
 		return

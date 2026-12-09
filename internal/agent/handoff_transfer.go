@@ -15,6 +15,7 @@ import (
 
 	"kedgr/internal/api"
 	"kedgr/internal/backup"
+	"kedgr/internal/deploy"
 	"kedgr/internal/state"
 )
 
@@ -101,6 +102,10 @@ func (rt *routeRuntime) handleHandoffState(call routeCall) {
 func (rt *routeRuntime) handleHandoffArchive(call routeCall) {
 	w, ctx, d := call.w, call.r.Context(), rt.d
 	name := call.rest[2]
+	sole, ok := rt.soleHost(call)
+	if !ok {
+		return
+	}
 	h, ok := rt.parkedSource(call)
 	if !ok {
 		return
@@ -109,7 +114,7 @@ func (rt *routeRuntime) handleHandoffArchive(call routeCall) {
 	if !ok {
 		return
 	}
-	archiver := rt.archiver()
+	archiver := rt.archiver(sole)
 	if archiver == nil {
 		writeError(w, 503, "unavailable", archivesDisabled)
 		return
@@ -224,9 +229,11 @@ func (rt *routeRuntime) recordedVolume(call routeCall, name string) (state.Hando
 	return state.HandoffVolume{}, false
 }
 
-// archiver is the helper that reads and fills volumes, or nil on an agent without backups.
-func (rt *routeRuntime) archiver() *backup.Archiver {
-	if rt.backups == nil || rt.backups.Runner == nil {
+// archiver is the helper that reads and fills a move's volumes, or nil on an agent without backups. sole is the Host
+// SoleHost returned: the cluster's one server is the agent's, so the agent's own Archiver serves the move there (plan
+// section 2.7).
+func (rt *routeRuntime) archiver(sole deploy.Host) *backup.Archiver {
+	if sole == nil || rt.backups == nil || rt.backups.Runner == nil {
 		return nil
 	}
 	return rt.backups.agent
