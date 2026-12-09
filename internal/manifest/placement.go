@@ -365,6 +365,15 @@ func (m *Manifest) VolumeWhere(volume string) (w Where, ok bool) {
 
 // mountedVolumes are the names of the volumes the role mounts, in the order it lists them. An invalid mount is left out;
 // Validate reports it.
+// RoleVolumes names the volumes a role of an image app mounts, by their manifest names. A role with any holds data.
+func (m *Manifest) RoleVolumes(app, role string) []string {
+	a := m.Apps[app]
+	if a.Kind != "image" {
+		return nil
+	}
+	return mountedVolumes(a.Roles[role])
+}
+
 func mountedVolumes(r Role) []string {
 	var names []string
 	for _, raw := range r.Volumes {

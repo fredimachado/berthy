@@ -8,11 +8,11 @@ func TestAdmissionRefusesANullPlacementSelector(t *testing.T) {
 	const invalid = `{"code":"bad_request","message":"invalid request"}` + "\n"
 	body := func(placement string, dryRun bool) string {
 		return `{"request_id":"req-1","app":"api","version":"` + apDigest + `","dry_run":` + map[bool]string{true: "true", false: "false"}[dryRun] +
-			`,"manifest":{"project":"demo","network":"overlay","servers":{"a":{"ssh":"ops@10.0.0.5"},"b":{"ssh":"ops@10.0.0.6"}},` +
+			`,"manifest":{"project":"demo","network":"overlay","servers":{"test":{"ssh":"ops@10.0.0.5"},"b":{"ssh":"ops@10.0.0.6"}},` +
 			`"apps":{"api":{"kind":"image","image":"ghcr.io/acme/api","placement":` + placement + `,"roles":{"web":{}}}}}}`
 	}
 	for name, placement := range map[string]string{
-		"labels null": `{"server":"a","labels":null}`,
+		"labels null": `{"server":"test","labels":null}`,
 		"server null": `{"server":null,"labels":{"tier":"web"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -23,9 +23,9 @@ func TestAdmissionRefusesANullPlacementSelector(t *testing.T) {
 			f.noOperation()
 		})
 	}
-	// The same body with a valid placement is read and planned.
+	// The same body with a valid placement, the fixture's one server, is read and planned.
 	f := newApprovalFixture(t, false, nil)
-	if w := f.call("POST", "/deploys", apDeployToken, body(`{"server":"a"}`, true)); w.Code != 200 {
+	if w := f.call("POST", "/deploys", apDeployToken, body(`{"server":"test"}`, true)); w.Code != 200 {
 		t.Fatalf("valid placement: %d %q", w.Code, w.Body.String())
 	}
 	f.noOperation()

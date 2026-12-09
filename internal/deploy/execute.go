@@ -153,7 +153,7 @@ func (c *Controller) runDeploy(ctx context.Context, op state.Operation, actor Ac
 		c.recordPreflight(ctx, op.ID, "deployment plan", err)
 		// A secret the app reads but the agent does not hold is named, so the operator knows what to set.
 		var refusal Refusal
-		if errors.As(err, &refusal) && (secretMessage.MatchString(string(refusal)) || networkNameMessage.MatchString(string(refusal))) {
+		if errors.As(err, &refusal) && (secretMessage.MatchString(string(refusal)) || networkNameMessage.MatchString(string(refusal)) || placementRefusal(refusal)) {
 			outcome.Err = string(refusal)
 		}
 		return

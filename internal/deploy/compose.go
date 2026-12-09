@@ -981,6 +981,9 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	if err := c.composeReady(); err != nil {
 		return failPreflight(err)
 	}
+	if err := c.checkPlacement(ctx, req.Manifest, []string{req.App}); err != nil {
+		return failPreflight(preflightCheck("placement", err))
+	}
 	app := req.Manifest.Apps[req.App]
 	project := req.Manifest.ComposeProject(c.Environment, req.App)
 	budget := composeDefaultTimeout

@@ -457,6 +457,10 @@ func (c *Controller) plan(ctx context.Context, actor Actor, req Request) (result
 	if err := validateManifest(req); err != nil {
 		return Plan{}, err
 	}
+	check = "placement"
+	if err := c.checkPlacement(ctx, req.Manifest, []string{req.App}); err != nil {
+		return Plan{}, err
+	}
 	check = "compose plan"
 	if composeRequest(req) {
 		p, err := c.planCompose(ctx, actor, req)
