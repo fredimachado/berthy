@@ -235,6 +235,10 @@ copy=$(jq -cr '.volumes.copy' "$private/dry.json")
 data_volume=$(jq -er '.[] | select(endswith("data"))' <<<"$copy")
 store_volume=$(jq -er '.[] | select(endswith("store"))' <<<"$copy")
 labels_a=$(volume_labels "$server_a" "$store_volume")
+# B has no kedgr yet, so the dry run cannot read B's volumes and says so.
+grep -Fxq -e "the kedgr on the new server cannot check its volumes; the move checks them before it stops the apps" \
+  -e "Docker does not run on the new server, so its volumes could not be checked; the move checks them before it stops the apps" <<<"$(messages dry)" ||
+  die "the dry run on fresh B does not say it could not check the volumes: $(messages dry)"
 pass "the dry run plans the move and changes nothing"
 
 # assert_restored NAME: after a move that failed before the fence, A serves both apps as before and is the CLI's server.
