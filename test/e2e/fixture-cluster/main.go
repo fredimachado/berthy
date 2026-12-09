@@ -1,21 +1,25 @@
-// fixture-cluster inspects delivery checkpoints and seeds credentials in disposable e2e state.
+// fixture-cluster inspects delivery checkpoints, seeds credentials and reads registered server tokens in disposable e2e
+// state.
 package main
 
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 
 	"kedgr/internal/agent"
 	"kedgr/internal/api"
+	"kedgr/internal/state"
 )
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("expected notified or secret")
+		return fmt.Errorf("expected notified, secret or server-token")
 	}
 	switch args[0] {
 	case "notified":
@@ -51,6 +55,24 @@ func run(args []string) error {
 		}
 		defer clear(value)
 		return agent.WriteClusterSecret(context.Background(), f.Cluster, args[2], value)
+	case "server-token":
+		// The node token of a registered server, as the agent sends it: unpadded base64url. The agent must be stopped,
+		// because the store has one owner.
+		if len(args) != 4 {
+			return fmt.Errorf("expected server-token STATE_DB NODE_ID KEY_FILE")
+		}
+		s, err := state.Open(filepath.Dir(args[1]), args[3], agent.ClusterEnvironment)
+		if err != nil {
+			return err
+		}
+		defer s.Close() //nolint:errcheck // The token read and the write to stdout determine the result.
+		token, err := s.ServerToken(context.Background(), args[2])
+		if err != nil {
+			return err
+		}
+		defer clear(token)
+		_, err = fmt.Println(base64.RawURLEncoding.EncodeToString(token))
+		return err
 	default:
 		return fmt.Errorf("unknown fixture command")
 	}

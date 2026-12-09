@@ -104,4 +104,4 @@
 100-deploy-before-ingress 50
 102-server-list 25
 101-migrate 540
-103-remote-host 300
+103-remote-host 240
