@@ -244,7 +244,7 @@ func (e *client) jsonRequestAt(ctx context.Context, version, method, path string
 	if len(b) > maxDockerResponse {
 		return fmt.Errorf("Docker response too large") //nolint:staticcheck // Docker is a proper name.
 	}
-	if err = json.Unmarshal(b, out); err != nil {
+	if err = decodeAnswer(b, out); err != nil {
 		return fmt.Errorf("invalid Docker response")
 	}
 	return nil
