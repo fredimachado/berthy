@@ -65,25 +65,30 @@ func runNode(args []string, out, errout io.Writer) (code int) {
 		fmt.Fprintln(errout, err)
 		return 1
 	}
-	logger := slog.New(slog.NewTextHandler(errout, nil))
+	return serveNode(f, allow, nodeproto.ComposeRoot, slog.New(slog.NewTextHandler(errout, nil)))
+}
+
+// serveNode serves f's node with composeRoot as its Compose root. It binds the listener first: a second node started
+// with the same address stops there, before it recovers a Compose root the serving node is working in (4d review r3
+// F16). The handler recovers the root next; a root it cannot recover closes the listener and stops the node, which
+// never serves with ownership recovery did not settle. It serves only after both.
+func serveNode(f node.File, allow nodeproto.Allowlist, composeRoot string, logger *slog.Logger) (code int) {
 	socket := f.DockerSocket
 	docker := func(ctx context.Context) (net.Conn, error) {
 		var dialer net.Dialer
 		return dialer.DialContext(ctx, "unix", socket)
-	}
-	// The handler recovers the Compose root before the node listens: a root it cannot recover stops the node, which
-	// never serves with ownership a directory's presence alone would grant.
-	handler, err := node.Handler(f, allow, docker, metrics.NewHostReader(), engine.Compose{Command: f.ComposeCommand}, nodeproto.ComposeRoot)
-	if err != nil {
-		logger.Error("node cannot recover its Compose root")
-		return 1
 	}
 	ln, err := net.Listen("tcp", f.Listen)
 	if err != nil {
 		logger.Error(listenFailure(f.Listen, err))
 		return 1
 	}
-	defer ln.Close() //nolint:errcheck // Serve's result determines the exit code.
+	defer ln.Close() //nolint:errcheck // Serve's result, or the recovery's, determines the exit code.
+	handler, err := node.Handler(f, allow, docker, metrics.NewHostReader(), engine.Compose{Command: f.ComposeCommand}, composeRoot)
+	if err != nil {
+		logger.Error("node cannot recover its Compose root")
+		return 1
+	}
 	ctx, cancel := commandContext()
 	defer finishInterrupt(ctx, cancel, &code)
 	logger.Info(fmt.Sprintf("kedgr node %s listening on %s", version.String(), f.Listen))
