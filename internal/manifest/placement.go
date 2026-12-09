@@ -1,6 +1,8 @@
 package manifest
 
 import (
+	"bytes"
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -208,6 +210,49 @@ func (m *Manifest) checkConnectorPlacement(p *Problems) {
 		return
 	}
 	checkLabels(p, path+".labels", c.Labels)
+}
+
+// PlacementNulls returns a problem for each server or labels that a placement of the JSON manifest data writes as null,
+// app placements first, then roles, then the connector. Decoding reads such a null as an absent key, so {"server": "a",
+// "labels": null} would pass as one selector. Load and DecodeJSON refuse every explicit null already; the agent's request
+// decoder, which reads a manifest inside a request body, calls this while the null is still visible. Data that is not a
+// manifest's shape gives none: the strict decoding reports it.
+func PlacementNulls(data []byte) Problems {
+	type selectors map[string]json.RawMessage
+	type role struct {
+		Placement selectors `json:"placement"`
+	}
+	var doc struct {
+		Apps map[string]struct {
+			Placement selectors       `json:"placement"`
+			Roles     map[string]role `json:"roles"`
+		} `json:"apps"`
+		Ingress *struct {
+			Cloudflare *role `json:"cloudflare"`
+		} `json:"ingress"`
+	}
+	if json.Unmarshal(data, &doc) != nil {
+		return nil
+	}
+	var p Problems
+	check := func(path string, s selectors) {
+		for _, key := range []string{"server", "labels"} {
+			if raw, ok := s[key]; ok && string(bytes.TrimSpace(raw)) == "null" {
+				p.add(path+"."+key, "%s.%s: a placement selector is null; write it with a value or leave it out", path, key)
+			}
+		}
+	}
+	for _, app := range sortedKeys(doc.Apps) {
+		a := doc.Apps[app]
+		check(join("apps", app)+".placement", a.Placement)
+		for _, r := range sortedKeys(a.Roles) {
+			check(join("apps", app)+".roles."+r+".placement", a.Roles[r].Placement)
+		}
+	}
+	if doc.Ingress != nil && doc.Ingress.Cloudflare != nil {
+		check("ingress.cloudflare.placement", doc.Ingress.Cloudflare.Placement)
+	}
+	return p
 }
 
 // labelKey is the grammar of a node label key in a placement.

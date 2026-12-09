@@ -121,6 +121,28 @@ func TestPlacementShapes(t *testing.T) {
 	})
 }
 
+// PlacementNulls finds a server or labels written as null in each placement of a manifest sent in a request body.
+func TestPlacementNullsInARequestBody(t *testing.T) {
+	body := `{"apps":{"api":{"placement":{"server":"a","labels":null},"roles":{"web":{"placement":{"server":null,"labels":{"t":"x"}}},` +
+		`"worker":{"placement":{"server":"b"}}}},"db":{"placement":{"server":"a"}}},` +
+		`"ingress":{"cloudflare":{"placement":{"every_server":true,"server":null}}}}`
+	var got []string
+	for _, p := range PlacementNulls([]byte(body)) {
+		got = append(got, p.Message)
+	}
+	want := []string{
+		"apps.api.placement.labels: a placement selector is null; write it with a value or leave it out",
+		"apps.api.roles.web.placement.server: a placement selector is null; write it with a value or leave it out",
+		"ingress.cloudflare.placement.server: a placement selector is null; write it with a value or leave it out",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("problems %q, want %q", got, want)
+	}
+	if ps := PlacementNulls([]byte(`{"apps":{"api":{"placement":null,"roles":{"web":{}}}}}`)); len(ps) != 0 {
+		t.Errorf("a null placement block is an absent one: %v", ps)
+	}
+}
+
 // A placement's server is a key of servers, and with no servers there is none to name.
 func TestPlacementNamesAServer(t *testing.T) {
 	const oneOfServers = "must be one of the servers keys"
