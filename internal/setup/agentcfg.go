@@ -537,6 +537,10 @@ func (s *Session) desiredFile(f *Facts) (agent.File, error) {
 		file.DockerSocket = dockerSocket
 	}
 	if s.Opts.Server != "" {
+		// Placements and the node's kedgr.server label name the server, so a name once written stays.
+		if file.Server != "" && file.Server != s.Opts.Server {
+			return file, fmt.Errorf("the agent's server is named %s; setup does not rename it", clean(file.Server))
+		}
 		file.Server = s.Opts.Server
 	}
 	idx := -1

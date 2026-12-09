@@ -47,3 +47,24 @@ func TestSetupWritesTheAgentServer(t *testing.T) {
 		})
 	}
 }
+
+// Once agent.json names the agent's server, setup never renames it: the manifest's key for another name stops the run at
+// check, before any change, and the file is not written.
+func TestSetupNeverRenamesTheAgentServer(t *testing.T) {
+	exe := elfFile(t, emX86)
+	f := setUpAgent(t, exe)
+	f.config = withAgentServer(f.config, "old")
+	got, ok := runSteps(agentSession(t, f, exe, false, func(o *Options) { o.Server = "new" }))
+	r := lastResult(got)
+	if ok || r.Step != "check" || r.Status != StatusFailed || r.Detail != "the agent's server is named old; setup does not rename it" {
+		t.Fatalf("got %+v", r)
+	}
+	if f.ran(configPath+".new") || f.ran(configWriteScript()) {
+		t.Fatal("a configuration write was sent")
+	}
+	for _, sc := range f.scripts() {
+		if agentChange(sc) {
+			t.Errorf("a change was sent: %q", sc)
+		}
+	}
+}
