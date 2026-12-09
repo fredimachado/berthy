@@ -1,6 +1,7 @@
 #!/bin/bash
 # Move an environment between two servers with kedgr migrate, through the real CLI against the real agents: a move that
-# fails before the fence restores the old server, a finished move carries the images by digest, the volumes, the secret
+# fails before the fence restores the old server, the stopped copy a given-up move leaves on the new server stays through
+# --abort and --cleanup removes it, a finished move carries the images by digest, the volumes, the secret
 # and the history, a second run finds the move done, and --cleanup removes the old copy, including A's stopped hook
 # container and the empty directories. Then the environment moves back,
 # that move is cut after the new server sealed it, the new server's key is rotated twice, and the retry finishes it.
@@ -138,10 +139,10 @@ config_for() {
 }
 entry_url() { jq -er --arg p "$PROJECT" --arg e "$ENVN" '.projects[$p].environments[$e].url' "$cfg"; }
 # migrate_cmd ARGS: sets cmd to one kedgr migrate --json command line. A move installs this build without installing
-# Docker; --cleanup takes neither flag.
+# Docker; --cleanup and --abort take neither flag.
 migrate_cmd() {
   local arg install=(--binary "$BIN" --no-install-docker)
-  for arg in "$@"; do [ "$arg" != --cleanup ] || install=(); done
+  for arg in "$@"; do [ "$arg" != --cleanup ] && [ "$arg" != --abort ] || install=(); done
   cmd=("$BIN" migrate -e "$ENVN" --config "$cfg" "${install[@]}" --json "$@")
 }
 # migrate NAME ARGS: one kedgr migrate --json run; its exit code is in $code and its report in $private/NAME.json.
@@ -179,6 +180,7 @@ migrate_tty() {
 stopped_at() { jq -r '.stopped_at // ""' "$private/$1.json"; }
 messages() { jq -r '.messages[]?' "$private/$1.json"; }
 step_detail() { jq -r --arg s "$2" '.steps[] | select(.step == $s) | .detail' "$private/$1.json"; }
+step_status() { jq -r --arg s "$2" '.steps[] | select(.step == $s) | .status' "$private/$1.json"; }
 handoff() {
   curl_local --fail --header @- "http://$1:7710/v1/projects/$PROJECT/environments/$ENVN/handoff" \
     < <(printf 'Authorization: Bearer %s\n' "$admin_token")
@@ -292,6 +294,56 @@ assert_restored() {
 # Neither server reaches the registry until A is shown restored, so A restores from its local images without a pull.
 close_forward "$server_a"
 close_forward "$server_b"
+
+# 4a. A move given up on B leaves B's stopped copy; --abort discards what it imported, and --cleanup removes the copy and
+# retires B's agent, keeping a volume no move created. It ends with B retired, so the pull run below installs B again
+# and leaves the copy step 5 replaces.
+parked_line="the new server keeps this move's stopped copy and the environment's key for a retry; kedgr migrate --cleanup with the new server's --host or --server removes it"
+migrate given-up --host "ops@$server_b" --listen "$ip_b:7710"
+[ "$code" -eq 1 ] && [ "$(stopped_at given-up)" = pull ] || die "the given-up move: exit $code, stopped at $(stopped_at given-up)"
+messages given-up | grep -Fxq -- "$parked_line" || die "the given-up move does not say B keeps its stopped copy: $(messages given-up)"
+assert_restored given-up
+migrate abort-b --abort --host "ops@$server_b"
+[ "$code" -eq 0 ] && [ "$(step_status abort-b discard)" = changed ] ||
+  die "--abort did not discard what B imported: exit $code, $(step_status abort-b discard): $(step_detail abort-b discard)"
+messages abort-b | grep -Fxq -- "$parked_line" || die "--abort does not say B keeps its stopped copy: $(messages abort-b)"
+has_entry "$server_b" "/var/lib/kedgr/environments/$PROJECT" "$ENVN" || die "--abort removed B's stopped copy"
+keep_volume="$PROJECT-$ENVN-keep"
+# B is a fresh fixture server, so the name cannot already exist there; the owner label proves it is this run's.
+inside "$server_b" docker volume create --label "kedgr.e2e.owner=$nonce" "$keep_volume" >/dev/null </dev/null
+migrate cleanup-b-dry --cleanup --host "ops@$server_b" --dry-run
+[ "$code" -eq 0 ] || die "the dry run of B's cleanup exited $code: $(jq -c '[.steps[] | select(.status == "failed")]' "$private/cleanup-b-dry.json")"
+[ "$(step_status cleanup-b-dry discard)" = would_change ] || die "the dry run of B's cleanup does not plan the discard"
+has_entry "$server_b" "/var/lib/kedgr/environments/$PROJECT" "$ENVN" || die "the dry run removed B's stopped copy"
+[ "$(inside "$server_b" systemctl is-active kedgr.service </dev/null || true)" = active ] || die "the dry run stopped B's agent"
+# The cleanup runs as text, which shows each step and ends with the summary a --json report leaves out.
+code=0
+"$BIN" migrate -e "$ENVN" --config "$cfg" --cleanup --host "ops@$server_b" </dev/null > "$private/cleanup-b-parked.out" 2>"$LOG/migrate-cleanup-b-parked.stderr" || code=$?
+cp "$private/cleanup-b-parked.out" "$LOG/migrate-cleanup-b-parked.out"
+[ "$code" -eq 0 ] || die "the cleanup of B's stopped copy exited $code: $(cat "$private/cleanup-b-parked.out")"
+grep -Fxq "cleanup of $PROJECT/$ENVN: done" "$private/cleanup-b-parked.out" || die "the cleanup of B's stopped copy does not end done"
+# Each step is one line, "MARK STEP  DETAIL": the check confirms with A, the discard follows it, and the decommission
+# ends with the directories; no containers step runs.
+check_at=$(grep -nE '^[^ ]+ check +the old server gave up the move of this copy$' "$private/cleanup-b-parked.out" | cut -d: -f1)
+discard_at=$(grep -nE '^[^ ]+ discard +removed the volumes this move imported$' "$private/cleanup-b-parked.out" | cut -d: -f1)
+[ -n "$check_at" ] && [ "$discard_at" = $((check_at + 1)) ] ||
+  die "the cleanup did not confirm with A, then discard what the move imported: $(cat "$private/cleanup-b-parked.out")"
+grep -Eq '^[^ ]+ directories +' "$private/cleanup-b-parked.out" || die "the cleanup did not remove the empty directories"
+if grep -Eq '^[^ ]+ containers +' "$private/cleanup-b-parked.out"; then die "the parked cleanup ran the containers step"; fi
+# #469 removes the emptied directories: read their absence from the listing of the surviving parent.
+if has_entry "$server_b" /var/lib/kedgr/environments "$PROJECT"; then die "B kept the project's directory"; fi
+[ "$(inside "$server_b" systemctl is-active kedgr.service </dev/null || true)" = inactive ] || die "B's agent still runs"
+[ "$(inside "$server_b" systemctl is-enabled kedgr.service </dev/null || true)" = disabled ] || die "B's agent is still enabled"
+names=$(entries "$server_b" /etc/kedgr)
+if grep -Fxq agent.json <<<"$names"; then die "B kept agent.json in place"; fi
+[ "$(grep -c '^agent\.json\.retired-' <<<"$names")" -eq 1 ] || die "B's agent.json was not kept aside once: $names"
+volumes=$(listing "$server_b" volumes volume ls -q)
+grep -Fxq -- "$keep_volume" <<<"$volumes" || die "the cleanup removed a volume no move created"
+owner=$(inside "$server_b" docker volume inspect --format '{{index .Labels "kedgr.e2e.owner"}}' "$keep_volume" </dev/null)
+[ "$owner" = "$nonce" ] || die "the kept volume is not this run's"
+inside "$server_b" docker volume rm "$keep_volume" >/dev/null </dev/null
+pass "--cleanup removed the stopped copy a given-up move left on B, and kept a volume no move created"
+
 migrate_tty pull "$stateful_line" 1 --host "ops@$server_b" --listen "$ip_b:7710"
 pull_end=$LOG/tui-pull/out/end.txt
 [ "$code" -eq 0 ] || die "the move without the registry: terminal driver exited $code: $(cat "$LOG/tui-pull/driver.log")"
@@ -301,6 +353,9 @@ grep -Eq '^changed park +stopped the environment on the old server \([0-9]+\.[0-
 grep -Eq '^changed resume +gave up the move on the old server \([0-9]+\.[0-9]s\)$' "$pull_end" || die "resume line has no duration"
 grep -Eq '^changed restore +started the apps on the old server again \([0-9]+\.[0-9]s\)$' "$pull_end" || die "restore line has no duration"
 grep -Eq '^changed discard +discarded what the move imported on the new server \([0-9]+\.[0-9]s\)$' "$pull_end" || die "discard line has no duration"
+# The terminal wraps long lines, so the guidance is matched without whitespace.
+tr -d '[:space:]' < "$pull_end" | grep -Fq -- "$(tr -d '[:space:]' <<<"$parked_line")" ||
+  die "the pull run does not say B keeps its stopped copy"
 assert_restored pull "$(tail -n 1 "$pull_end")"
 pass "a pull B cannot make leaves A restored without the registry"
 
@@ -349,12 +404,12 @@ attempt1=$(handoff "$ip_b" | jq -er '.attempt')
 labels_b=$(volume_labels "$server_b" "$store_volume")
 [ "$(jq -r '."kedgr.handoff-attempt"' <<<"$labels_b")" = "$attempt1" ] || die "B's store is not labelled with the attempt"
 [ "$(jq -cS 'del(."kedgr.handoff-attempt")' <<<"$labels_b")" = "$labels_a" ] || die "B's store labels differ from A's: $labels_b, $labels_a"
-# Each start after a park records the parked release again: A's restore in step 4, then B's start.
+# Each start after a park records the parked release again: A's two restores in step 4, then B's start.
 for app in web notes; do
   before=$history_web
   [ "$app" = web ] || before=$history_notes
   after=$(history_of "$cfg" "$app")
-  jq -e --argjson a "$before" '($a - .) == [] and ((. - $a) | length == 2 and all(.digest == ($a | max_by(.id) | .digest)))' <<<"$after" >/dev/null ||
+  jq -e --argjson a "$before" '($a - .) == [] and ((. - $a) | length == 3 and all(.digest == ($a | max_by(.id) | .digest)))' <<<"$after" >/dev/null ||
     die "B's history of $app is not A's plus two starts of its release: before $before, after $after"
 done
 left=$(listing "$server_a" "the environment's containers" ps -a --no-trunc --filter "label=kedgr.project=$PROJECT" --filter "label=kedgr.environment=$ENVN" --format '{{.ID}} {{.Label "kedgr.oneoff"}}')
