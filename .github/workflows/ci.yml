@@ -314,9 +314,11 @@ jobs:
             echo "refusing: $reg exists" >&2
             exit 1
           fi
+          # The name was free, so a container that carries it and this run's label is this run's, even when docker run
+          # created it and then failed to start it.
+          trap 'if [ "$(docker inspect "$reg" --format "{{index .Config.Labels \"kedgr.contract-registry\"}}" 2> /dev/null)" = "$reg" ]; then docker rm -f -v "$reg" > /dev/null; fi' EXIT
           docker run -d --name "$reg" --label kedgr.contract-registry="$reg" --label kedgr.environment=contract \
             -p 127.0.0.1::5000 --tmpfs /var/lib/registry registry:2 > /dev/null
-          trap 'if [ "$(docker inspect "$reg" --format "{{index .Config.Labels \"kedgr.contract-registry\"}}")" = "$reg" ]; then docker rm -f -v "$reg" > /dev/null; fi' EXIT
           port=$(docker port "$reg" 5000/tcp | head -1 | sed 's/.*://')
           export KEDGR_TEST_REGISTRY=127.0.0.1:$port
           for _ in $(seq 1 100); do
