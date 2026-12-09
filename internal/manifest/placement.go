@@ -61,7 +61,8 @@ func (m *Manifest) checkRolePlacement(p *Problems, path string, a App, r Role) {
 }
 
 // checkVolumeServers checks that every image role that mounts a volume runs on the volume's one server: the first role in
-// sorted order that mounts it decides, and a later role placed elsewhere is reported once, at its placement. Only roles
+// sorted order that mounts it decides, and a later role placed elsewhere is reported once, at its placement, however many
+// of its volumes conflict; it still decides the volumes it mounts first. Only roles
 // pinned to one server are compared: with several servers checkRolePlacement reports any other, and with one server
 // every role runs on it. A role whose placement is wrong is reported there, not here.
 func (m *Manifest) checkVolumeServers(p *Problems) {
@@ -91,15 +92,16 @@ func (m *Manifest) checkVolumeServers(p *Problems) {
 			if _, one := w.(OnServer); !one {
 				continue
 			}
+			reported := false
 			for _, v := range mountedVolumes(r) {
 				f, ok := first[v]
 				if !ok {
 					first[v] = mount{path: path, where: w}
 					continue
 				}
-				if !SameWhere(f.where, w) {
+				if !reported && !SameWhere(f.where, w) {
 					p.add(path+".placement", "%s.placement: volume %s is also mounted by %s, which is placed elsewhere", path, v, f.path)
-					break
+					reported = true
 				}
 			}
 		}

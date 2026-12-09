@@ -316,6 +316,26 @@ func TestOneVolumeOneServer(t *testing.T) {
 		{"a role anywhere is reported for its data only", "apps:\n" + app("api", role("a-web", "a", "data"), role("b-worker", "", "data")), "apps.api.roles.b-worker.placement", "an app with data must name its server when the manifest lists several servers"},
 		{"three roles, two elsewhere", "apps:\n" + app("api", role("a-web", "a", "data"), role("b-worker", "a", "data"), role("c-cron", "b", "data")), "apps.api.roles.c-cron.placement", elsewhere},
 	})
+	// A role is reported once, however many of its volumes conflict, and still decides where its other volumes are:
+	// b-worker conflicts over data and logs and is reported once; c-cron, which mounts cache elsewhere, is reported against
+	// b-worker.
+	mounts := func(name, server string, volumes ...string) string {
+		return "      " + name + ":\n        command: [\"serve\"]\n        volumes: [\"" + strings.Join(volumes, "\", \"") +
+			"\"]\n        placement:\n          server: " + server + "\n"
+	}
+	_, err := decodePlacement(t, "apps:\n"+app("api", mounts("a-web", "a", "data:/data", "logs:/logs"),
+		mounts("b-worker", "b", "data:/data", "logs:/logs", "cache:/cache"), mounts("c-cron", "a", "cache:/cache")))
+	var ps Problems
+	if !errors.As(err, &ps) {
+		t.Fatalf("err = %v, want two problems", err)
+	}
+	want := []Problem{
+		{Path: "apps.api.roles.b-worker.placement", Message: "apps.api.roles.b-worker.placement: " + elsewhere},
+		{Path: "apps.api.roles.c-cron.placement", Message: "apps.api.roles.c-cron.placement: volume cache is also mounted by apps.api.roles.b-worker, which is placed elsewhere"},
+	}
+	if !slices.Equal(ps, want) {
+		t.Errorf("problems %#v, want %#v", ps, want)
+	}
 	one := "project: demo\nnetwork: demo\n"
 	for _, body := range []string{
 		"apps:\n" + app("api", role("a-web", "", "data"), role("b-worker", "", "data")),
