@@ -438,7 +438,7 @@ func (c *Controller) composeWorkloads(ctx context.Context, project string, pins 
 		}
 	}
 	// A restart counts only from now: this is a read of what runs, not of a deploy that just started it.
-	if ready, _, failure := composeVerdict(c.observeCompose(ctx, services, time.Now())); !ready || failure != "" {
+	if ready, _, failure := composeVerdict(c.observeCompose(ctx, c.agentHostOr(), services, time.Now())); !ready || failure != "" {
 		return errNotRunning
 	}
 	return nil

@@ -156,7 +156,12 @@ func composeExpectedFor(svc composeConfigService, cfg composeConfigFile, content
 // needs, and returns its result by service. A 404 leaves the image or network out, as Compose leaves it out. A malformed
 // platform pin returns errComposeConfig; any other failure returns errComposePlan.
 func (c *Controller) composeExpectations(ctx context.Context, m manifest.Manifest, app string, cfg composeConfigFile) (map[string]composeExpected, error) {
-	inspector, ok := c.agentHostOr().(interface {
+	// The images are the app's server's (4d).
+	site, err := c.composeOn(ctx, m, app)
+	if err != nil {
+		return nil, err
+	}
+	inspector, ok := site.host.(interface {
 		InspectImageContent(context.Context, string) (engine.ImageContent, error)
 	})
 	if !ok {
@@ -186,7 +191,7 @@ func (c *Controller) composeExpectations(ctx context.Context, m manifest.Manifes
 			case statusIs(err, 404):
 				continue
 			case err != nil:
-				return nil, errComposePlan
+				return nil, site.failure(err, errComposePlan)
 			}
 			contents[ref] = img
 		}

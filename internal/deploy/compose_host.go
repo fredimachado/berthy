@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"errors"
 
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
@@ -18,6 +19,10 @@ type composeHost interface {
 // relative paths in. A run's Dir is always the agent's own directory, whose files a remote Host ships.
 type composeSite struct {
 	composeHost
+	// host is the server's Docker host, which every Docker read of the app's project uses: its containers, volumes and
+	// images are that daemon's. It is nil when the agent's server has none.
+	host   Host
+	remote bool
 	server string
 	// stage and dir are, on a registered server, the node's ComposeStageDir and ComposeDir of the project: config and hash
 	// resolve relative paths against stage, up against dir. On the agent's server stage is "", for each plan stages in a
@@ -41,7 +46,7 @@ func (a agentCompose) RunCompose(ctx context.Context, r engine.ComposeRun) ([]by
 // lookup is returned as it is, with its 4b text; a Host that cannot run Compose is errComposeUnavailable.
 func (c *Controller) composeOn(ctx context.Context, m manifest.Manifest, app string) (composeSite, error) {
 	project := m.ComposeProject(c.Environment, app)
-	agent := composeSite{composeHost: agentCompose{c.Compose}, dir: c.composeDir(project)}
+	agent := composeSite{composeHost: agentCompose{c.Compose}, host: c.agentHostOr(), dir: c.composeDir(project)}
 	switch m.RoleWhere(app, "").(type) {
 	case manifest.OnServer, manifest.OnLabels:
 	default:
@@ -59,5 +64,23 @@ func (c *Controller) composeOn(ctx context.Context, m manifest.Manifest, app str
 	if !ok {
 		return composeSite{}, errComposeUnavailable
 	}
-	return composeSite{composeHost: h, server: server, stage: nodeproto.ComposeStageDir(project), dir: nodeproto.ComposeDir(project)}, nil
+	return composeSite{composeHost: h, host: found, remote: true, server: server, stage: nodeproto.ComposeStageDir(project), dir: nodeproto.ComposeDir(project)}, nil
+}
+
+// fault is the refusal of err, a failed call on the site: on a registered server, a call that got no answer leaves the
+// server unreachable, with its ServerError text; anything else is nil, for the caller's own failure. A call on another
+// server never falls back to the agent's.
+func (s composeSite) fault(err error) error {
+	if s.remote && errors.Is(err, engine.ErrTransport) {
+		return serverRefusal(&engine.ServerError{Server: s.server, Fault: engine.ServerUnreachable})
+	}
+	return nil
+}
+
+// failure is s.fault(err), or fallback when err is no fault of the server.
+func (s composeSite) failure(err, fallback error) error {
+	if f := s.fault(err); f != nil {
+		return f
+	}
+	return fallback
 }

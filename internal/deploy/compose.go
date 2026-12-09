@@ -756,13 +756,14 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		}
 	}
 	check = "compose containers"
-	ce, ok := c.agentHostOr().(composeEngine)
+	// The project's containers, volumes and images are its server's (4d).
+	ce, ok := site.host.(composeEngine)
 	if !ok {
 		return composeChecked{}, errComposeUnavailable
 	}
 	containers, err := ce.ComposeContainers(ctx, project)
 	if err != nil {
-		return composeChecked{}, errComposePlan
+		return composeChecked{}, site.failure(err, errComposePlan)
 	}
 	// From here on, a service with references has the hash Compose writes for it, or is unresolved.
 	refHashes := c.composeRefHashes(ctx, site, project, dir, files, cfg, containers)
@@ -781,7 +782,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		}
 	}
 	check = "compose volumes"
-	inspector, _ := c.agentHostOr().(interface {
+	inspector, _ := site.host.(interface {
 		InspectVolume(context.Context, string) (engine.VolumeInfo, error)
 	})
 	// inspected holds what Docker reports by volume name, so each volume is inspected once; a volume Docker does not hold
@@ -804,7 +805,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 			absent[name] = true
 			return engine.VolumeInfo{}, false, nil
 		case err != nil:
-			return engine.VolumeInfo{}, false, errComposePlan
+			return engine.VolumeInfo{}, false, site.failure(err, errComposePlan)
 		}
 		inspected[name] = info
 		return info, true, nil
@@ -1152,10 +1153,10 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	_, stderr, err := checked.Site.RunCompose(upCtx, engine.ComposeRun{Project: project, Dir: dir, Files: files, Command: up, DockerConfig: auth})
 	if err != nil {
 		c.recordComposeUpFailure(ctx, op.ID, req, stderr)
-		err = errComposeUp
+		err = checked.Site.failure(err, errComposeUp)
 	} else if checked.Guarded {
 		// Read the expectations again: up may have pulled a newer image for the same reference.
-		after, e1 := c.agentHostOr().(composeEngine).ComposeContainers(upCtx, project)
+		after, e1 := checked.Site.host.(composeEngine).ComposeContainers(upCtx, project)
 		want, e2 := c.composeExpectations(upCtx, req.Manifest, req.App, pinnedConfig(checked.Config, req.handoffPins))
 		before := checked.Containers
 		if handoff {
@@ -1163,7 +1164,9 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 			before, after = namedContainers(before, req.handoffServices), namedContainers(after, req.handoffServices)
 		}
 		switch {
-		case e1 != nil || e2 != nil:
+		case e1 != nil:
+			err = checked.Site.failure(e1, errComposeFailed)
+		case e2 != nil:
 			err = errComposeFailed
 		case !composeGuardHolds(before, after, checked.Hashes, want):
 			err = errComposeGuard
@@ -1250,18 +1253,19 @@ type composeInspector interface {
 	InspectContainer(context.Context, string) (engine.ContainerSnapshot, error)
 }
 
-func (c *Controller) observeCompose(ctx context.Context, services map[string][]api.Replica, upStarted time.Time) map[string][]composeObservation {
-	inspector, _ := c.agentHostOr().(composeInspector)
+// observeCompose inspects the containers ps listed on host, the project's server.
+func (c *Controller) observeCompose(ctx context.Context, host Host, services map[string][]api.Replica, upStarted time.Time) map[string][]composeObservation {
+	inspector, _ := host.(composeInspector)
 	observations := make(map[string][]composeObservation, len(services))
 	for name, replicas := range services {
 		for _, replica := range replicas {
-			observations[name] = append(observations[name], c.observeComposeContainer(ctx, inspector, name, replica, upStarted))
+			observations[name] = append(observations[name], c.observeComposeContainer(ctx, host, inspector, name, replica, upStarted))
 		}
 	}
 	return observations
 }
 
-func (c *Controller) observeComposeContainer(ctx context.Context, inspector composeInspector, name string, ps api.Replica, upStarted time.Time) composeObservation {
+func (c *Controller) observeComposeContainer(ctx context.Context, host Host, inspector composeInspector, name string, ps api.Replica, upStarted time.Time) composeObservation {
 	if failure := composeContainerFailure(name, ps); failure != "" {
 		return composeObservation{replica: ps, failure: failure}
 	}
@@ -1284,7 +1288,7 @@ func (c *Controller) observeComposeContainer(ctx context.Context, inspector comp
 	obs := composeObservation{replica: current}
 	observedAt := time.Now()
 	if ps.State == "restarting" || live.State == "restarting" {
-		obs.failure = c.composeRestartFailure(ctx, name, id, live, upStarted, observedAt)
+		obs.failure = composeRestartFailure(ctx, host, name, id, live, upStarted, observedAt)
 		return obs
 	}
 	if live.ID == "" || live.State == "running" && !live.Running {
@@ -1293,7 +1297,7 @@ func (c *Controller) observeComposeContainer(ctx context.Context, inspector comp
 	}
 	restarted, complete := composeRestartSinceUp(live, upStarted, observedAt)
 	if restarted {
-		obs.failure = c.composeRestartFailure(ctx, name, id, live, upStarted, observedAt)
+		obs.failure = composeRestartFailure(ctx, host, name, id, live, upStarted, observedAt)
 		return obs
 	}
 	if obs.failure = composeContainerFailure(name, current); obs.failure != "" {
@@ -1336,11 +1340,12 @@ func composeRestartSinceUp(live engine.ContainerSnapshot, since, until time.Time
 	return !first.Before(since), true
 }
 
-func (c *Controller) composeRestartFailure(ctx context.Context, name, id string, live engine.ContainerSnapshot, since, until time.Time) string {
+// composeRestartFailure names the exit that restarted a container, read from host, the project's server.
+func composeRestartFailure(ctx context.Context, host Host, name, id string, live engine.ContainerSnapshot, since, until time.Time) string {
 	if live.ExitCode != nil && (live.State == "restarting" || live.State == "exited" || live.State == "dead") {
 		return composeExitFailure(name, *live.ExitCode)
 	}
-	if history, ok := c.agentHostOr().(interface {
+	if history, ok := host.(interface {
 		LastContainerExitCode(context.Context, string, time.Time, time.Time) (int, bool, error)
 	}); ok && id != "" {
 		if code, found, err := history.LastContainerExitCode(ctx, id, since, until); err == nil && found {
@@ -1408,11 +1413,12 @@ func (c *Controller) waitCompose(ctx context.Context, project, dir string, upSta
 // waitComposeServices is waitCompose for the services in only, or every service when only is nil: a container of any other
 // service is set aside before it is inspected or judged, and its events wake no poll (review S4-F10).
 func (c *Controller) waitComposeServices(ctx context.Context, project, dir string, only []string, upStarted, deadline time.Time, budget time.Duration) error {
-	return c.waitComposeOn(ctx, agentCompose{c.Compose}, project, dir, only, upStarted, deadline, budget)
+	return c.waitComposeOn(ctx, composeSite{composeHost: agentCompose{c.Compose}, host: c.agentHostOr()}, project, dir, only, upStarted, deadline, budget)
 }
 
-// waitComposeOn is waitComposeServices with ps run on site, the app's server.
-func (c *Controller) waitComposeOn(ctx context.Context, site composeHost, project, dir string, only []string, upStarted, deadline time.Time, budget time.Duration) error {
+// waitComposeOn is waitComposeServices on site, the app's server: ps runs there and its containers are inspected there.
+// A ps that got no answer from a registered server fails the wait with the server's text.
+func (c *Controller) waitComposeOn(ctx context.Context, site composeSite, project, dir string, only []string, upStarted, deadline time.Time, budget time.Duration) error {
 	pace := newPacer(c.engine(), waitEvents(project, only))
 	defer pace.close()
 	wctx, cancel := context.WithDeadline(ctx, deadline)
@@ -1430,6 +1436,9 @@ func (c *Controller) waitComposeOn(ctx context.Context, site composeHost, projec
 			break
 		}
 		var next time.Time
+		if f := site.fault(err); f != nil {
+			return f
+		}
 		if err != nil {
 			timeout = errComposeUp
 		} else {
@@ -1444,7 +1453,7 @@ func (c *Controller) waitComposeOn(ctx context.Context, site composeHost, projec
 					}
 				}
 			}
-			ready, pending, failure := composeVerdict(c.observeCompose(wctx, services, upStarted))
+			ready, pending, failure := composeVerdict(c.observeCompose(wctx, site.host, services, upStarted))
 			if failure != "" {
 				return Refusal(failure)
 			}

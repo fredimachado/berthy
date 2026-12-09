@@ -21,7 +21,10 @@ import (
 type composeCalls struct {
 	mu   sync.Mutex
 	runs []string
-	dirs map[string][]string // the run's Dir by command, for each server
+	// reads are the Docker reads of readsHost, and failing the ones it answers with no answer.
+	reads   []string
+	failing map[string]bool
+	dirs    map[string][]string // the run's Dir by command, for each server
 }
 
 func (c *composeCalls) taken() []string {
@@ -249,5 +252,112 @@ func TestComposeOnTheAgentsServerRunsTheControllersCompose(t *testing.T) {
 	}
 	if runs := calls.taken(); !slices.Equal(runs, []string{"agent config", "agent config"}) {
 		t.Errorf("Compose runs %q, want both through the controller's Compose", runs)
+	}
+}
+
+// readsHost is a server's Host that records each Docker read of a Compose project as "SERVER METHOD", and answers a read
+// or a ps that failing names with an error that got no answer from the server.
+type readsHost struct {
+	networkHost
+	calls *composeCalls
+}
+
+func (h readsHost) read(method string) error {
+	h.calls.mu.Lock()
+	defer h.calls.mu.Unlock()
+	h.calls.reads = append(h.calls.reads, h.server+" "+method)
+	if h.calls.failing[h.server+" "+method] {
+		return fmt.Errorf("no answer: %w", engine.ErrTransport)
+	}
+	return nil
+}
+
+func (h readsHost) ComposeContainers(ctx context.Context, project string) ([]engine.ComposeContainer, error) {
+	if err := h.read("ComposeContainers"); err != nil {
+		return nil, err
+	}
+	return h.composeDocker.ComposeContainers(ctx, project)
+}
+
+func (h readsHost) InspectVolume(ctx context.Context, name string) (engine.VolumeInfo, error) {
+	if err := h.read("InspectVolume"); err != nil {
+		return engine.VolumeInfo{}, err
+	}
+	return h.composeDocker.InspectVolume(ctx, name)
+}
+
+func (h readsHost) InspectImageContent(ctx context.Context, ref string) (engine.ImageContent, error) {
+	if err := h.read("InspectImageContent"); err != nil {
+		return engine.ImageContent{}, err
+	}
+	return h.composeDocker.InspectImageContent(ctx, ref)
+}
+
+func (h readsHost) InspectContainer(ctx context.Context, id string) (engine.ContainerSnapshot, error) {
+	if err := h.read("InspectContainer"); err != nil {
+		return engine.ContainerSnapshot{}, err
+	}
+	return h.composeDocker.InspectContainer(ctx, id)
+}
+
+func (h readsHost) RunCompose(ctx context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
+	if _, ok := r.Command.(engine.ComposePS); ok {
+		if err := h.read("ps"); err != nil {
+			return nil, nil, err
+		}
+	}
+	return h.networkHost.RunCompose(ctx, r)
+}
+
+// A stateful Compose app placed on b reads its Docker state on b: the plan's containers, volumes and images, and the
+// wait's container inspects, so it compares and waits on what b runs. The agent's Host gets none of these reads. A fault
+// on b, at the lookup, in a plan read, or in the wait's ps, refuses or fails the deploy with b's text and reads nothing
+// on the agent's Host in its place (4d).
+func TestComposeReadsDockerStateOnTheAppsServer(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		lookup  error  // b's Host lookup fails with it
+		failing string // the read on b that gets no answer
+		want    string // the deploy's error, or "" for success
+		reads   []string
+	}{
+		{name: "b answers", reads: []string{"b ComposeContainers", "b InspectImageContent", "b InspectVolume", "b ps", "b InspectContainer"}},
+		{name: "b cannot be reached", lookup: &engine.ServerError{Server: "b", Fault: engine.ServerUnreachable}, want: "server b is unreachable"},
+		{name: "a plan read gets no answer", failing: "b ComposeContainers", want: "server b is unreachable", reads: []string{"b ComposeContainers"}},
+		{name: "an image read gets no answer", failing: "b InspectImageContent", want: "server b is unreachable", reads: []string{"b ComposeContainers", "b InspectImageContent"}},
+		{name: "the wait's ps gets no answer", failing: "b ps", want: "server b is unreachable", reads: []string{"b ComposeContainers", "b InspectImageContent", "b InspectVolume", "b ps"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &fakeCompose{config: configOne, hashes: hashOne}
+			c, calls, m := remoteComposeController(t, runner)
+			app := m.Apps["db"]
+			app.Stateful = true
+			m.Apps["db"] = app
+			hs := c.Hosts.(networkHosts)
+			calls.failing = map[string]bool{tc.failing: true}
+			for _, server := range []string{"a", "b"} {
+				h := hs.by[server].(networkHost)
+				h.composeDocker = newComposeDocker()
+				hs.by[server] = readsHost{h, calls}
+			}
+			if tc.lookup != nil {
+				hs.fault["b"] = tc.lookup
+			}
+			op, _, err := admit(t, c, context.Background(), Actor{ID: "admin", Admin: true}, composeReq("reads", composeFileOne, m))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := waitOperation(t, c, op.ID)
+			if tc.want == "" && got.State != "succeeded" || tc.want != "" && (got.State != "failed" || got.Err != tc.want) {
+				t.Fatalf("deploy: %s %q, want %q", got.State, got.Err, tc.want)
+			}
+			calls.mu.Lock()
+			// The plan runs at admission and again before up, so each read is a set member, not a count.
+			reads := slices.Compact(slices.Sorted(slices.Values(calls.reads)))
+			calls.mu.Unlock()
+			if want := slices.Sorted(slices.Values(tc.reads)); !slices.Equal(reads, want) {
+				t.Errorf("Docker reads %q, want %q", reads, want)
+			}
+		})
 	}
 }
