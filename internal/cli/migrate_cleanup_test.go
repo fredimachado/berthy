@@ -748,7 +748,7 @@ func TestCleanupNeedsATokenOnlyToAskTheAgent(t *testing.T) {
 			h := newCleanupHarness(t, false)
 			h.noEntry(file)
 			code, r := h.run()
-			const want = "check: cleanup needs this environment's token from the local CLI configuration to ask the old server's agent: nothing was removed"
+			const want = "check: cleanup needs this environment's token from the local CLI configuration to ask the move's agents: nothing was removed"
 			if code != 1 || failure(r) != want {
 				t.Fatalf("exit %d, failure %q", code, failure(r))
 			}
@@ -822,6 +822,17 @@ func TestCleanupNeedsNoConfigLocation(t *testing.T) {
 		}
 		if len(h.agent.requests()) != 0 || len(h.srv.Mutations) != 0 {
 			t.Fatalf("agent requests %q, mutations %q", h.agent.requests(), h.srv.Mutations)
+		}
+	})
+	t.Run("a given-up move's copy", func(t *testing.T) {
+		p := newParkedCleanupHarness(t, false)
+		p.noConfigLocation()
+		code, r := p.run()
+		if code != 1 || failure(r) != "check: "+cleanupNeedsToken {
+			t.Fatalf("exit %d, failure %q", code, failure(r))
+		}
+		if len(p.agent.requests())+len(p.src.requests()) != 0 || len(p.srv.Mutations) != 0 {
+			t.Fatalf("agent requests %q %q, mutations %q", p.agent.requests(), p.src.requests(), p.srv.Mutations)
 		}
 	})
 	t.Run("no --project", func(t *testing.T) {

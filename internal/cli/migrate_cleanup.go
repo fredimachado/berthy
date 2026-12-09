@@ -22,7 +22,7 @@ const (
 	cleanupKeptUnknown = "could not confirm which volumes the purge kept, so cleanup stopped before removing the environment's state: run kedgr migrate --cleanup again"
 	// A kept volume's name is recorded, and a resumed cleanup has no token to redact it with (review S9-F6 r2).
 	cleanupKeptNamesToken = "the old server's agent named a kept volume that contains this environment's token, so cleanup stopped before removing the environment's state: check the server's volumes by hand"
-	cleanupNeedsToken     = "cleanup needs this environment's token from the local CLI configuration to ask the old server's agent: nothing was removed"
+	cleanupNeedsToken     = "cleanup needs this environment's token from the local CLI configuration to ask the move's agents: nothing was removed"
 	// The local CLI configuration is needed only to infer the project; --project or the manifest's project needs none.
 	cleanupNeedsProject = "cleanup needs the local CLI configuration to find this environment's project, and no location for it is known: give --project, or --config or KEDGR_CONFIG"
 	// A parked target copy is removed only once its source gave the move up (plan-472 A2).
