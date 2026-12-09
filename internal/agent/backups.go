@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime"
 	"strconv"
 	"sync"
 
@@ -40,7 +41,9 @@ type Backups struct {
 	agent *backup.Archiver
 	// imageOn imports the helper image on a server's Docker and returns its reference. Nil keeps agent's Image, as tests do.
 	imageOn func(ctx context.Context, host helperImageHost) (string, error)
-	log     func(string)
+	// arch is the agent's CPU architecture as sameArch compares it: runtime.GOARCH, unless a test sets it.
+	arch string
+	log  func(string)
 	// newStore builds an object store client. It is objectstore.New except in tests.
 	newStore func(objectstore.Config) (objectstore.Store, error)
 
@@ -121,9 +124,10 @@ func newBackups(env string, d *deploy.Controller, arch *backup.Archiver, holder 
 var errArchiveHost = errors.New("volume server cannot archive")
 
 // archiverFor is the Archiver of the server that holds the volume backup bk names in m (4d, S35-11): the Compose app's
-// server, or the server of the image app's role that mounts the volume. A failed lookup is returned as it is.
+// server, or the server of the image app's role that mounts the volume. A failed lookup is returned as it is, and
+// another server must run on the agent's CPU architecture (sameArch).
 func (b *Backups) archiverFor(ctx context.Context, m manifest.Manifest, bk manifest.Backup) (*backup.Archiver, error) {
-	h, err := b.d.BackupHost(ctx, m, bk)
+	h, remote, err := b.d.BackupHost(ctx, m, bk)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +135,46 @@ func (b *Backups) archiverFor(ctx context.Context, m manifest.Manifest, bk manif
 	if !ok {
 		return nil, errArchiveHost
 	}
+	if remote != "" {
+		if err = b.sameArch(ctx, h, remote); err != nil {
+			return nil, err
+		}
+	}
 	return b.archiverOn(host), nil
+}
+
+// versionHost is a server's Host that reads its daemon's /version.
+type versionHost interface {
+	Version(ctx context.Context) (engine.DaemonVersion, error)
+}
+
+// sameArch refuses server, another server than the agent's, unless its Docker reports the agent's own CPU architecture:
+// the helper image holds the agent's binary, which could not run there. Mixed architectures are not supported yet, so a
+// backup or a restore there is refused before any helper image, volume or container (4d review F5). A read that got
+// no answer is the server's refusal; any other failed read, or none reported, is refused with its fixed text.
+func (b *Backups) sameArch(ctx context.Context, h deploy.Host, server string) error {
+	var v engine.DaemonVersion
+	err := errors.New("version unavailable")
+	if vh, ok := h.(versionHost); ok {
+		v, err = vh.Version(ctx)
+	}
+	switch {
+	case errors.Is(err, engine.ErrTransport):
+		return &engine.ServerError{Server: server, Fault: engine.ServerUnreachable}
+	case err != nil || v.Arch == "":
+		return backup.Refusal("server " + server + " did not report its CPU architecture")
+	case v.Arch != b.agentArch():
+		return backup.Refusal("server " + server + " runs a different CPU architecture; backups there are not supported yet")
+	}
+	return nil
+}
+
+// agentArch is the CPU architecture the agent's binary was built for.
+func (b *Backups) agentArch() string {
+	if b.arch != "" {
+		return b.arch
+	}
+	return runtime.GOARCH
 }
 
 // archiverOn is the Archiver of a server's Docker: the agent's own, with host's Docker and the helper image imported there.

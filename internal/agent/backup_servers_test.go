@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -59,6 +60,17 @@ func (archiveServer) InspectImage(context.Context, string) (engine.Image, error)
 	return engine.Image{}, nil
 }
 func (archiveServer) InspectContainerHealth(context.Context, string) (string, error) { return "", nil }
+
+// Version reports the server's CPU architecture: the fake's arch, or the agent's own when it sets none.
+func (h archiveServer) Version(context.Context) (engine.DaemonVersion, error) {
+	h.fakeArchiveEngine.mu.Lock()
+	defer h.fakeArchiveEngine.mu.Unlock()
+	arch := h.arch
+	if arch == "" {
+		arch = runtime.GOARCH
+	}
+	return engine.DaemonVersion{Arch: arch}, nil
+}
 
 // LoggingDriver is the server's default log driver, which the doctor's log check reads on the app's server.
 func (archiveServer) LoggingDriver(context.Context) (string, error)                       { return "json-file", nil }
@@ -261,5 +273,60 @@ func TestBackupCleanupSweepsEveryHost(t *testing.T) {
 				t.Errorf("logged %q, want %q", servers, tc.logs)
 			}
 		})
+	}
+}
+
+// The helper image holds the agent's own binary, so a volume server whose Docker runs on another CPU architecture is
+// refused with a fixed text before any helper image, volume or container there: here an amd64 agent and an arm64 b.
+// Mixed architectures are not supported yet (4d review F5).
+func TestBackupRefusesAServerOfAnotherArchitecture(t *testing.T) {
+	g := newBackupRig(t)
+	a, b := g.docker, newFakeArchiveEngine()
+	b.volumes["demo-lab_uploads"] = "uploads-on-b"
+	useServers(g.ctrl, map[string]*fakeArchiveEngine{"a": a, "b": b}, nil)
+	placed := placedBackupManifest(g.url)
+	recordAppRelease(t, g.store, "r-api-b", "api", placed)
+	recordAppRelease(t, g.store, "r-files-b", "files", placed)
+	imported := 0
+	g.backups.imageOn = func(context.Context, helperImageHost) (string, error) {
+		imported++
+		return "kedgr-helper:aabbccddeeff", nil
+	}
+	g.backups.arch = "amd64"
+	b.mu.Lock()
+	b.arch = "amd64"
+	b.mu.Unlock()
+	run := g.run("uploads")
+	if run.Status != "succeeded" {
+		t.Fatalf("backup on an amd64 b: %+v", run)
+	}
+
+	b.mu.Lock()
+	b.arch = "arm64"
+	before, beforeC := len(b.archived), len(b.containers)
+	b.mu.Unlock()
+	asked := imported
+	const want = "server b runs a different CPU architecture; backups there are not supported yet"
+	w := g.call("POST", "/v1/projects/demo/environments/lab/backups/uploads/run", deployToken, "")
+	if w.Code == 202 || !strings.Contains(w.Body.String(), "backup uploads: "+want) {
+		t.Errorf("backup on an arm64 b: %d %s, want %q", w.Code, w.Body.String(), want)
+	}
+	var m manifest.Manifest
+	if err := json.Unmarshal([]byte(placed), &m); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.backups.Runner.Restore(context.Background(), m, run.Key, "restored-1", "op-1"); err == nil || err.Error() != want {
+		t.Errorf("restore on an arm64 b: %v, want %q", err, want)
+	}
+	if !deploy.PublicMessage(want) {
+		t.Errorf("%q is not a public refusal, so a restore operation would hide it", want)
+	}
+	restored := b.has("restored-1")
+	b.mu.Lock()
+	archived, containers := len(b.archived), len(b.containers)
+	b.mu.Unlock()
+	if imported != asked || archived != before || containers != beforeC || restored {
+		t.Errorf("a refused server got %d helper images, %d archives, %d containers, restored volume %t", imported-asked,
+			archived-before, containers-beforeC, restored)
 	}
 }

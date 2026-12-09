@@ -96,6 +96,7 @@ type fakeArchiveEngine struct {
 	inventory   []engine.InventoryContainer
 	removedC    []string
 	n           int
+	arch        string // the CPU architecture the server's Docker reports; the agent's own when empty
 }
 
 func (f *fakeArchiveEngine) unblock() {

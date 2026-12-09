@@ -110,8 +110,9 @@ type SwarmInfo struct {
 	ControlAvailable       bool
 }
 
-// DaemonVersion is the API version range a daemon serves.
-type DaemonVersion struct{ APIVersion, MinAPIVersion string }
+// DaemonVersion is the API version range a daemon serves, and the CPU architecture it runs on, in GOARCH's terms
+// ("amd64", "arm64").
+type DaemonVersion struct{ APIVersion, MinAPIVersion, Arch string }
 
 // HostReplicas is what one daemon knows of the replicas Apps lists: its Compose apps (Health "unknown", ExitCode of an exited
 // container), and the container of each Swarm task it runs, from com.docker.swarm.task.id.

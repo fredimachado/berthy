@@ -223,20 +223,26 @@ func (c *Controller) volumeHost(ctx context.Context, m manifest.Manifest, volume
 
 // BackupHost is the Host of the server that holds the volume backup b names in m (4d, S35-11): appHost's for a Compose
 // app, whose project's volumes are its server's, and volumeHost's for an image app's volume. A backup archives the
-// volume there and a restore fills a new volume there. A refusal of the lookup, with its 4b text, is a backup.Refusal,
-// which the backup shows; any other failure is returned as it is.
-func (c *Controller) BackupHost(ctx context.Context, m manifest.Manifest, b manifest.Backup) (Host, error) {
-	var h Host
-	var err error
+// volume there and a restore fills a new volume there. remote names that server when it is not the agent's, and is empty
+// when it is. A refusal of the lookup, with its 4b text, is a backup.Refusal, which the backup shows; any other failure
+// is returned as it is.
+func (c *Controller) BackupHost(ctx context.Context, m manifest.Manifest, b manifest.Backup) (h Host, remote string, err error) {
+	var server string
 	if app, ok := m.Apps[b.App]; ok && app.Kind == "compose" {
-		h, _, err = c.appHost(ctx, m, b.App)
+		h, server, err = c.appHost(ctx, m, b.App)
 	} else {
-		h, _, err = c.volumeHost(ctx, m, b.Volume)
+		h, server, err = c.volumeHost(ctx, m, b.Volume)
 	}
 	if err != nil && PublicMessage(err.Error()) {
-		return nil, backup.Refusal(err.Error())
+		return nil, "", backup.Refusal(err.Error())
 	}
-	return h, err
+	if err != nil {
+		return nil, "", err
+	}
+	if server != c.hosts().AgentServer() {
+		remote = server
+	}
+	return h, remote, nil
 }
 
 // ServerHost is one server's Host, by the server's name.
