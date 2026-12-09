@@ -14,7 +14,7 @@ func metricsNode(nodeID string) http.Handler {
 	bodies := map[string]string{
 		nodeproto.HelloPath:      `{"protocol":1,"node_id":"` + nodeID + `"}`,
 		nodeproto.HostPath:       `{"cpu_count":4,"load":[0.5]}`,
-		"/v1.44/containers/json": `[{"Id":"c9","Labels":{"kedgr.project":"demo"}}]`,
+		"/v1.44/containers/json": `[{"Id":"c9","Labels":{"kedgr.project":"demo","kedgr.environment":"lab"}}]`,
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, ok := bodies[r.URL.Path]

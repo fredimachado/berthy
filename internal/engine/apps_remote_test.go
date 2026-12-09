@@ -40,8 +40,8 @@ func appsCluster() *recordedDocker {
 func api2Node(fail, c2 string) http.Handler {
 	bodies := map[string]string{
 		nodeproto.HelloPath: `{"protocol":1,"node_id":"n2"}`,
-		"/v1.44/containers/json": `[{"Id":"c2","Labels":{"com.docker.swarm.task.id":"T2"}},` +
-			`{"Id":"k2","Image":"img","State":"running","Labels":{"com.docker.compose.project":"shop","com.docker.compose.service":"db"}}]`,
+		"/v1.44/containers/json": `[{"Id":"c2","Labels":{"kedgr.project":"demo","kedgr.environment":"lab","com.docker.swarm.task.id":"T2"}},` +
+			`{"Id":"k2","Image":"img","State":"running","Labels":{"kedgr.project":"demo","kedgr.environment":"lab","com.docker.compose.project":"shop","com.docker.compose.service":"db"}}]`,
 		"/v1.44/containers/c2/json": `{"Id":"c2","RestartCount":4,"State":{"Health":{"Status":"healthy"}}}`,
 		"/v1.44/containers/k2/json": `{"Id":"k2","State":{}}`,
 	}

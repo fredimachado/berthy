@@ -25,8 +25,8 @@ const callerBudget = 5 * time.Second
 func api3Node() http.Handler {
 	bodies := map[string]string{
 		nodeproto.HelloPath: `{"protocol":1,"node_id":"n3"}`,
-		"/v1.44/containers/json": `[{"Id":"c3","Labels":{"com.docker.swarm.task.id":"T3"}},` +
-			`{"Id":"k3","Image":"img","State":"running","Labels":{"com.docker.compose.project":"shop","com.docker.compose.service":"db"}}]`,
+		"/v1.44/containers/json": `[{"Id":"c3","Labels":{"kedgr.project":"demo","kedgr.environment":"lab","com.docker.swarm.task.id":"T3"}},` +
+			`{"Id":"k3","Image":"img","State":"running","Labels":{"kedgr.project":"demo","kedgr.environment":"lab","com.docker.compose.project":"shop","com.docker.compose.service":"db"}}]`,
 		"/v1.44/containers/c3/json": `{"Id":"c3","RestartCount":2,"State":{"Health":{"Status":"healthy"}}}`,
 		"/v1.44/containers/k3/json": `{"Id":"k3","State":{}}`,
 	}

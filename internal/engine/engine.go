@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"kedgr/internal/api"
 	"kedgr/internal/logctx"
 	"kedgr/internal/metrics"
+	"kedgr/internal/nodeproto"
+	"kedgr/internal/strictjson"
 	"net"
 	"net/http"
 	"net/url"
@@ -144,7 +147,7 @@ func (e *client) get(ctx context.Context, path string, out any) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return &StatusError{Code: resp.StatusCode}
+		return &StatusError{Code: resp.StatusCode, NotKedgrs: e.token != nil && resp.StatusCode == http.StatusForbidden && scopeRefusal(resp.Body)}
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 		return e.parseError(ctx, err)
@@ -152,7 +155,29 @@ func (e *client) get(ctx context.Context, path string, out any) error {
 	return nil
 }
 
-type StatusError struct{ Code int }
+// StatusError is a Docker answer other than success. NotKedgrs marks a kedgr node's 403 scope refusal: the object exists,
+// and it is not Kedgr's, so a reader treats it as one it cannot see.
+type StatusError struct {
+	Code      int
+	NotKedgrs bool
+}
+
+// maxRefusal bounds the refusal body read from a kedgr node.
+const maxRefusal = 256
+
+// scopeRefusal reports whether body is a kedgr node's refusal with the scope fault.
+func scopeRefusal(body io.Reader) bool {
+	b, err := io.ReadAll(io.LimitReader(body, maxRefusal+1))
+	var refusal nodeproto.ErrorBody
+	return err == nil && len(b) <= maxRefusal && strictjson.Unmarshal(b, &refusal) == nil && refusal.Fault == nodeproto.FaultScope
+}
+
+// shows reports whether a reader of this client lists a container with labels. The agent's own daemon shows every
+// container. A registered server's node refuses to show one that is not Kedgr's, so its readers skip a container without
+// Kedgr's scope labels rather than ask for it and be refused.
+func (e *client) shows(labels map[string]string) bool {
+	return e.token == nil || nodeproto.Kedgrs(labels)
+}
 
 func (e *StatusError) Error() string { return fmt.Sprintf("Docker API status %d", e.Code) }
 
@@ -516,6 +541,9 @@ func (e *daemon) ReplicaInventory(ctx context.Context) (HostReplicas, error) {
 	apps := map[string]*api.App{}
 	var projects []string
 	for _, c := range cs {
+		if !e.shows(c.Labels) {
+			continue
+		}
 		if id := c.Labels["com.docker.swarm.task.id"]; id != "" {
 			inv.TaskContainers[id] = c.ID
 		}
@@ -564,8 +592,8 @@ func activeTask(t task) bool {
 // error wins and cancels the inspects still in flight. Targets are still handed
 // out after a failure or a dead context: details then fails fast in e.Get, so a
 // parent deadline is reported as an error instead of being skipped. A container
-// this daemon does not have (404) leaves its replica without details. A node's inspect must name the container asked
-// for: one that is null, or of another container, is an error.
+// this daemon does not have (404), or that a node refuses because it is not Kedgr's, leaves its replica without details.
+// A node's inspect must name the container asked for: one that is null, or of another container, is an error.
 func (e *daemon) FillReplicaDetails(ctx context.Context, targets []*api.Replica) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -602,7 +630,7 @@ func (e *client) details(ctx context.Context, r *api.Replica) error {
 	}
 	var d *inspect
 	if err := e.get(ctx, "/containers/"+url.PathEscape(r.ContainerID)+"/json", &d); err != nil {
-		if status, ok := err.(*StatusError); ok && status.Code == 404 {
+		if status, ok := err.(*StatusError); ok && (status.Code == 404 || status.NotKedgrs) {
 			return nil
 		}
 		return err
@@ -628,7 +656,9 @@ func (e *daemon) Containers(ctx context.Context) ([]metrics.ContainerRef, error)
 	}
 	out := make([]metrics.ContainerRef, 0, len(cs))
 	for _, c := range cs {
-		out = append(out, metrics.ContainerRef{ID: c.ID, Labels: c.Labels})
+		if e.shows(c.Labels) {
+			out = append(out, metrics.ContainerRef{ID: c.ID, Labels: c.Labels})
+		}
 	}
 	return out, nil
 }
