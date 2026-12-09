@@ -337,8 +337,8 @@ func refuseMove(app, from, to string) error {
 }
 
 // volumeStays refuses a role whose volume, by its Docker name, is on another server than the one its placement names, in
-// a cluster of several nodes. Every server is asked, because absence needs a complete answer: a server that cannot answer
-// refuses with its ServerError text. A server's node refuses an unlabelled volume with its scope fault. On the proposed
+// a cluster of several nodes. Every server is asked, because absence needs a complete answer: a listed node with no server
+// name fails the check, and a server that cannot answer refuses with its ServerError text. A server's node refuses an unlabelled volume with its scope fault. On the proposed
 // server that volume is never mounted; on another one it may be this role's data from before placement, so the deploy is
 // refused and the volume is never treated as absent.
 func (pc placementView) volumeStays(ctx context.Context, app, name string, where manifest.Where) error {
@@ -348,6 +348,12 @@ func (pc placementView) volumeStays(ctx context.Context, app, name string, where
 	}
 	if !dockername.Valid(name) || !placementName.MatchString(to.Server) {
 		return errPlacementCheck
+	}
+	// Absence needs every node asked: a listed node without a server name could hold the volume.
+	for _, n := range pc.nodes {
+		if _, ok := pc.server[n.ID]; !ok {
+			return errPlacementCheck
+		}
 	}
 	for _, s := range pc.servers() {
 		if !resolvedServer.MatchString(s) {

@@ -250,6 +250,28 @@ func TestVolumeRequestLostAfterHello(t *testing.T) {
 	}
 }
 
+// The volume scan needs a server name for every listed node: a node ServerNames cannot name, here a worker whose ID
+// prefix and full ID are both other nodes' kedgr.server labels, is never asked, and could hold the role's only volume.
+// The check fails closed instead, even when every named server answers that it has no such volume.
+func TestVolumeScanNeedsEveryNodeNamed(t *testing.T) {
+	const unnamed = "abcdefghijklmnop"
+	cluster := &countedCluster{nodes: []engine.Node{
+		readyLabelled("n1", "a", map[string]string{"kedgr.server": "a"}),
+		readyLabelled("n2", "b", map[string]string{"kedgr.server": "b"}),
+		readyLabelled("n3", "c", map[string]string{"kedgr.server": unnamed[:12]}),
+		readyLabelled("n4", "d", map[string]string{"kedgr.server": unnamed}),
+		readyLabelled(unnamed, "", nil),
+	}}
+	if names := engine.ServerNames("n1", "a", cluster.nodes); len(names) != 4 || names[unnamed] != "" {
+		t.Fatalf("server names %v, want node %s unnamed", names, unnamed)
+	}
+	c, _ := productionPlacement(t, cluster)
+	err := c.checkPlacement(context.Background(), placedManifest(onServer("b"), true, "data:/data"), []string{"web"})
+	if errText(err) != string(errPlacementCheck) {
+		t.Fatalf("check: %v, want the fixed failure", err)
+	}
+}
+
 // Swarm looks a constraint's label key up exactly and compares its value without case, and the check does the same:
 // tier=DB is the only node tier==db selects, and its server's Host is asked like any other.
 func TestPlacementMatchesLabelValuesAsSwarmDoes(t *testing.T) {
