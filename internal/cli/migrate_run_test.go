@@ -1325,6 +1325,38 @@ func TestAbortReportsAnUnconfirmedDiscard(t *testing.T) {
 	}
 }
 
+// --abort of a restoring source whose answer names no attempt still restores, as the abort table says, but the discard is
+// tied to an attempt the answer names: with none it is skipped, and a parked copy of another attempt keeps its claim
+// (R472-F6).
+func TestAbortRestoringWithoutAnAttemptDiscardsNothing(t *testing.T) {
+	h := newMoveHarness(t)
+	r := &h.src.row
+	r.Phase, r.Side, r.From, r.To = "restoring", "source", h.src.addr(), h.dst.addr()
+	r.Volumes = r.Volumes[:1]
+	for i := range r.Apps {
+		r.Apps[i].Target = r.Apps[i].Release
+	}
+	h.src.running = map[string]bool{}
+	h.dst.absent = false
+	h.dst.row = api.HandoffStatus{Phase: "parked", Side: "target", Attempt: otherAttempt, From: h.src.addr(), To: h.dst.addr(),
+		Volumes: []api.HandoffVolumeStatus{{Name: "shop-dev-data", Movable: true, Status: "done"}}}
+	m := h.newRun(true, false)
+	ok := m.run(context.Background())
+	if !slices.ContainsFunc(h.steps, func(s setup.StepResult) bool { return s.Step == "restore" && s.Status != setup.StatusFailed }) {
+		t.Fatalf("the restore did not run: ok %v, steps %s, lines %q", ok, h.stepLine(), m.lines)
+	}
+	if got := posts(h.dst); len(got) != 0 {
+		t.Fatalf("target requests that change something: %q (steps %s)", got, h.stepLine())
+	}
+	if v := h.dst.row.Volumes[0]; v.Status != "done" {
+		t.Fatalf("the target's claim after the abort: %+v", v)
+	}
+	last := h.steps[len(h.steps)-1]
+	if !ok || last.Step != "discard" || last.Status != setup.StatusSkipped || last.Detail != migrateAbortMoveUnconfirmed {
+		t.Fatalf("ok %v, steps = %+v", ok, h.steps)
+	}
+}
+
 // --abort discards a copy of any attempt only on the configured agent's clear answer that it holds no move. A partial
 // answer, here an attempt without a phase, confirms nothing, so the selected server's parked copy of another attempt is not
 // even read (R472-F2).
@@ -1339,7 +1371,7 @@ func TestAbortSkipsTheDiscardOnAPartialSourceAnswer(t *testing.T) {
 		t.Fatalf("abort failed: %s %v", h.stepLine(), m.lines)
 	}
 	last := h.steps[len(h.steps)-1]
-	if last.Step != "discard" || last.Status != setup.StatusSkipped || last.Detail != migrateAbortNoMoveUnconfirmed {
+	if last.Step != "discard" || last.Status != setup.StatusSkipped || last.Detail != migrateAbortMoveUnconfirmed {
 		t.Fatalf("steps = %+v", h.steps)
 	}
 	if got := posts(h.dst); len(got) != 0 {
