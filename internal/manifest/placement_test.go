@@ -153,6 +153,9 @@ func TestRoleWhereResolves(t *testing.T) {
     roles:
       main:
         volumes: ["cache:/cache"]
+        placement:
+          server: a
+      side: {}
   db:
     kind: compose
     file: db.yml
@@ -175,7 +178,8 @@ ingress:
 		{"api", "web", OnLabels{Labels: labelsOf(map[string]string{"tier": "web"})}},
 		{"api", "worker", OnServer{Server: "a"}},
 		{"api", "pinned", OnServer{Server: "b"}},
-		{"plain", "main", Anywhere{}},
+		{"plain", "main", OnServer{Server: "a"}},
+		{"plain", "side", Anywhere{}},
 		{"db", "", OnServer{Server: "b"}},
 		{"db", "postgres", OnServer{Server: "b"}},
 	} {
@@ -186,8 +190,8 @@ ingress:
 	if got, want := m.ConnectorWhere(), (EveryServer{Labels: labelsOf(map[string]string{"tier": "edge"})}); !SameWhere(got, want) {
 		t.Errorf("ConnectorWhere() = %#v, want %#v", got, want)
 	}
-	if got, ok := m.VolumeWhere("cache"); !ok || !SameWhere(got, Anywhere{}) {
-		t.Errorf("VolumeWhere(cache) = %#v, %v; want Anywhere", got, ok)
+	if got, ok := m.VolumeWhere("cache"); !ok || !SameWhere(got, OnServer{Server: "a"}) {
+		t.Errorf("VolumeWhere(cache) = %#v, %v; want OnServer a", got, ok)
 	}
 	if got, ok := m.VolumeWhere("other"); ok {
 		t.Errorf("VolumeWhere(other) = %#v, true; no role mounts it", got)
@@ -259,8 +263,35 @@ func TestComposePlacementTakesAServer(t *testing.T) {
 		{"labels", composeApp("placement:\n  labels:\n    tier: db"), "apps.db.placement.labels", oneServer},
 		{"labels and server", composeApp("placement:\n  server: a\n  labels:\n    tier: db"), "apps.db.placement.labels", oneServer},
 		{"reserved labels", composeApp("placement:\n  labels:\n    kedgr.server: a"), "apps.db.placement.labels", oneServer},
-		{"role", composeApp("roles:\n  postgres:\n    placement:\n      server: a"), "apps.db.roles.postgres.placement", oneServer},
+		{"role", composeApp("placement:\n  server: a\nroles:\n  postgres:\n    placement:\n      server: a"), "apps.db.roles.postgres.placement", oneServer},
 	})
+}
+
+// With several servers, data is pinned: a Compose app, and an image role that mounts a volume, must resolve to one server.
+// With one server there is nowhere else for it to be.
+func TestDataNamesOneServer(t *testing.T) {
+	const appData = "an app with data must name its server when the manifest lists several servers"
+	volume := "volumes: [\"data:/data\"]"
+	checkShapes(t, []placementShape{
+		{name: "compose on a server", body: composeApp("placement:\n  server: a")},
+		{name: "volume role on the app's server", body: imageApp("placement:\n  server: a", volume)},
+		{name: "volume role on its own server", body: imageApp("placement:\n  labels:\n    tier: web", volume+"\nplacement:\n  server: b")},
+		{name: "role without volumes", body: imageApp("", "")},
+		{"compose anywhere", composeApp(""), "apps.db.placement", appData},
+		{"volume role anywhere", imageApp("", volume), "apps.api.roles.web.placement", appData},
+		{"volume role on labels", imageApp("placement:\n  labels:\n    tier: web", volume), "apps.api.roles.web.placement", appData},
+		{"volume role on its own labels", imageApp("", volume+"\nplacement:\n  labels:\n    tier: web"), "apps.api.roles.web.placement", appData},
+		// One mistake is reported once: a placement that is itself wrong is not also reported for its data.
+		{"volume role with an empty placement", imageApp("", volume+"\nplacement: {}"), "apps.api.roles.web.placement", "set exactly one of server and labels"},
+		{"volume role under an empty app placement", imageApp("placement: {}", volume), "apps.api.placement", "set exactly one of server and labels"},
+		{"compose on labels", composeApp("placement:\n  labels:\n    tier: db"), "apps.db.placement.labels", "a Compose app runs on one server; use placement.server"},
+	})
+	one := "project: demo\nnetwork: demo\nservers:\n  a:\n    ssh: ops@10.0.0.5\n"
+	for _, body := range []string{composeApp(""), imageApp("", volume)} {
+		if _, err := decodeDoc(yamlDoc(t, one+body)); err != nil {
+			t.Errorf("one server: %v", err)
+		}
+	}
 }
 
 // every_server runs one connector on each matching server, so it takes the place of replicas.

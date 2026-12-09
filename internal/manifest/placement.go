@@ -26,22 +26,51 @@ type ConnectorPlacement struct {
 // composeOnOneServer is the refusal of a Compose app's labels or role placement: Compose runs the app on one server.
 const composeOnOneServer = "a Compose app runs on one server; use placement.server"
 
-// checkAppPlacement checks the placement of app a at path, which a Compose app gives only as a server.
+// dataOnSeveralServers is the refusal of data that a manifest with several servers does not pin to one of them.
+const dataOnSeveralServers = "an app with data must name its server when the manifest lists several servers"
+
+// checkAppPlacement checks the placement of app a at path, which a Compose app gives only as a server. With several
+// servers, a Compose app, whose data stays where it runs, must name one.
 func (m *Manifest) checkAppPlacement(p *Problems, path string, a App) {
 	if a.Kind == "compose" && a.Placement != nil && len(a.Placement.Labels) > 0 {
 		p.add(path+".labels", "%s.labels: %s", path, composeOnOneServer)
 		return
 	}
 	m.checkPlacement(p, path, a.Placement)
+	if a.Kind == "compose" && m.placementOK(a.Placement) && !m.pinned(a.Placement.resolve()) {
+		p.add(path, "%s: %s", path, dataOnSeveralServers)
+	}
 }
 
-// checkRolePlacement checks the placement of a role of app a at path: a Compose app's roles take none.
+// checkRolePlacement checks the placement of a role of app a at path: a Compose app's roles take none. With several
+// servers, an image role that mounts a volume must resolve to one, from its own placement or else the app's. A role
+// whose placement is wrong is not reported again for its data.
 func (m *Manifest) checkRolePlacement(p *Problems, path string, a App, r Role) {
 	if a.Kind == "compose" && r.Placement != nil {
 		p.add(path, "%s: %s", path, composeOnOneServer)
 		return
 	}
 	m.checkPlacement(p, path, r.Placement)
+	placement := a.Placement
+	if r.Placement != nil {
+		placement = r.Placement
+	}
+	if a.Kind == "image" && len(mountedVolumes(r)) > 0 && m.placementOK(placement) && !m.pinned(placement.resolve()) {
+		p.add(path, "%s: %s", path, dataOnSeveralServers)
+	}
+}
+
+// placementOK reports whether pl, which may be nil, passes checkPlacement.
+func (m *Manifest) placementOK(pl *Placement) bool {
+	var ps Problems
+	m.checkPlacement(&ps, "placement", pl)
+	return len(ps) == 0
+}
+
+// pinned reports whether data placed at w stays on one server: always with fewer than two servers, else only OnServer.
+func (m *Manifest) pinned(w Where) bool {
+	_, one := w.(OnServer)
+	return one || len(m.Servers) < 2
 }
 
 // checkPlacement checks the placement block at path: exactly one of server and labels, and a server that servers lists.
