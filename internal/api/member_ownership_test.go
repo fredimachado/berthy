@@ -175,6 +175,17 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 		"setup/steps.go:StepResult:tag:status":           1,
 		"setup/steps.go:StepResult:tag:step":             1,
 		"tui/model.go:poll:index:apps":                   1,
+		// Fields projected by Docker inspect for the SSH cleanup step.
+		"setup/cleanup_oneoffs.go:oneOffContainer:tag:id":          1,
+		"setup/cleanup_oneoffs.go:oneOffContainer:tag:name":        1,
+		"setup/cleanup_oneoffs.go:oneOffContainer:tag:status":      1,
+		"setup/cleanup_oneoffs.go:oneOffContainer:tag:project":     1,
+		"setup/cleanup_oneoffs.go:oneOffContainer:tag:environment": 1,
+		"setup/cleanup_oneoffs.go:decodeOneOff:index:id":           1,
+		"setup/cleanup_oneoffs.go:decodeOneOff:index:name":         1,
+		"setup/cleanup_oneoffs.go:decodeOneOff:index:status":       1,
+		"setup/cleanup_oneoffs.go:decodeOneOff:index:project":      1,
+		"setup/cleanup_oneoffs.go:decodeOneOff:index:environment":  1,
 		// The line kedgr agent handoff-state prints for setup on the same server: a helper's output, not the agent API.
 		"setup/handoff_state.go:handoffStateLine:tag:phase":   1,
 		"setup/handoff_state.go:handoffStateLine:tag:side":    1,

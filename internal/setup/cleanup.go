@@ -82,11 +82,11 @@ func (m MovedCopy) valid() bool {
 	return true
 }
 
-// keptVolume is a Docker volume name.
-var keptVolume = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$`)
+// dockerObjectName matches names of Docker volumes and containers.
+var dockerObjectName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$`)
 
 // ValidKeptVolume reports whether name, a volume an agent says the purge kept, is a Docker volume name a record may hold.
-func ValidKeptVolume(name string) bool { return keptVolume.MatchString(name) }
+func ValidKeptVolume(name string) bool { return dockerObjectName.MatchString(name) }
 
 // NormalListen is listen, an address from agent.json, as the ADDRESS:PORT a cleanup records and compares an entry with.
 func NormalListen(listen string) (string, error) {
