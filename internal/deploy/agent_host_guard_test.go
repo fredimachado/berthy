@@ -10,8 +10,8 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
-// agentHostCallers is every function of internal/deploy that may still call agentHost or agentHostOr, with the number of
-// calls it makes. The agent's server serves only the agent's own work: everything else follows placement through roleHost,
+// agentHostCallers is every function of internal/deploy that may still use agentHost, agentHostOr or the exported
+// AgentHost, with the number of uses it makes. No package-level declaration may use them. The agent's server serves only the agent's own work: everything else follows placement through roleHost,
 // appHost, volumeHost, matchingHosts or soleHost. Each entry that is not the agent's own work names the slice that moves it.
 var agentHostCallers = map[string]int{
 	// The agent's own work, and the helpers that answer the agent's server.
@@ -58,13 +58,17 @@ var agentHostCallers = map[string]int{
 	"Controller.waitContainersGone":     1,
 }
 
-// agentHostCalls is the number of uses of (*Controller).agentHost and agentHostOr in each function of the package's
-// non-test files, by "Receiver.Function" or "Function".
+// packageLevel names the uses in a package-level declaration, such as a var set to a method expression, which no function
+// declaration contains: the allowlist never names it.
+const packageLevel = "package-level declaration"
+
+// agentHostCalls is the number of uses of (*Controller).agentHost, agentHostOr and AgentHost in each declaration of the
+// package's non-test files: a function by "Receiver.Function" or "Function", any other declaration as packageLevel.
 func agentHostCalls(t *testing.T, pkg *packages.Package) map[string]int {
 	t.Helper()
 	named := pkg.Types.Scope().Lookup("Controller").Type()
 	targets := map[types.Object]bool{}
-	for _, name := range []string{"agentHost", "agentHostOr"} {
+	for _, name := range []string{"agentHost", "agentHostOr", "AgentHost"} {
 		m, _, _ := types.LookupFieldOrMethod(types.NewPointer(named), false, pkg.Types, name)
 		if fn, ok := m.(*types.Func); !ok || fn.Type().(*types.Signature).Recv() == nil {
 			t.Fatalf("*Controller has no method %s", name)
@@ -74,12 +78,12 @@ func agentHostCalls(t *testing.T, pkg *packages.Package) map[string]int {
 	calls := map[string]int{}
 	for _, f := range pkg.Syntax {
 		for _, decl := range f.Decls {
+			name := packageLevel
 			fn, ok := decl.(*ast.FuncDecl)
-			if !ok {
-				continue
+			if ok {
+				name = fn.Name.Name
 			}
-			name := fn.Name.Name
-			if fn.Recv != nil && len(fn.Recv.List) == 1 {
+			if ok && fn.Recv != nil && len(fn.Recv.List) == 1 {
 				recv := fn.Recv.List[0].Type
 				if star, ok := recv.(*ast.StarExpr); ok {
 					recv = star.X
@@ -88,8 +92,8 @@ func agentHostCalls(t *testing.T, pkg *packages.Package) map[string]int {
 					name = id.Name + "." + name
 				}
 			}
-			// Every selection counts, a method value as well as a call.
-			ast.Inspect(fn, func(n ast.Node) bool {
+			// Every selection counts: a call, a method value and a method expression.
+			ast.Inspect(decl, func(n ast.Node) bool {
 				if sel, ok := n.(*ast.SelectorExpr); ok {
 					if s := pkg.TypesInfo.Selections[sel]; s != nil && targets[s.Obj()] {
 						calls[name]++
@@ -102,8 +106,9 @@ func agentHostCalls(t *testing.T, pkg *packages.Package) map[string]int {
 	return calls
 }
 
-// The agent's server serves only the agent's own work. Every call of agentHost and agentHostOr is in a function the
-// allowlist names, as often as it says; a new caller, or a new call in a listed one, fails until it is placed or listed.
+// The agent's server serves only the agent's own work. Every use of agentHost, agentHostOr and AgentHost is in a function
+// the allowlist names, as often as it says; a new caller, or a new use in a listed one, fails until it is placed or
+// listed. A package-level use always fails: a var holding the method would let any function call it unlisted.
 func TestAgentHostServesOnlyTheAgentsOwnWork(t *testing.T) {
 	cfg := &packages.Config{Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports}
 	loaded, err := packages.Load(cfg, "kedgr/internal/deploy")
@@ -114,9 +119,13 @@ func TestAgentHostServesOnlyTheAgentsOwnWork(t *testing.T) {
 		t.Fatal("loading internal/deploy failed")
 	}
 	got := agentHostCalls(t, loaded[0])
+	if n := got[packageLevel]; n > 0 {
+		t.Errorf("a package-level declaration uses agentHost, agentHostOr or AgentHost %d times: call it from a listed function", n)
+		delete(got, packageLevel)
+	}
 	for _, name := range slices.Sorted(maps.Keys(got)) {
 		if got[name] != agentHostCallers[name] {
-			t.Errorf("%s calls agentHost or agentHostOr %d times, the allowlist %d: follow placement, or list it with the slice that moves it", name, got[name], agentHostCallers[name])
+			t.Errorf("%s uses agentHost, agentHostOr or AgentHost %d times, the allowlist %d: follow placement, or list it with the slice that moves it", name, got[name], agentHostCallers[name])
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(agentHostCallers)) {
