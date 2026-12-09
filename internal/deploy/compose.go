@@ -926,31 +926,42 @@ func (c *Controller) composePreflight(ctx context.Context, req Request) error {
 
 // planComposeOperation plans a restart or scale of a Compose app. Only restart is supported. An exec is planned by execTarget.
 func (c *Controller) planComposeOperation(ctx context.Context, req Request, m manifest.Manifest) (Plan, error) {
-	if req.Kind == "scale" {
-		return Plan{}, errScaleCompose
-	}
-	if req.Role != "" {
-		return Plan{}, errComposeRole
-	}
-	if err := c.composeReady(); err != nil {
+	if _, err := c.composeOperationSite(ctx, req, m); err != nil {
 		return Plan{}, err
-	}
-	if _, err := os.Stat(c.composeDir(m.ComposeProject(c.Environment, req.App))); err != nil {
-		return Plan{}, errComposeNoFiles
 	}
 	return Plan{App: req.App, Roles: []string{}}, nil
 }
 
+// composeOperationSite is the site a restart of a Compose app runs on, after the checks its plan and its operation
+// share: the request, Compose, the app's server and what that server's node can run (composeOn), and the project's
+// deployed files. A dry run and the restart therefore refuse with the same text (4d review F9).
+func (c *Controller) composeOperationSite(ctx context.Context, req Request, m manifest.Manifest) (composeSite, error) {
+	if req.Kind == "scale" {
+		return composeSite{}, errScaleCompose
+	}
+	if req.Role != "" {
+		return composeSite{}, errComposeRole
+	}
+	if err := c.composeReady(); err != nil {
+		return composeSite{}, err
+	}
+	site, err := c.composeOn(ctx, m, req.App)
+	if err != nil {
+		return composeSite{}, err
+	}
+	if _, err := os.Stat(c.composeDir(m.ComposeProject(c.Environment, req.App))); err != nil {
+		return composeSite{}, errComposeNoFiles
+	}
+	return site, nil
+}
+
 // runComposeRestart restarts the containers of a deployed Compose app. It recreates nothing.
 func (c *Controller) runComposeRestart(ctx context.Context, m manifest.Manifest, req Request) state.Outcome {
-	if _, err := c.planComposeOperation(ctx, req, m); err != nil {
-		return failedWith(err)
-	}
-	project := m.ComposeProject(c.Environment, req.App)
-	site, err := c.composeOn(ctx, m, req.App)
+	site, err := c.composeOperationSite(ctx, req, m)
 	if err != nil {
 		return failedWith(err)
 	}
+	project := m.ComposeProject(c.Environment, req.App)
 	rctx, cancel := context.WithTimeout(ctx, composeRestartLimit)
 	defer cancel()
 	if _, _, err := site.RunCompose(rctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposeRestart{}}); err != nil {

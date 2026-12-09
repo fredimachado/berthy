@@ -596,8 +596,8 @@ func (behindHost) ComposeRefusal() error {
 }
 
 // A Compose app placed on a server whose node is one protocol behind is refused with that server's fixed text before
-// anything changes: the deploy, its dry run and the app's removal run no Compose command and read nothing on either
-// server. The text is public (4d).
+// anything changes: the deploy, its dry run, a restart, its dry run and the app's removal run no Compose command and read
+// nothing on either server. The text is public (4d).
 func TestComposeOnABehindNodeRefusesBeforeAnyChange(t *testing.T) {
 	const text = "server b runs an older kedgr node that cannot run Compose; upgrade it with kedgr setup"
 	if !PublicMessage(text) {
@@ -634,6 +634,22 @@ func TestComposeOnABehindNodeRefusesBeforeAnyChange(t *testing.T) {
 		t.Errorf("deploy: %s %q, want %q", got.State, got.Err, text)
 	}
 	nothingRan("the deploy")
+	// A restart's dry run and the restart itself give the same text (4d review F9).
+	restart := Request{DeployRequest: api.DeployRequest{RequestID: "restart", Kind: "restart", App: "db"}}
+	dry := restart
+	dry.DryRun = true
+	if _, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, dry); err == nil || err.Error() != text {
+		t.Errorf("restart dry run: %v, want %q", err, text)
+	}
+	nothingRan("the restart's dry run")
+	if op, _, err := admit(t, c, context.Background(), Actor{ID: "admin", Admin: true}, restart); err != nil {
+		if err.Error() != text {
+			t.Errorf("restart refused with %v, want %q", err, text)
+		}
+	} else if got := waitOperation(t, c, op.ID); got.State != "failed" || got.Err != text {
+		t.Errorf("restart: %s %q, want %q", got.State, got.Err, text)
+	}
+	nothingRan("the restart")
 	op, _, err := admit(t, c, context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "remove", Kind: "remove", App: "db"}})
 	if err != nil {
 		t.Fatal(err)
