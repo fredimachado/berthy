@@ -400,7 +400,8 @@ func (rt *routeRuntime) agentServer(s metrics.Sample) metrics.Sample {
 
 // withServers is agentServer(s) followed by the containers of each registered server's latest sample, each with its
 // server. A registered server with no sample yet, or whose node the cluster no longer lists, adds no rows. The host
-// section stays the agent's.
+// section stays the agent's. The result is fresh only when every sample in it is: a server whose listing or one of whose
+// rows failed makes it not fresh.
 func (rt *routeRuntime) withServers(ctx context.Context, s metrics.Sample) metrics.Sample {
 	s = rt.agentServer(s)
 	if len(rt.remote) == 0 || rt.e == nil || rt.e.Hosts() == nil {
@@ -416,6 +417,7 @@ func (rt *routeRuntime) withServers(ctx context.Context, s metrics.Sample) metri
 		if err != nil {
 			continue
 		}
+		s.ContainersFresh = s.ContainersFresh && remote.ContainersFresh
 		for _, c := range remote.Containers {
 			c.Server = server
 			s.Containers = append(s.Containers, c)
