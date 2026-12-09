@@ -374,6 +374,10 @@ wait "$back" || code=$?
 back=
 cp "$private/back.json" "$LOG/migrate-back.json"
 [ "$code" -eq 1 ] && [ "$(stopped_at back)" = complete ] || die "the cut move back: exit $code, stopped at $(stopped_at back)"
+# The move back is a new move from B's sealed arrival; it stopped at complete and says only that (#470).
+back_lines=$(jq -er '.messages[]' "$private/back.json") || die "the cut move back reported no messages"
+[ "$back_lines" = "stopped at: complete; run kedgr migrate again to finish" ] ||
+  die "the cut move back reported: $back_lines"
 attempt2=$(handoff "$ip_a" | jq -er 'select(.phase == "arrived" and .completed) | .attempt') || die "A did not seal the move back"
 [ "$attempt2" != "$attempt1" ] || die "the move back reused the first attempt"
 on "$cfg_a" key rotate >/dev/null

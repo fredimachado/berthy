@@ -698,18 +698,77 @@ func TestMigrateFinishesUnsealedArrivalWithSourceGone(t *testing.T) {
 	}
 }
 
-// A new move from a sealed arrival says that the server it came from may not have been told (A8-20, A8-22).
+// A new move from a sealed arrival says nothing of the earlier move: the CLI cannot know whether its source was told,
+// and row 0 alone prints that line (#470).
 func TestNewMoveFromSealedArrival(t *testing.T) {
-	h := newMoveHarness(t)
-	h.src.row.Phase, h.src.row.Side, h.src.row.Attempt, h.src.row.From, h.src.row.To = "arrived", "target", otherAttempt, addrA, h.src.addr()
-	h.src.row.Completed = true
-	m := h.newRun(false, false)
-	if !m.run(context.Background()) {
-		t.Fatalf("run failed: %s %v", h.stepLine(), m.lines)
-	}
-	h.assertMoved()
-	if want := []string{migrateRowZeroLine, migrateNextSteps, migrateStatefulLine + "db"}; !slices.Equal(m.lines, want) {
-		t.Fatalf("lines = %q", m.lines)
+	for _, tc := range []struct {
+		name  string
+		edit  func(h *moveHarness)
+		dry   bool
+		ok    bool
+		check func(t *testing.T, h *moveHarness, m *migrateRun)
+		lines []string
+	}{
+		{
+			name: "finished",
+			ok:   true,
+			check: func(t *testing.T, h *moveHarness, m *migrateRun) {
+				h.assertMoved()
+			},
+			lines: []string{migrateNextSteps, migrateStatefulLine + "db"},
+		},
+		{
+			name: "restored before the fence",
+			edit: func(h *moveHarness) { h.failVolume = true },
+			check: func(t *testing.T, h *moveHarness, m *migrateRun) {
+				if m.stoppedAt != "volumes" {
+					t.Fatalf("stoppedAt = %q, want volumes", m.stoppedAt)
+				}
+			},
+			lines: []string{migrateRestored, migrateStatefulLine + "db"},
+		},
+		{
+			name: "stopped after the fence",
+			edit: func(h *moveHarness) { h.src.drop = "POST handoff/complete" },
+			check: func(t *testing.T, h *moveHarness, m *migrateRun) {
+				if m.stoppedAt != "complete" {
+					t.Fatalf("stoppedAt = %q, want complete", m.stoppedAt)
+				}
+			},
+			lines: []string{"stopped at: complete; " + migrateRunAgain},
+		},
+		{
+			name: "dry run",
+			dry:  true,
+			ok:   true,
+			check: func(t *testing.T, h *moveHarness, m *migrateRun) {
+				if n := len(posts(h.src)); n != 0 {
+					t.Fatalf("source posts = %q", posts(h.src))
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMoveHarness(t)
+			h.src.row.Phase, h.src.row.Side, h.src.row.Attempt, h.src.row.From, h.src.row.To = "arrived", "target", otherAttempt, addrA, h.src.addr()
+			h.src.row.Completed = true
+			if tc.edit != nil {
+				tc.edit(h)
+			}
+			m := h.newRun(false, tc.dry)
+			if got := m.run(context.Background()); got != tc.ok {
+				t.Fatalf("run = %v, want %v: %s %v", got, tc.ok, h.stepLine(), m.lines)
+			}
+			if slices.Contains(m.lines, migrateRowZeroLine) {
+				t.Fatalf("lines contain migrateRowZeroLine: %q", m.lines)
+			}
+			if !slices.Equal(m.lines, tc.lines) {
+				t.Fatalf("lines = %q, want %q", m.lines, tc.lines)
+			}
+			if tc.check != nil {
+				tc.check(t, h, m)
+			}
+		})
 	}
 }
 
