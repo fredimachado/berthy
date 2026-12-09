@@ -65,6 +65,12 @@ func (archiveServer) InspectContainerHealth(context.Context, string) (string, er
 func (h archiveServer) Version(context.Context) (engine.DaemonVersion, error) {
 	h.fakeArchiveEngine.mu.Lock()
 	defer h.fakeArchiveEngine.mu.Unlock()
+	switch {
+	case h.versionErr != nil:
+		return engine.DaemonVersion{}, h.versionErr
+	case h.noArch:
+		return engine.DaemonVersion{}, nil
+	}
 	arch := h.arch
 	if arch == "" {
 		arch = runtime.GOARCH
@@ -283,8 +289,10 @@ func TestBackupCleanupSweepsEveryHost(t *testing.T) {
 }
 
 // The helper image holds the agent's own binary, so a volume server whose Docker runs on another CPU architecture is
-// refused with a fixed text before any helper image, volume or container there: here an amd64 agent and an arm64 b.
-// Mixed architectures are not supported yet (4d review F5).
+// refused with a fixed text before any helper image, volume or container there: here an amd64 agent and an arm64 b. A
+// server whose Docker answers /version without an architecture, or fails the read with an answer, is refused the same
+// way with its own text: its architecture is unknown, so it is not treated as compatible. Mixed architectures are not
+// supported yet (4d review F5, review r2 F11).
 func TestBackupRefusesAServerOfAnotherArchitecture(t *testing.T) {
 	g := newBackupRig(t)
 	a, b := g.docker, newFakeArchiveEngine()
@@ -306,33 +314,48 @@ func TestBackupRefusesAServerOfAnotherArchitecture(t *testing.T) {
 	if run.Status != "succeeded" {
 		t.Fatalf("backup on an amd64 b: %+v", run)
 	}
-
-	b.mu.Lock()
-	b.arch = "arm64"
-	before, beforeC := len(b.archived), len(b.containers)
-	b.mu.Unlock()
-	asked := imported
-	const want = "server b runs a different CPU architecture; backups there are not supported yet"
-	w := g.call("POST", "/v1/projects/demo/environments/lab/backups/uploads/run", deployToken, "")
-	if w.Code == 202 || !strings.Contains(w.Body.String(), "backup uploads: "+want) {
-		t.Errorf("backup on an arm64 b: %d %s, want %q", w.Code, w.Body.String(), want)
-	}
 	var m manifest.Manifest
 	if err := json.Unmarshal([]byte(placed), &m); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.backups.Runner.Restore(context.Background(), m, run.Key, "restored-1", "op-1"); err == nil || err.Error() != want {
-		t.Errorf("restore on an arm64 b: %v, want %q", err, want)
-	}
-	if !deploy.PublicMessage(want) {
-		t.Errorf("%q is not a public refusal, so a restore operation would hide it", want)
-	}
-	restored := b.has("restored-1")
-	b.mu.Lock()
-	archived, containers := len(b.archived), len(b.containers)
-	b.mu.Unlock()
-	if imported != asked || archived != before || containers != beforeC || restored {
-		t.Errorf("a refused server got %d helper images, %d archives, %d containers, restored volume %t", imported-asked,
-			archived-before, containers-beforeC, restored)
+
+	for _, tc := range []struct {
+		name string
+		set  func(*fakeArchiveEngine)
+		want string
+	}{
+		{"an arm64 b", func(f *fakeArchiveEngine) { f.arch = "arm64" },
+			"server b runs a different CPU architecture; backups there are not supported yet"},
+		{"no architecture reported", func(f *fakeArchiveEngine) { f.noArch = true },
+			"server b did not report its CPU architecture"},
+		// A read that got an answer, here a proxy's 502, is not a transport fault: b answered, but not with its version.
+		{"a refused version read", func(f *fakeArchiveEngine) { f.versionErr = &engine.StatusError{Code: 502} },
+			"server b did not report its CPU architecture"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b.mu.Lock()
+			b.arch, b.noArch, b.versionErr = "amd64", false, nil
+			tc.set(b)
+			archived, containers, volumes := len(b.archived), b.n, b.createdVolumes
+			b.mu.Unlock()
+			asked := imported
+			w := g.call("POST", "/v1/projects/demo/environments/lab/backups/uploads/run", deployToken, "")
+			if w.Code == 202 || !strings.Contains(w.Body.String(), "backup uploads: "+tc.want) {
+				t.Errorf("backup: %d %s, want %q", w.Code, w.Body.String(), tc.want)
+			}
+			if err := g.backups.Runner.Restore(context.Background(), m, run.Key, "restored-1", "op-"+tc.name); err == nil || err.Error() != tc.want {
+				t.Errorf("restore: %v, want %q", err, tc.want)
+			}
+			if !deploy.PublicMessage(tc.want) {
+				t.Errorf("%q is not a public refusal, so a restore operation would hide it", tc.want)
+			}
+			restored := b.has("restored-1")
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if imported != asked || len(b.archived) != archived || b.n != containers || b.createdVolumes != volumes || restored {
+				t.Errorf("a refused server got %d helper images, %d archives, %d containers, %d volumes, restored volume %t",
+					imported-asked, len(b.archived)-archived, b.n-containers, b.createdVolumes-volumes, restored)
+			}
+		})
 	}
 }

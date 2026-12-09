@@ -97,6 +97,10 @@ type fakeArchiveEngine struct {
 	removedC    []string
 	n           int
 	arch        string // the CPU architecture the server's Docker reports; the agent's own when empty
+	noArch      bool   // the server's Docker answers /version without an architecture
+	versionErr  error  // what a /version read of the server's Docker fails with, if set
+	// createdVolumes counts CreateVolume calls, which a removal afterwards does not undo.
+	createdVolumes int
 }
 
 func (f *fakeArchiveEngine) unblock() {
@@ -201,6 +205,7 @@ func (f *fakeArchiveEngine) CreateVolume(_ context.Context, name string, _ map[s
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.volumes[name] = ""
+	f.createdVolumes++
 	return nil
 }
 func (f *fakeArchiveEngine) RemoveVolume(_ context.Context, name string) error {
