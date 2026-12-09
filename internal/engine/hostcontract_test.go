@@ -531,8 +531,46 @@ func containerSteps() []contractStep {
 			if out, err := c.h.ContainerLogs(c.ctx, c.run); err != nil || !bytes.Contains(out, []byte("out-line")) {
 				t.Errorf("ContainerLogs = %q, %v", out, err)
 			}
+			c.followSilent(t)
 		}},
 	}
+}
+
+// followSilent follows the logs of a container that prints nothing. Docker answers the request before any output, so the
+// Open returns at once: a Host whose wait for the answer is bounded (a remote one, at the node's header timeout) does not
+// cut the follow of a quiet container. The raw request checks the daemon itself; both log when the answer came.
+func (c *contract) followSilent(t *testing.T) {
+	t.Helper()
+	id, err := c.h.CreateContainer(c.ctx, c.project+"-silent", c.spec(t, []string{"sleep", "600"}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.h.StartContainer(c.ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(c.ctx)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://docker/v1.44/containers/"+id+"/logs?follow=1&stdout=1&stderr=1&tail=0", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := time.Now()
+	resp, err := c.docker.c.Do(req)
+	if err != nil {
+		t.Fatalf("raw follow of a silent container: %v", err)
+	}
+	t.Logf("the daemon answered a follow of a silent container after %v with %d", time.Since(asked), resp.StatusCode)
+	resp.Body.Close() //nolint:errcheck // The status was all the check needed.
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("raw follow of a silent container: %d", resp.StatusCode)
+	}
+	asked = time.Now()
+	follow, _, err := c.h.Open(ctx, id, logs.OpenOptions{Tail: 0, Follow: true})
+	if err != nil {
+		t.Fatalf("Open with follow of a silent container: %v", err)
+	}
+	t.Logf("Open with follow of a silent container returned after %v", time.Since(asked))
+	follow.Close() //nolint:errcheck // Open's answer was all the check needed.
 }
 
 // readUntil reads r until what it read holds want, and answers what it read. A stream that ends first is an error.
