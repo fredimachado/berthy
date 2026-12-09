@@ -164,7 +164,7 @@ func (c *Controller) runRun(ctx context.Context, op state.Operation, actor Actor
 		defer done()
 		c.dropReservation(capCtx, reserved)
 	}()
-	h, err := c.oneOffHost(ctx, p, t.Role, t.Volumes)
+	h, server, err := c.oneOffHost(ctx, p, t.Role, t.Volumes)
 	if err != nil {
 		return state.Outcome{State: "failed", Err: publicOr(err, errRunPrepare).Error()}
 	}
@@ -176,7 +176,7 @@ func (c *Controller) runRun(ctx context.Context, op state.Operation, actor Actor
 	if !ok {
 		return state.Outcome{State: "failed", Err: "secret redaction unavailable"}
 	}
-	_, runErr := c.runOneOff(ctx, op.ID, p, oneOff{Ordinal: runOrdinal, Kind: "run", Role: t.Role, Argv: req.Command, Timeout: t.Timeout, Resources: t.Limits, Volumes: t.Volumes, host: h})
+	_, runErr := c.runOneOff(ctx, op.ID, p, oneOff{Ordinal: runOrdinal, Kind: "run", Role: t.Role, Argv: req.Command, Timeout: t.Timeout, Resources: t.Limits, Volumes: t.Volumes, host: h, server: server})
 	container, exit, finished, err := c.runContainer(ctx, op.ID)
 	if err != nil {
 		return state.Outcome{State: "recovery_required", Err: "run journal requires recovery"}

@@ -386,13 +386,16 @@ func (c *Controller) captureRole(ctx context.Context, opID string, intent state.
 	return out, covered
 }
 
-// captureOneOff collects evidence for a failed or timed-out one-off container: its state, exit code, error and last lines
-// of output.
-func (c *Controller) captureOneOff(ctx context.Context, host Host, containerID, role string) Diagnostic {
+// captureOneOff collects evidence for a failed or timed-out one-off container on server's host: its state, exit code,
+// error and last lines of output. Any server but the agent's is read through remoteDiagnosis, as a task there is.
+func (c *Controller) captureOneOff(ctx context.Context, host Host, server, containerID, role string) Diagnostic {
 	d := Diagnostic{Kind: "oneoff", Name: role, Container: containerID, Captured: time.Now().UTC()}
 	de, ok := host.(diagnosticEngine)
 	if !ok || containerID == "" {
 		return d
+	}
+	if hs := c.hosts(); hs == nil || server != hs.AgentServer() {
+		de = remoteDiagnosis{de}
 	}
 	redact, redactable := c.redactor(ctx)
 	if !redactable {

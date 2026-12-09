@@ -76,7 +76,7 @@ func (c *Controller) runImageCommand(ctx context.Context, kind, name, id string,
 		defer done()
 		c.dropReservation(capCtx, reserved)
 	}()
-	h, err := c.oneOffHost(ctx, p, t.Role, t.Volumes)
+	h, _, err := c.oneOffHost(ctx, p, t.Role, t.Volumes)
 	if err != nil {
 		var r Refusal
 		if errors.As(err, &r) {

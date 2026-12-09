@@ -167,8 +167,10 @@ type oneOff struct {
 	Resources *manifest.Resources
 	// Volumes are the named volumes of the container, as the role writes them. Empty means none.
 	Volumes []string
-	// host is the Host of the server the container runs on. runOneOff finds it with oneOffHost when it is nil.
-	host Host
+	// host is the Host of the server the container runs on, and server its name. runOneOff finds both with oneOffHost
+	// when host is nil. A server other than the agent's, "" included, gets its diagnosis checked as a remote one's.
+	host   Host
+	server string
 }
 
 // runOneOff runs a command in a new container and waits for it. A cancel of the operation stops the container and ends the
@@ -178,11 +180,11 @@ func (c *Controller) runOneOff(parent context.Context, opID string, p preparedPl
 		return "", err
 	}
 	if o.host == nil {
-		h, err := c.oneOffHost(parent, p, o.Role, o.Volumes)
+		h, server, err := c.oneOffHost(parent, p, o.Role, o.Volumes)
 		if err != nil {
 			return "", err
 		}
-		o.host = h
+		o.host, o.server = h, server
 	}
 	v, err := c.runOneOffUntilDone(parent, opID, p, o)
 	if err != nil {
@@ -196,27 +198,27 @@ func (c *Controller) runOneOff(parent context.Context, opID string, p preparedPl
 // oneOffHost is the Host a one-off of the role runs on, roleHost's, with the volumes it mounts created there first when
 // that is a registered server. A one-off that mounts volumes first passes the deploy's data rules for its role (F2). A
 // hook or a migration has no role, so it runs where the app's placement says.
-func (c *Controller) oneOffHost(ctx context.Context, p preparedPlan, role string, mounts []string) (Host, error) {
+func (c *Controller) oneOffHost(ctx context.Context, p preparedPlan, role string, mounts []string) (Host, string, error) {
 	m, app := p.Request.Manifest, p.Request.App
 	volumes := make([]string, 0, len(mounts))
 	for _, raw := range mounts {
 		mount, err := manifest.ParseMount(raw)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		volumes = append(volumes, mount.Source)
 	}
 	if err := c.dataStays(ctx, m, app, m.RoleWhere(app, role), volumes); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	h, server, err := c.roleHost(ctx, m, app, role)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err := c.ensureVolumes(ctx, h, server, m, app, volumes); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return h, nil
+	return h, server, nil
 }
 
 // settleCancelled stops the interrupted command, removes a pre-deploy hook's container, and journals the step as finished.
@@ -348,14 +350,14 @@ func (c *Controller) runOneOffUntilDone(parent context.Context, opID string, p p
 		return "", ErrOneOffUncertain
 	}
 	if err = e.StartContainer(ctx, id); err != nil {
-		return "", c.uncertainOneOff(parent, ctx, o.host, err, id, kind, ordinal, timeout)
+		return "", c.uncertainOneOff(parent, ctx, o.host, o.server, err, id, kind, ordinal, timeout)
 	}
 	if err = c.Store.MarkStep(ctx, opID, ordinal, "started", receipt); err != nil {
 		return "", ErrOneOffUncertain
 	}
 	exit, err := e.WaitContainer(ctx, id)
 	if err != nil {
-		return "", c.uncertainOneOff(parent, ctx, o.host, err, id, kind, ordinal, timeout)
+		return "", c.uncertainOneOff(parent, ctx, o.host, o.server, err, id, kind, ordinal, timeout)
 	}
 	receipt, _ = json.Marshal(struct { //nolint:errcheck // The receipt contains only strings and an integer.
 		ID   string `json:"id"`
@@ -367,7 +369,7 @@ func (c *Controller) runOneOffUntilDone(parent context.Context, opID string, p p
 	if exit != 0 {
 		// The evidence is read now: nothing removes the container, but the next steps of the operation may.
 		capCtx, cancelCapture := captureContext(parent)
-		d := c.captureOneOff(capCtx, o.host, id, kind)
+		d := c.captureOneOff(capCtx, o.host, o.server, id, kind)
 		cancelCapture()
 		d.Index = commandIndex(kind, ordinal)
 		if d.ExitCode == nil {
@@ -448,10 +450,10 @@ func (p preparedPlan) oneOffSpec(argv []string, role string, limits *manifest.Re
 
 // uncertainOneOff is the error of a one-off whose outcome is unknown, such as one that ran past its time limit. It carries
 // what the container shows so far and leaves the container alone: recovery stops it.
-func (c *Controller) uncertainOneOff(parent, ctx context.Context, host Host, cause error, id, kind string, ordinal int, timeout time.Duration) error {
+func (c *Controller) uncertainOneOff(parent, ctx context.Context, host Host, server string, cause error, id, kind string, ordinal int, timeout time.Duration) error {
 	capCtx, cancel := captureContext(parent)
 	defer cancel()
-	d := c.captureOneOff(capCtx, host, id, kind)
+	d := c.captureOneOff(capCtx, host, server, id, kind)
 	d.Index = commandIndex(kind, ordinal)
 	if errors.Is(cause, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		addNote(&d, errTimedOut+" after "+timeout.String())
