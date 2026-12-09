@@ -12,8 +12,11 @@
 ## Before and after a push
 
 - Require the `CI result` check in branch protection; it includes all selected CI jobs.
-- CI runs the e2e harness in shards for relevant changes on ready (non-draft)
-  pull requests and on every push to `main`.
+- CI runs the e2e smoke subset in two shards for relevant changes on ready
+  (non-draft) pull requests and on every push to `main`.
+- The full suite runs in six shards nightly at 03:00 UTC on `main` and before
+  a release. Add `full-e2e` to a ready pull request for a full run, or dispatch
+  `ci.yml` with scope `full` (the default). Dispatch with `smoke` for smoke only.
 
 - Before committing, run `go test ./...` for the whole module, not only the
   packages you touched; guard tests in one package check code in others (for
