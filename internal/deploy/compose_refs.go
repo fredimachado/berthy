@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -117,45 +118,54 @@ func composeRefsOverride(cfg composeConfigFile, containers []engine.ComposeConta
 // one `compose config --hash` run over the staged files and the override. It returns nil when no service needs it, and
 // when the run fails or its output is not exactly one valid hash for each of those services. A service with references
 // that has no hash here is unresolved, and the plan recreates its existing containers rather than keep them on a guess.
-func (c *Controller) composeRefHashes(ctx context.Context, site composeHost, project, dir string, files []string, cfg composeConfigFile, containers []engine.ComposeContainer) map[string]string {
+//
+// A fault of site, the app's server, is returned as site.fault classifies it: the plan is refused with the server's text,
+// never planned as a recreate.
+func (c *Controller) composeRefHashes(ctx context.Context, site composeSite, project, dir string, files []string, cfg composeConfigFile, containers []engine.ComposeContainer) (map[string]string, error) {
 	override, names := composeRefsOverride(cfg, containers)
 	if len(names) == 0 {
-		return nil
+		return nil, nil
 	}
-	hashes, ok := c.readRefHashes(ctx, site, project, dir, files, override, names)
-	if !ok {
+	hashes, err := c.readRefHashes(ctx, site, project, dir, files, override, names)
+	if f := site.fault(err); f != nil {
+		return nil, f
+	}
+	if err != nil {
 		logctx.From(ctx, c.Log).WarnContext(ctx, "compose reference hashes unavailable; existing services with references plan recreate")
-		return nil
+		return nil, nil
 	}
-	return hashes
+	return hashes, nil
 }
+
+// errRefHashes is reference hashes readRefHashes could not read for a reason other than the run's error.
+var errRefHashes = errors.New("compose reference hashes unavailable")
 
 // readRefHashes writes override into a private temporary directory, which it removes after the run, and reads the
 // hashes of names with it, after files.
-func (c *Controller) readRefHashes(ctx context.Context, site composeHost, project, dir string, files []string, override []byte, names []string) (map[string]string, bool) {
+func (c *Controller) readRefHashes(ctx context.Context, site composeHost, project, dir string, files []string, override []byte, names []string) (map[string]string, error) {
 	tmp, err := c.newComposeDir(".refs-")
 	if err != nil {
-		return nil, false
+		return nil, errRefHashes
 	}
 	defer c.cleanupCompose(ctx, tmp)
 	file := filepath.Join(tmp, "refs.yaml")
 	if os.WriteFile(file, override, 0600) != nil {
-		return nil, false
+		return nil, errRefHashes
 	}
 	out, _, err := site.RunCompose(ctx, engine.ComposeRun{Project: project, Dir: dir, Files: append(slices.Clone(files), file), Command: engine.ComposeHash{Services: names}})
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	hashes, err := composeHashes(out)
 	if err != nil || len(hashes) != len(names) {
-		return nil, false
+		return nil, errRefHashes
 	}
 	for _, name := range names {
 		if !composeConfigHash.MatchString(hashes[name]) {
-			return nil, false
+			return nil, errRefHashes
 		}
 	}
-	return hashes, true
+	return hashes, nil
 }
 
 // composeConfigHash matches the config hash Compose computes (ServiceHash, the same in v2.39.4 and v5.5.1): a SHA-256 digest

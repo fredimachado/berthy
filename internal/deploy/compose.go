@@ -716,7 +716,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	// --no-env-resolution keeps env_file in the output; config --hash still resolves env files, so a missing one fails here.
 	out, _, err := site.RunCompose(ctx, engine.ComposeRun{Project: project, Dir: dir, Files: files, Command: engine.ComposeConfig{}})
 	if err != nil {
-		return composeChecked{}, errComposeConfig
+		return composeChecked{}, site.failure(err, errComposeConfig)
 	}
 	var cfg composeConfigFile
 	if json.Unmarshal(out, &cfg) != nil || len(cfg.Services) == 0 {
@@ -744,7 +744,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	check = "compose configuration hashes"
 	hashOut, _, err := site.RunCompose(ctx, engine.ComposeRun{Project: project, Dir: dir, Files: files, Command: engine.ComposeHash{}})
 	if err != nil {
-		return composeChecked{}, errComposeConfig
+		return composeChecked{}, site.failure(err, errComposeConfig)
 	}
 	hashes, err := composeHashes(hashOut)
 	if err != nil {
@@ -766,7 +766,10 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		return composeChecked{}, site.failure(err, errComposePlan)
 	}
 	// From here on, a service with references has the hash Compose writes for it, or is unresolved.
-	refHashes := c.composeRefHashes(ctx, site, project, dir, files, cfg, containers)
+	refHashes, err := c.composeRefHashes(ctx, site, project, dir, files, cfg, containers)
+	if err != nil {
+		return composeChecked{}, err
+	}
 	unresolved := map[string]bool{}
 	for name, svc := range cfg.Services {
 		if hash, ok := refHashes[name]; ok {
@@ -951,7 +954,7 @@ func (c *Controller) runComposeRestart(ctx context.Context, m manifest.Manifest,
 	rctx, cancel := context.WithTimeout(ctx, composeRestartLimit)
 	defer cancel()
 	if _, _, err := site.RunCompose(rctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposeRestart{}}); err != nil {
-		return failedWith(errComposeRestart)
+		return failedWith(site.failure(err, errComposeRestart))
 	}
 	return state.Outcome{State: "succeeded"}
 }
@@ -1247,6 +1250,9 @@ type composeObservation struct {
 	replica    api.Replica
 	failure    string
 	incomplete bool
+	// err is the container inspect's error, which the wait classifies with its site: a server that gave no answer fails
+	// the wait with its text, and only container state Docker did report can be incomplete.
+	err error
 }
 
 type composeInspector interface {
@@ -1265,7 +1271,7 @@ func (c *Controller) observeCompose(ctx context.Context, host Host, services map
 	return observations
 }
 
-func (c *Controller) observeComposeContainer(ctx context.Context, host Host, inspector composeInspector, name string, ps api.Replica, upStarted time.Time) composeObservation {
+func (c *Controller) observeComposeContainer(ctx context.Context, host Host, inspector composeInspector, name string, ps api.Replica, upStarted time.Time) (observed composeObservation) {
 	if failure := composeContainerFailure(name, ps); failure != "" {
 		return composeObservation{replica: ps, failure: failure}
 	}
@@ -1277,6 +1283,8 @@ func (c *Controller) observeComposeContainer(ctx context.Context, host Host, ins
 		if err != nil || live.ID != id {
 			live = engine.ContainerSnapshot{}
 		}
+		// The wait classifies the inspect's error with its site (observedFault).
+		defer func() { observed.err = err }()
 	}
 	current := ps
 	if live.ID != "" {
@@ -1453,7 +1461,11 @@ func (c *Controller) waitComposeOn(ctx context.Context, site composeSite, projec
 					}
 				}
 			}
-			ready, pending, failure := composeVerdict(c.observeCompose(wctx, site.host, services, upStarted))
+			observed := c.observeCompose(wctx, site.host, services, upStarted)
+			if f := observedFault(site, observed); f != nil {
+				return f
+			}
+			ready, pending, failure := composeVerdict(observed)
 			if failure != "" {
 				return Refusal(failure)
 			}
@@ -1494,6 +1506,18 @@ func (c *Controller) waitComposeOn(ctx context.Context, site composeSite, projec
 		return errComposeUp
 	}
 	return timeout
+}
+
+// observedFault is the first fault of site among the inspects of observed, in service name order, or nil.
+func observedFault(site composeSite, observed map[string][]composeObservation) error {
+	for _, name := range sortedKeys(observed) {
+		for _, obs := range observed[name] {
+			if f := site.fault(obs.err); f != nil {
+				return f
+			}
+		}
+	}
+	return nil
 }
 
 // replaceProjectDir moves the staged files into the project's directory. The new contents are written beside it first.
@@ -1606,7 +1630,7 @@ func (c *Controller) composeNamesAtWithLabels(ctx context.Context, dir, project 
 	}
 	out, _, err := site.RunCompose(ctx, engine.ComposeRun{Project: project, Dir: dir, Command: engine.ComposeConfig{}})
 	if err != nil {
-		return nil, nil, errComposeConfig
+		return nil, nil, site.failure(err, errComposeConfig)
 	}
 	var cfg composeConfigFile
 	if json.Unmarshal(out, &cfg) != nil {

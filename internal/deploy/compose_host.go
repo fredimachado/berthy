@@ -82,11 +82,23 @@ func (c *Controller) agentSite(project string) composeSite {
 // server unreachable, with its ServerError text; anything else is nil, for the caller's own failure. A call on another
 // server never falls back to the agent's.
 func (s composeSite) fault(err error) error {
-	if s.remote && errors.Is(err, engine.ErrTransport) {
-		return serverRefusal(&engine.ServerError{Server: s.server, Fault: engine.ServerUnreachable})
+	var classified siteFault
+	switch {
+	case errors.As(err, &classified):
+		return classified
+	case s.remote && errors.Is(err, engine.ErrTransport):
+		return siteFault{serverRefusal(&engine.ServerError{Server: s.server, Fault: engine.ServerUnreachable})}
 	}
 	return nil
 }
+
+// siteFault is a registered server's transport fault as fault classifies it: the server's refusal, which a caller
+// carries out as it is (errors.As finds its Refusal), and which fault passes through when it meets it again, however many
+// helpers it crossed. Every Compose command and Docker read of a site goes through fault or failure, so a fault on the
+// app's server is classified in that one place and never turns into another step's fixed text (4d review F8).
+type siteFault struct{ error }
+
+func (f siteFault) Unwrap() error { return f.error }
 
 // failure is s.fault(err), or fallback when err is no fault of the server.
 func (s composeSite) failure(err, fallback error) error {

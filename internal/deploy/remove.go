@@ -768,8 +768,8 @@ func (c *Controller) composeDownWithTargets(ctx context.Context, site composeSit
 	}
 	if _, err := os.Stat(c.composeDir(project)); err == nil {
 		names, err := c.composeNamesOn(ctx, site, c.composeDir(project), project)
-		if site.fault(err) != nil {
-			return err
+		if f := site.fault(err); f != nil {
+			return f
 		}
 		if err != nil && volumes && c.Foreign != nil {
 			return err

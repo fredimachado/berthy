@@ -23,13 +23,27 @@ import (
 type composeCalls struct {
 	mu   sync.Mutex
 	runs []string
-	// reads are the Docker reads of readsHost, and failing the ones it answers with no answer.
+	// reads are the Docker reads of readsHost, and failing the reads and Compose commands it answers with no answer.
+	// faults counts down the calls of the same kind that get no answer before the server answers again.
 	reads   []string
 	failing map[string]bool
+	faults  map[string]int
 	dirs    map[string][]string // the run's Dir by command, for each server
 	// deployed holds each server that keeps the project's directory, as a kedgr node does: from an up until a down
 	// --volumes or a forget down that succeeds.
 	deployed map[string]bool
+}
+
+// fail reports whether call, "SERVER METHOD" or "SERVER COMMAND", gets no answer, and counts it. c.mu is held.
+func (c *composeCalls) fail(call string) bool {
+	if c.failing[call] {
+		return true
+	}
+	if c.faults[call] > 0 {
+		c.faults[call]--
+		return true
+	}
+	return false
 }
 
 func (c *composeCalls) taken() []string {
@@ -287,7 +301,7 @@ func (h readsHost) read(method string) error {
 	h.calls.mu.Lock()
 	defer h.calls.mu.Unlock()
 	h.calls.reads = append(h.calls.reads, h.server+" "+method)
-	if h.calls.failing[h.server+" "+method] {
+	if h.calls.fail(h.server + " " + method) {
 		return fmt.Errorf("no answer: %w", engine.ErrTransport)
 	}
 	return nil
@@ -321,19 +335,27 @@ func (h readsHost) InspectContainer(ctx context.Context, id string) (engine.Cont
 	return h.composeDocker.InspectContainer(ctx, id)
 }
 
+// RunCompose runs r on the server, unless the command gets no answer: a ps counts as a read, and any other command that
+// fails is still recorded as run, for the server may have run it.
 func (h readsHost) RunCompose(ctx context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
-	switch r.Command.(type) {
-	case engine.ComposePS:
+	if _, ok := r.Command.(engine.ComposePS); ok {
 		if err := h.read("ps"); err != nil {
 			return nil, nil, err
 		}
-	case engine.ComposeDown:
-		if h.calls.failing[h.server+" down"] {
-			h.calls.mu.Lock()
-			h.calls.runs = append(h.calls.runs, h.server+" down")
-			h.calls.mu.Unlock()
-			return nil, nil, fmt.Errorf("no answer: %w", engine.ErrTransport)
-		}
+		return h.networkHost.RunCompose(ctx, r)
+	}
+	command := r.Args()[0]
+	if command == "config" && slices.Contains(r.Args(), "--hash") {
+		command = "hash"
+	}
+	h.calls.mu.Lock()
+	lost := h.calls.fail(h.server + " " + command)
+	if lost {
+		h.calls.runs = append(h.calls.runs, h.server+" "+command)
+	}
+	h.calls.mu.Unlock()
+	if lost {
+		return nil, nil, fmt.Errorf("no answer: %w", engine.ErrTransport)
 	}
 	return h.networkHost.RunCompose(ctx, r)
 }
