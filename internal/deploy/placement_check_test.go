@@ -147,12 +147,12 @@ func onLabels(l map[string]string) *manifest.Placement {
 }
 
 // deployPlaced plans, then runs, a deploy of m. Both answer the same refusal, or both pass.
-func deployPlaced(t *testing.T, c *Controller, id string, m manifest.Manifest) (planErr error, op string, opErr string) {
+func deployPlaced(t *testing.T, c *Controller, id string, m manifest.Manifest) (op, opErr string, planErr error) {
 	t.Helper()
 	req := Request{DeployRequest: api.DeployRequest{RequestID: id, App: "web", Version: "sha256:" + strings.Repeat("b", 64), Manifest: m}}
 	_, planErr = c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, req)
 	got := runBound(t, c.Store, c, req)
-	return planErr, got.State, got.Err
+	return got.State, got.Err, planErr
 }
 
 // The placement check refuses a deploy before it changes anything: no service is created or updated, no image is pulled
@@ -177,7 +177,7 @@ func TestPlacementCheckRefusesBeforeAnyChange(t *testing.T) {
 			if tc.fault != nil {
 				hs.faults["b"] = tc.fault
 			}
-			planErr, state, opErr := deployPlaced(t, c, "refused", tc.m)
+			state, opErr, planErr := deployPlaced(t, c, "refused", tc.m)
 			if planErr == nil || planErr.Error() != tc.refuse || !PublicMessage(tc.refuse) {
 				t.Errorf("plan: %v, want %q", planErr, tc.refuse)
 			}
@@ -191,7 +191,7 @@ func TestPlacementCheckRefusesBeforeAnyChange(t *testing.T) {
 	}
 	// A placement the cluster can meet passes, and its service is constrained to it.
 	c, e, _ := placementCluster(t)
-	if planErr, state, opErr := deployPlaced(t, c, "placed", placedManifest(onServer("b"), true, "data:/data")); planErr != nil || state != "succeeded" {
+	if state, opErr, planErr := deployPlaced(t, c, "placed", placedManifest(onServer("b"), true, "data:/data")); planErr != nil || state != "succeeded" {
 		t.Fatalf("plan %v, deploy %s %q", planErr, state, opErr)
 	}
 	if !strings.Contains(string(e.spec), `"Constraints":["node.labels.kedgr.server==b"]`) {
@@ -206,7 +206,7 @@ func TestRollbackToLegacyDataIsRefusedInSeveralNodes(t *testing.T) {
 	const refuse = "app web has data and must name its server in a cluster of several servers"
 	c, e, _ := placementCluster(t)
 	e.nodes = e.nodes[:1]
-	if planErr, state, opErr := deployPlaced(t, c, "legacy", placedManifest(nil, false, "data:/data")); planErr != nil || state != "succeeded" {
+	if state, opErr, planErr := deployPlaced(t, c, "legacy", placedManifest(nil, false, "data:/data")); planErr != nil || state != "succeeded" {
 		t.Fatalf("legacy release: plan %v, deploy %s %q", planErr, state, opErr)
 	}
 	req := Request{DeployRequest: api.DeployRequest{RequestID: "pinned", App: "web", Version: "sha256:" + strings.Repeat("c", 64), Manifest: placedManifest(onServer("a"), true, "data:/data")}}
@@ -241,7 +241,7 @@ func TestPlacementCheckIgnoresDrainedNodes(t *testing.T) {
 	} {
 		c, e, _ := placementCluster(t)
 		e.nodes[1].Availability, e.nodes[1].State = tc.availability, tc.state
-		planErr, state, opErr := deployPlaced(t, c, "drained", placedManifest(onServer("b"), true))
+		state, opErr, planErr := deployPlaced(t, c, "drained", placedManifest(onServer("b"), true))
 		if tc.passes != (planErr == nil && state == "succeeded") || !tc.passes && (planErr.Error() != refuse || opErr != refuse) {
 			t.Errorf("%s/%s: plan %v, deploy %s %q", tc.availability, tc.state, planErr, state, opErr)
 		}

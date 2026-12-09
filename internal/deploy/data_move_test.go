@@ -51,7 +51,7 @@ func TestDataDoesNotMove(t *testing.T) {
 			for s, err := range tc.fault {
 				hs.faults[s] = err
 			}
-			planErr, state, opErr := deployPlaced(t, c, "placed", placedManifest(onServer("b"), true, tc.volume))
+			state, opErr, planErr := deployPlaced(t, c, "placed", placedManifest(onServer("b"), true, tc.volume))
 			if tc.refuse == "" {
 				if planErr != nil || state != "succeeded" {
 					t.Fatalf("plan %v, deploy %s %q, want it to pass", planErr, state, opErr)
@@ -74,7 +74,7 @@ func TestDataDoesNotMove(t *testing.T) {
 		c, e, hs := placementCluster(t)
 		e.nodes = e.nodes[:1]
 		hs.volumes = map[string]map[string]string{"b": {"proj-test_data": "yes"}}
-		if planErr, state, opErr := deployPlaced(t, c, "one", placedManifest(onServer("a"), true, "data:/data")); planErr != nil || state != "succeeded" {
+		if state, opErr, planErr := deployPlaced(t, c, "one", placedManifest(onServer("a"), true, "data:/data")); planErr != nil || state != "succeeded" {
 			t.Fatalf("plan %v, deploy %s %q", planErr, state, opErr)
 		}
 		if len(e.volumeQueries) != 0 {
@@ -121,7 +121,7 @@ func TestPlanWithPlacementIsByteIdentical(t *testing.T) {
 			e.nodes[i].ID = id
 		}
 	}
-	if planErr, state, opErr := deployPlaced(t, c, "first", placedManifest(onServer("a"), true)); planErr != nil || state != "succeeded" {
+	if state, opErr, planErr := deployPlaced(t, c, "first", placedManifest(onServer("a"), true)); planErr != nil || state != "succeeded" {
 		t.Fatalf("first release: plan %v, deploy %s %q", planErr, state, opErr)
 	}
 	req := Request{DeployRequest: api.DeployRequest{RequestID: "moved", App: "web", Version: "sha256:" + strings.Repeat("c", 64), Manifest: placedManifest(onLabels(map[string]string{"tier": "db"}), true), DryRun: true}}
