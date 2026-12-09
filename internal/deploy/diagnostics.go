@@ -187,7 +187,7 @@ func (c *Controller) captureRollout(ctx context.Context, opID string, work []rol
 }
 
 // taskDiagnosticHost answers the server of a task, the host that reads its evidence there, or the note that says why
-// there is none.
+// there is none. A task without a container has no evidence to read: it gets its server only.
 type taskDiagnosticHost func(ctx context.Context, t engine.ServiceTask) (server string, de diagnosticEngine, note string)
 
 // taskDiagnosticHosts reads each task's evidence on the server that runs it. It looks each server's host up once for one
@@ -207,6 +207,9 @@ func (c *Controller) taskDiagnosticHosts() taskDiagnosticHost {
 		server, err := hs.ServerOf(ctx, t.NodeID)
 		if err != nil {
 			return "", nil, "container unavailable"
+		}
+		if t.ContainerID == "" {
+			return server, nil, ""
 		}
 		f, ok := servers[server]
 		if !ok {
@@ -289,16 +292,19 @@ func (c *Controller) captureRole(ctx context.Context, opID string, intent state.
 			d.ExitCode = &code
 		}
 		var notes []string
-		if t.ContainerID != "" {
+		// Every placed task names its server, even one rejected before it had a container; only a container is read.
+		if t.NodeID != "" || t.ContainerID != "" {
 			server, de, note := hostOf(ctx, t)
 			d.Server = server
-			if de != nil {
+			switch {
+			case t.ContainerID == "":
+			case de != nil:
 				healthy, inspectNote := inspectInto(ctx, de, &d, redact)
 				if uptime == 0 && t.State == "running" && healthy {
 					continue
 				}
 				notes = []string{inspectNote, logsInto(ctx, de, &d, redact, redactable)}
-			} else {
+			default:
 				notes = []string{note}
 			}
 		}

@@ -89,3 +89,20 @@ func TestDiagnosticsReadEachTaskOnItsServer(t *testing.T) {
 		t.Errorf("the task on unreachable c: %+v, notes %q", unreachable, unreachable.notes)
 	}
 }
+
+// A task Swarm rejected on a node before it made a container still names that node's server. With no container there
+// is nothing to inspect or tail, so the server gets no read.
+func TestDiagnosticsNameTheServerOfATaskWithoutAContainer(t *testing.T) {
+	gen := map[string]string{"kedgr.operation": "op1"}
+	hosts := diagServers{a: diagServer{&serverHost{name: "a"}}, b: diagServer{&serverHost{name: "b"}}}
+	c := &Controller{Store: openStore(t), Environment: "stage", Hosts: hosts, Engine: taskCluster{tasks: []engine.ServiceTask{
+		{ID: "t-b", ServiceID: "id", NodeID: "n2", State: "rejected", Message: "no suitable node", Labels: gen},
+	}}}
+	out, _ := c.captureRollout(context.Background(), "op1", []roleWork{{intent: state.Intent{Role: "web", Name: "app-web", ServiceID: "id"}}})
+	if len(out) != 1 || out[0].TaskID != "t-b" || out[0].Server != "b" || out[0].Error != "no suitable node" || len(out[0].notes) != 0 {
+		t.Fatalf("diagnostics %+v, want the rejected task on b with its Swarm message and no capture note", out)
+	}
+	if got := hosts.b.callList() + hosts.a.callList(); got != "" {
+		t.Errorf("a server was asked: %q", got)
+	}
+}
