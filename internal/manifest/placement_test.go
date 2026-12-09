@@ -294,6 +294,43 @@ func TestDataNamesOneServer(t *testing.T) {
 	}
 }
 
+// A volume lives on one server, so every role that mounts it, in one app or several, runs on that server. The problem is
+// reported once, at the later role in sorted order, naming the first.
+func TestOneVolumeOneServer(t *testing.T) {
+	role := func(name, server, volume string) string {
+		s := "      " + name + ":\n        command: [\"serve\"]\n        volumes: [\"" + volume + ":/data\"]\n"
+		if server != "" {
+			s += "        placement:\n          server: " + server + "\n"
+		}
+		return s
+	}
+	app := func(name string, roles ...string) string {
+		return "  " + name + ":\n    kind: image\n    image: ghcr.io/acme/" + name + "\n    roles:\n" + strings.Join(roles, "")
+	}
+	const elsewhere = "volume data is also mounted by apps.api.roles.a-web, which is placed elsewhere"
+	checkShapes(t, []placementShape{
+		{name: "one server for both roles", body: "apps:\n" + app("api", role("a-web", "a", "data"), role("b-worker", "a", "data"))},
+		{name: "other volumes", body: "apps:\n" + app("api", role("a-web", "a", "data"), role("b-worker", "b", "cache"))},
+		{"two roles of one app", "apps:\n" + app("api", role("a-web", "a", "data"), role("b-worker", "b", "data")), "apps.api.roles.b-worker.placement", elsewhere},
+		{"two apps", "apps:\n" + app("api", role("a-web", "a", "data")) + app("jobs", role("run", "b", "data")), "apps.jobs.roles.run.placement", elsewhere},
+		{"a role anywhere is reported for its data only", "apps:\n" + app("api", role("a-web", "a", "data"), role("b-worker", "", "data")), "apps.api.roles.b-worker.placement", "an app with data must name its server when the manifest lists several servers"},
+		{"three roles, two elsewhere", "apps:\n" + app("api", role("a-web", "a", "data"), role("b-worker", "a", "data"), role("c-cron", "b", "data")), "apps.api.roles.c-cron.placement", elsewhere},
+	})
+	one := "project: demo\nnetwork: demo\n"
+	for _, body := range []string{
+		"apps:\n" + app("api", role("a-web", "", "data"), role("b-worker", "", "data")),
+		"apps:\n" + app("api", role("a-web", "", "data")) + app("jobs", role("run", "", "data")),
+	} {
+		m, err := decodeDoc(yamlDoc(t, one+body))
+		if err != nil {
+			t.Fatalf("roles anywhere: %v", err)
+		}
+		if w, ok := m.VolumeWhere("data"); !ok || !SameWhere(w, Anywhere{}) {
+			t.Errorf("VolumeWhere(data) = %#v, %v; want Anywhere", w, ok)
+		}
+	}
+}
+
 // every_server runs one connector on each matching server, so it takes the place of replicas.
 func TestEveryServerReplacesReplicas(t *testing.T) {
 	checkShapes(t, []placementShape{

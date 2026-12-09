@@ -63,6 +63,7 @@ func (m *Manifest) Check() Problems {
 	if dependsOK {
 		m.checkDependsCycle(&p)
 	}
+	m.checkVolumeServers(&p)
 	m.checkJobs(&p)
 	m.checkDestinations(&p)
 	m.checkBackups(&p)

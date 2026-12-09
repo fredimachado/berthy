@@ -60,6 +60,52 @@ func (m *Manifest) checkRolePlacement(p *Problems, path string, a App, r Role) {
 	}
 }
 
+// checkVolumeServers checks that every image role that mounts a volume runs on the volume's one server: the first role in
+// sorted order that mounts it decides, and a later role placed elsewhere is reported once, at its placement. Only roles
+// pinned to one server are compared: with several servers checkRolePlacement reports any other, and with one server
+// every role runs on it. A role whose placement is wrong is reported there, not here.
+func (m *Manifest) checkVolumeServers(p *Problems) {
+	if len(m.Servers) < 2 {
+		return
+	}
+	type mount struct {
+		path  string
+		where Where
+	}
+	first := map[string]mount{}
+	for _, app := range sortedKeys(m.Apps) {
+		a := m.Apps[app]
+		if a.Kind != "image" || !ValidAppName(app) {
+			continue
+		}
+		for _, role := range sortedKeys(a.Roles) {
+			r := a.Roles[role]
+			placement := a.Placement
+			if r.Placement != nil {
+				placement = r.Placement
+			}
+			if !m.placementOK(placement) {
+				continue
+			}
+			w, path := placement.resolve(), join("apps", app)+".roles."+role
+			if _, one := w.(OnServer); !one {
+				continue
+			}
+			for _, v := range mountedVolumes(r) {
+				f, ok := first[v]
+				if !ok {
+					first[v] = mount{path: path, where: w}
+					continue
+				}
+				if !SameWhere(f.where, w) {
+					p.add(path+".placement", "%s.placement: volume %s is also mounted by %s, which is placed elsewhere", path, v, f.path)
+					break
+				}
+			}
+		}
+	}
+}
+
 // placementOK reports whether pl, which may be nil, passes checkPlacement.
 func (m *Manifest) placementOK(pl *Placement) bool {
 	var ps Problems
@@ -235,8 +281,9 @@ func (m *Manifest) ConnectorWhere() Where {
 	return (&Placement{Server: c.Server, Labels: c.Labels}).resolve()
 }
 
-// VolumeWhere is the resolved placement of every role, of any image app, that mounts the named volume; Validate guarantees
-// they agree. ok is false when no role mounts it.
+// VolumeWhere is the resolved placement of the first role, in sorted order, of any image app, that mounts the named volume.
+// With two or more servers Validate guarantees every such role agrees; with one, they all run on it. ok is false when no
+// role mounts it.
 func (m *Manifest) VolumeWhere(volume string) (w Where, ok bool) {
 	for _, app := range sortedKeys(m.Apps) {
 		a := m.Apps[app]
