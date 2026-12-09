@@ -47,6 +47,13 @@ func (w *shapeWalk) walk(n *yaml.Node, t reflect.Type, path, field, owner string
 		}
 		return
 	}
+	// YAML reads an unquoted 1 or true as a number or a boolean. A placement label value is a string, so its problem says
+	// to quote it rather than naming the decoder's types.
+	if (owner == "Placement" || owner == "ConnectorPlacement") && strings.HasSuffix(field, "placement.labels") &&
+		t.Kind() == reflect.String && n.Kind == yaml.ScalarNode && n.Tag != "!!str" {
+		w.shape(path, path+": label values are strings; quote it")
+		return
+	}
 	if value := mismatch(n, t); value != "" {
 		w.shape(path, (&json.UnmarshalTypeError{Value: value, Type: t, Struct: owner, Field: field}).Error())
 		return

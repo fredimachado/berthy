@@ -376,6 +376,7 @@ func TestPlacementLabels(t *testing.T) {
 		reserved = "label keys starting with kedgr. are reserved"
 		badKey   = "invalid label key"
 		badValue = "invalid label value"
+		unquoted = "label values are strings; quote it"
 	)
 	long := strings.Repeat("v", 128)
 	checkShapes(t, []placementShape{
@@ -394,5 +395,10 @@ func TestPlacementLabels(t *testing.T) {
 		{"role", imageApp("", "placement:\n  labels:\n    kedgr.role: a"), "apps.api.roles.web.placement.labels", reserved},
 		{"connector", connector("placement:\n  labels:\n    tier: \"\""), "ingress.cloudflare.placement.labels.tier", badValue},
 		{"connector every server", connector("placement:\n  every_server: true\n  labels:\n    Tier: a"), "ingress.cloudflare.placement.labels", badKey},
+		// YAML reads an unquoted 1 or true as a number or a boolean, so a label value is quoted.
+		{name: "quoted number", body: imageApp("placement:\n  labels:\n    rack: \"1\"", "")},
+		{"unquoted number", imageApp("placement:\n  labels:\n    rack: 1", ""), "apps.api.placement.labels.rack", unquoted},
+		{"unquoted boolean", imageApp("", "placement:\n  labels:\n    gpu: true"), "apps.api.roles.web.placement.labels.gpu", unquoted},
+		{"unquoted number on every server", connector("placement:\n  every_server: true\n  labels:\n    rack: 1.5"), "ingress.cloudflare.placement.labels.rack", unquoted},
 	})
 }
