@@ -96,9 +96,10 @@ type fakeArchiveEngine struct {
 	inventory   []engine.InventoryContainer
 	removedC    []string
 	n           int
-	arch        string // the CPU architecture the server's Docker reports; the agent's own when empty
-	noArch      bool   // the server's Docker answers /version without an architecture
-	versionErr  error  // what a /version read of the server's Docker fails with, if set
+	arch        string   // the CPU architecture the server's Docker reports; the agent's own when empty
+	noArch      bool     // the server's Docker answers /version without an architecture
+	versionErr  error    // what a /version read of the server's Docker fails with, if set
+	archSeq     []string // the architectures successive /version reads report, each then kept as arch
 	// createdVolumes counts CreateVolume calls, which a removal afterwards does not undo.
 	createdVolumes int
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"runtime"
 	"slices"
 	"strings"
@@ -61,7 +62,7 @@ func (archiveServer) InspectImage(context.Context, string) (engine.Image, error)
 }
 func (archiveServer) InspectContainerHealth(context.Context, string) (string, error) { return "", nil }
 
-// Version reports the server's CPU architecture: the fake's arch, or the agent's own when it sets none.
+// Version reports the server's CPU architecture: the fake's archSeq or arch, or the agent's own when it sets none.
 func (h archiveServer) Version(context.Context) (engine.DaemonVersion, error) {
 	h.fakeArchiveEngine.mu.Lock()
 	defer h.fakeArchiveEngine.mu.Unlock()
@@ -70,6 +71,9 @@ func (h archiveServer) Version(context.Context) (engine.DaemonVersion, error) {
 		return engine.DaemonVersion{}, h.versionErr
 	case h.noArch:
 		return engine.DaemonVersion{}, nil
+	}
+	if len(h.archSeq) > 0 {
+		h.arch, h.archSeq = h.archSeq[0], h.archSeq[1:]
 	}
 	arch := h.arch
 	if arch == "" {
@@ -357,5 +361,71 @@ func TestBackupRefusesAServerOfAnotherArchitecture(t *testing.T) {
 					imported-asked, len(b.archived)-archived, b.n-containers, b.createdVolumes-volumes, restored)
 			}
 		})
+	}
+}
+
+// A restore keeps b's refusal from the architecture check as its public reason, both when the request arrives and when
+// the operation runs (review r2 F10): a /version read of b that got no answer refuses the request with "server b is
+// unreachable", and a mismatch first seen when the operation runs fails it with the mismatch text, not "restore failed".
+func TestRestoreKeepsTheServersArchitectureRefusal(t *testing.T) {
+	g := newBackupRig(t)
+	a, b := g.docker, newFakeArchiveEngine()
+	b.volumes["demo-lab_uploads"] = "uploads-on-b"
+	useServers(g.ctrl, map[string]*fakeArchiveEngine{"a": a, "b": b}, nil)
+	placed := placedBackupManifest(g.url)
+	recordAppRelease(t, g.store, "r-api-b", "api", placed)
+	recordAppRelease(t, g.store, "r-files-b", "files", placed)
+	g.backups.imageOn = func(context.Context, helperImageHost) (string, error) { return "kedgr-helper:aabbccddeeff", nil }
+	g.backups.arch = "amd64"
+	b.mu.Lock()
+	b.arch = "amd64"
+	b.mu.Unlock()
+	run := g.run("uploads")
+	if run.Status != "succeeded" {
+		t.Fatalf("backup on an amd64 b: %+v", run)
+	}
+	const path = "/v1/projects/demo/environments/lab/restore"
+	body := fmt.Sprintf(`{"key":%q,"into":"restored-1"}`, run.Key)
+	message := func(raw []byte) string {
+		var e struct{ Message string }
+		if json.Unmarshal(raw, &e) != nil {
+			return ""
+		}
+		return e.Message
+	}
+
+	b.mu.Lock()
+	b.versionErr = fmt.Errorf("read /version: %w", engine.ErrTransport)
+	b.mu.Unlock()
+	const unreachable = "server b is unreachable"
+	if w := g.call("POST", path, adminToken, body); w.Code != 400 || message(w.Body.Bytes()) != unreachable {
+		if w.Code == 202 {
+			var adm struct {
+				ID string `json:"operation_id"`
+			}
+			if json.Unmarshal(w.Body.Bytes(), &adm) == nil && adm.ID != "" {
+				g.waitOperation(adm.ID)
+			}
+		}
+		t.Errorf("restore admission with b's /version unanswered: %d %s, want 400 %q", w.Code, w.Body.String(), unreachable)
+	}
+
+	// b reports amd64 when the request is admitted and arm64 when the operation checks again.
+	b.mu.Lock()
+	b.versionErr, b.archSeq = nil, []string{"amd64", "arm64"}
+	b.mu.Unlock()
+	w := g.call("POST", path, adminToken, body)
+	var accepted struct {
+		ID string `json:"operation_id"`
+	}
+	if w.Code != 202 || json.Unmarshal(w.Body.Bytes(), &accepted) != nil {
+		t.Fatalf("restore admitted on an amd64 b: %d %s", w.Code, w.Body.String())
+	}
+	const mismatch = "server b runs a different CPU architecture; backups there are not supported yet"
+	if op := g.waitOperation(accepted.ID); op.State != "failed" || safeOperationError(op) != mismatch {
+		t.Errorf("restore run on an arm64 b: %+v (%q), want %q", op, safeOperationError(op), mismatch)
+	}
+	if b.has("restored-1") {
+		t.Error("the restore left a volume on b")
 	}
 }

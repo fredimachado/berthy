@@ -230,12 +230,17 @@ func TestAFailedRestoreIsReportedWithAPublicReason(t *testing.T) {
 		err  error
 		want string
 	}{
-		"checksum": {fmt.Errorf("volume restore verification failed: %w", backup.ErrChecksumMismatch), "backup checksum mismatch"},
-		"refusal":  {backup.ErrNotFound, "backup not found"},
-		"other":    {errors.New("helper exited 1: /source/secret.txt"), "restore failed"},
-		"decrypt":  {fmt.Errorf("volume restore stream failed: %w", backup.ErrDecrypt), "backup could not be decrypted"},
-		"key":      {backup.ErrBackupKey, "backup key unavailable"},
-		"cut":      {fmt.Errorf("volume restore stream failed: %w", io.ErrUnexpectedEOF), "restore failed"},
+		"checksum":             {fmt.Errorf("volume restore verification failed: %w", backup.ErrChecksumMismatch), "backup checksum mismatch"},
+		"refusal":              {backup.ErrNotFound, "backup not found"},
+		"other":                {errors.New("helper exited 1: /source/secret.txt"), "restore failed"},
+		"decrypt":              {fmt.Errorf("volume restore stream failed: %w", backup.ErrDecrypt), "backup could not be decrypted"},
+		"key":                  {backup.ErrBackupKey, "backup key unavailable"},
+		"cut":                  {fmt.Errorf("volume restore stream failed: %w", io.ErrUnexpectedEOF), "restore failed"},
+		"server unreachable":   {&engine.ServerError{Server: "b", Fault: engine.ServerUnreachable}, "server b is unreachable"},
+		"server refusal kept":  {Refusal("server b runs a different CPU architecture; backups there are not supported yet"), "server b runs a different CPU architecture; backups there are not supported yet"},
+		"invalid server error": {&engine.ServerError{Server: "bad server", Fault: engine.ServerUnreachable}, "restore failed"},
+		"unvalidated refusal":  {Refusal("secret-bearing detail"), "restore failed"},
+		"unavailable refusal":  {errRestoreUnavailable, "restore failed"},
 	} {
 		r := &fakeRestorer{err: tc.err}
 		c := restoreController(t, r)

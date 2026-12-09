@@ -55,14 +55,22 @@ const (
 )
 
 // restoreRefusal is the public reason a restore stopped. A refusal of the backup package that holds no names, and a checksum
-// mismatch, or a sealed backup that did not open, keep their texts; anything else, which may name files or storage, is fallback.
+// mismatch, or a sealed backup that did not open, keep their texts, as does a refusal of the volume's server: its
+// ServerError, or that text after an earlier restoreRefusal, as when the check at admission runs again in the operation
+// (review r2 F10). Anything else, which may name files or storage, is fallback.
 func restoreRefusal(err error, fallback Refusal) Refusal {
 	var r backup.Refusal
+	var server *engine.ServerError
+	var kept Refusal
 	switch {
 	case errors.Is(err, backup.ErrDecrypt):
 		return errRestoreDecrypt
 	case errors.Is(err, backup.ErrChecksumMismatch):
 		return errRestoreChecksum
+	case errors.As(err, &server) && serverMessage.MatchString(server.Error()):
+		return Refusal(server.Error())
+	case errors.As(err, &kept) && serverMessage.MatchString(string(kept)):
+		return kept
 	case errors.As(err, &r) && PublicMessage(string(r)):
 		// A refusal of the backup package that holds no names, or the volume's server's text (BackupHost).
 		return Refusal(r)
