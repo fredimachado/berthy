@@ -53,8 +53,8 @@ func (c *Controller) checkPlacement(ctx context.Context, m manifest.Manifest, ap
 		// Without Docker the deploy fails at its first host work, as Docker unavailable.
 		return nil
 	}
-	// engine.Cluster lists its nodes. An engine without the list, which only a test builds, is a cluster of one node: the
-	// agent's server, labelled as LabelOwnNode labels it.
+	// This fallback exists only for test engines: engine.Cluster lists its nodes. An engine without the list is read as a
+	// cluster of one node, the agent's server, labelled as LabelOwnNode labels it.
 	nodes := []engine.Node{{Hostname: hs.AgentServer(), State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": hs.AgentServer()}}}
 	if lister, ok := c.engine().(nodeLister); ok {
 		var err error

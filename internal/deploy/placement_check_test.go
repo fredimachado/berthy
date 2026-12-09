@@ -176,6 +176,34 @@ func TestPlacementCheckRefusesBeforeAnyChange(t *testing.T) {
 	}
 }
 
+// A rollback runs the live placement check too. A release deployed when the cluster had one node may keep data with no
+// server; once a second node joins, rolling back to it would let Swarm move that data, so it is refused, and nothing
+// changes.
+func TestRollbackToLegacyDataIsRefusedInSeveralNodes(t *testing.T) {
+	const refuse = "app web has data and must name its server in a cluster of several servers"
+	c, e, _ := placementCluster(t)
+	e.nodes = e.nodes[:1]
+	if planErr, state, opErr := deployPlaced(t, c, "legacy", placedManifest(nil, false, "data:/data")); planErr != nil || state != "succeeded" {
+		t.Fatalf("legacy release: plan %v, deploy %s %q", planErr, state, opErr)
+	}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "pinned", App: "web", Version: "sha256:" + strings.Repeat("c", 64), Manifest: placedManifest(onServer("a"), true, "data:/data")}}
+	if op := runBound(t, c.Store, c, req); op.State != "succeeded" {
+		t.Fatalf("pinned release: %s %q", op.State, op.Err)
+	}
+	e.nodes = append(e.nodes, readyNode("n2", "host-b", map[string]string{"kedgr.server": "b"}))
+	before := len(e.changes())
+	rollback := Request{DeployRequest: api.DeployRequest{RequestID: "rollback", App: "web", Kind: "rollback"}}
+	if _, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, rollback); err == nil || err.Error() != refuse {
+		t.Errorf("plan: %v, want %q", err, refuse)
+	}
+	if op := runBound(t, c.Store, c, rollback); op.State != "failed" || op.Err != refuse {
+		t.Errorf("rollback %s %q, want failed %q", op.State, op.Err, refuse)
+	}
+	if got := e.changes()[before:]; len(got) != 0 {
+		t.Errorf("the refused rollback made changes: %q", got)
+	}
+}
+
 // A node that is drained, or not ready, runs no task, so it never meets a placement.
 func TestPlacementCheckIgnoresDrainedNodes(t *testing.T) {
 	const refuse = "app web role web: no ready, active server matches its placement"
