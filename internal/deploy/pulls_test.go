@@ -127,3 +127,37 @@ func TestPullsReachEveryRegisteredMatchingServer(t *testing.T) {
 		}
 	})
 }
+
+// Swarm's drain moves only tasks: a one-off of an Anywhere release still runs on the agent's server, as a plain container,
+// even when its node is drained (r1 F1). So the agent's server gets the image too, with a cold cache, and a cluster whose
+// only active servers have no kedgr node is no refusal: Swarm pulls there itself, and the agent's server has the image.
+func TestADrainedAgentStillGetsTheImageItsOneOffsUse(t *testing.T) {
+	version := "sha256:" + strings.Repeat("b", 64)
+	deploy := func(t *testing.T, c *Controller) state.Operation {
+		t.Helper()
+		return runBound(t, c.Store, c, Request{DeployRequest: api.DeployRequest{RequestID: "pull", App: "web", Version: version, Manifest: placedManifest(nil, false)}})
+	}
+	for _, tc := range []struct {
+		name         string
+		unregistered []string
+		pulls        []string
+	}{
+		{"b registered", []string{"c"}, []string{"pull a", "pull b"}},
+		{"no active server registered", []string{"b", "c"}, []string{"pull a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, e, hs := pullCluster(t)
+			e.nodes[0].Availability = "drain"
+			for _, s := range tc.unregistered {
+				hs.faults[s] = &engine.ServerError{Server: s, Fault: engine.ServerUnregistered}
+			}
+			if op := deploy(t, c); op.State != "succeeded" {
+				t.Fatalf("deploy %s %q", op.State, op.Err)
+			}
+			changes := e.changes()
+			if i := slices.Index(changes, "create service"); i < 0 || !slices.Equal(changes[:i], tc.pulls) {
+				t.Fatalf("changes %q, want %q before the service", changes, tc.pulls)
+			}
+		})
+	}
+}
