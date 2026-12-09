@@ -16,6 +16,7 @@ import (
 	"kedgr/internal/api"
 	"kedgr/internal/engine"
 	"kedgr/internal/jobs"
+	"kedgr/internal/logctx"
 	"kedgr/internal/manifest"
 	"kedgr/internal/scope"
 	"kedgr/internal/state"
@@ -179,6 +180,7 @@ func (c *Controller) planOperation(ctx context.Context, actor Actor, req Request
 		if !actor.Admin {
 			return Plan{}, errors.New("administrator required")
 		}
+		ctx = withHostScope(ctx)
 		if _, err := c.prunePlan(ctx); err != nil {
 			return Plan{}, err
 		}
@@ -490,12 +492,51 @@ type hostInventory interface {
 	RemoveImageRef(context.Context, string) error
 }
 
-// inventories are the cluster's service inventory and the agent host's image and container inventory. ok is false when
-// either is missing.
-func (c *Controller) inventories() (services serviceInventory, host hostInventory, ok bool) {
-	services, sok := c.engine().(serviceInventory)
-	host, hok := c.agentHostOr().(hostInventory)
-	return services, host, sok && hok
+// pruneHost is one server a prune works on: its name, the node its acquired images are recorded under, and its Host.
+type pruneHost struct {
+	server, node string
+	h            hostInventory
+}
+
+// hostCandidates are the images a prune removes on one server: those Kedgr acquired on its node that nothing there uses
+// and no retained release needs.
+type hostCandidates struct {
+	pruneHost
+	images []state.AcquiredImage
+}
+
+// errNoInventory is a prune on Docker that offers no service inventory, or a server whose Host offers no image and
+// container inventory.
+var errNoInventory = errors.New("image inventory unavailable")
+
+// pruneHosts are the cluster's service inventory and every server a prune works on (everyHost). Prune is maintenance: a
+// server whose Host cannot be looked up is skipped and logged, and its acquired images and hook records wait for a later
+// prune (4c).
+func (c *Controller) pruneHosts(ctx context.Context) (serviceInventory, []pruneHost, error) {
+	services, ok := c.engine().(serviceInventory)
+	if !ok || c.Store == nil {
+		return nil, nil, errNoInventory
+	}
+	targets, faults, err := c.everyHost(ctx)
+	if err != nil {
+		return nil, nil, errNoInventory
+	}
+	for _, f := range faults {
+		log := logctx.From(ctx, c.Log)
+		if resolvedServer.MatchString(f.server) {
+			log = log.With("server", f.server)
+		}
+		log.WarnContext(ctx, "prune skipped a server that cannot answer")
+	}
+	hosts := make([]pruneHost, 0, len(targets))
+	for _, t := range targets {
+		h, ok := t.Host.(hostInventory)
+		if !ok {
+			return nil, nil, errNoInventory
+		}
+		hosts = append(hosts, pruneHost{t.server, t.node, h})
+	}
+	return services, hosts, nil
 }
 
 func pruneCandidates(owned []state.AcquiredImage, refs, ids map[string]bool) []state.AcquiredImage {
@@ -538,8 +579,12 @@ func (c *Controller) pruneNow(ctx context.Context) (removed []string, failure st
 	return c.pruneNowWithForeign(ctx, nil)
 }
 
+// pruneNowWithForeign prunes each server Kedgr may have pulled on or run one-offs on (4c). On each it removes only images
+// acquired on that server's node, so an image Kedgr pulled on another server, or before images were recorded by node,
+// stays.
 func (c *Controller) pruneNowWithForeign(ctx context.Context, foreignImages map[string]bool) (removed []string, failure string) {
-	candidates, err := c.prunePlanWithForeign(ctx, pruneExclusions{}, foreignImages)
+	ctx = withHostScope(ctx)
+	plans, err := c.prunePlanWithForeign(ctx, pruneExclusions{}, foreignImages)
 	if err != nil {
 		return nil, pruneFailure(err)
 	}
@@ -547,45 +592,28 @@ func (c *Controller) pruneNowWithForeign(ctx context.Context, foreignImages map[
 	if err != nil {
 		return nil, "hook inventory unavailable"
 	}
-	if len(hooks) > 0 {
-		he := c.agentHostOr().(hookPruner)
-		for _, h := range hooks {
-			container, e := he.InspectContainer(ctx, h.ID)
-			if e != nil {
-				if !statusIs(e, 404) {
-					return nil, "hook inspection failed"
-				}
-			} else {
-				if !ownedFinishedHook(container, h, c.id()) {
-					continue
-				}
-				if e = he.RemoveContainer(ctx, h.ID); e != nil && !statusIs(e, 404) {
-					return nil, "hook removal failed"
-				}
-			}
-			if e = c.Store.ForgetCompletedOneOff(ctx, h); e != nil {
-				return nil, "hook inventory unavailable"
-			}
+	for _, h := range hooks {
+		if e := h.on.RemoveContainer(ctx, h.ID); e != nil && !statusIs(e, 404) {
+			return nil, "hook removal failed"
+		}
+		if e := c.Store.ForgetCompletedOneOff(ctx, h.CompletedOneOff); e != nil {
+			return nil, "hook inventory unavailable"
 		}
 	}
-
-	_, e, _ := c.inventories()
-	node, err := c.agentNode(ctx)
-	if err != nil {
-		return nil, "image journal failed"
-	}
-	for _, i := range candidates {
-		current, err := e.InspectImage(ctx, i.Ref)
-		if err != nil || current.ID != i.ID {
-			return removed, "image identity changed"
+	for _, p := range plans {
+		for _, i := range p.images {
+			current, err := p.h.InspectImage(ctx, i.Ref)
+			if err != nil || current.ID != i.ID {
+				return removed, "image identity changed"
+			}
+			if err = p.h.RemoveImageRef(ctx, i.Ref); err != nil {
+				return removed, "image removal failed"
+			}
+			if err = c.Store.ForgetImage(ctx, p.node, i.Ref, i.ID); err != nil {
+				return removed, "image journal failed"
+			}
+			removed = append(removed, i.Ref)
 		}
-		if err = e.RemoveImageRef(ctx, i.Ref); err != nil {
-			return removed, "image removal failed"
-		}
-		if err = c.Store.ForgetImage(ctx, node, i.Ref, i.ID); err != nil {
-			return removed, "image journal failed"
-		}
-		removed = append(removed, i.Ref)
 	}
 	return removed, ""
 }
@@ -596,12 +624,8 @@ type pruneExclusions struct {
 	containers, services, apps map[string]bool // container IDs, service IDs and app names that are going away
 }
 
-func (c *Controller) prunePlan(ctx context.Context) ([]state.AcquiredImage, error) {
-	return c.prunePlanWithout(ctx, pruneExclusions{})
-}
-
-func (c *Controller) prunePlanWithout(ctx context.Context, gone pruneExclusions) ([]state.AcquiredImage, error) {
-	return c.prunePlanWithForeign(ctx, gone, nil)
+func (c *Controller) prunePlan(ctx context.Context) ([]hostCandidates, error) {
+	return c.prunePlanWithForeign(ctx, pruneExclusions{}, nil)
 }
 
 func (c *Controller) foreignImages(ctx context.Context) (map[string]bool, error) {
@@ -618,26 +642,12 @@ func (c *Controller) foreignImages(ctx context.Context) (map[string]bool, error)
 	return images, nil
 }
 
-func (c *Controller) prunePlanWithForeign(ctx context.Context, gone pruneExclusions, foreignImages map[string]bool) ([]state.AcquiredImage, error) {
-	se, e, ok := c.inventories()
-	if !ok || c.Store == nil {
-		return nil, errors.New("image inventory unavailable")
-	}
-	node, err := c.agentNode(ctx)
+// prunePlanWithForeign is what a prune removes on each server of pruneHosts: the images Kedgr acquired on that server's
+// node, never those of another node or of none, that no container there uses and no service or retained release needs.
+func (c *Controller) prunePlanWithForeign(ctx context.Context, gone pruneExclusions, foreignImages map[string]bool) ([]hostCandidates, error) {
+	se, hosts, err := c.pruneHosts(ctx)
 	if err != nil {
-		return nil, errors.New("image inventory unavailable")
-	}
-	owned, err := c.Store.AcquiredImages(ctx, node)
-	if err != nil {
-		return nil, errPruneHistory
-	}
-	images, err := e.InventoryImages(ctx)
-	if err != nil {
-		return nil, inventoryFailure(err, "image inventory unavailable")
-	}
-	containers, err := e.InventoryContainers(ctx)
-	if err != nil {
-		return nil, inventoryFailure(err, "container inventory unavailable")
+		return nil, err
 	}
 	services, err := se.InventoryServices(ctx)
 	if err != nil {
@@ -656,6 +666,51 @@ func (c *Controller) prunePlanWithForeign(ctx context.Context, gone pruneExclusi
 	for ref := range foreignImages {
 		refs[ref] = true
 	}
+	for _, svc := range services {
+		if gone.services[svc.ID] {
+			continue
+		}
+		for _, spec := range []json.RawMessage{svc.Spec, svc.PreviousSpec} {
+			if len(spec) == 0 || string(spec) == "null" {
+				continue
+			}
+			var v struct {
+				TaskTemplate struct{ ContainerSpec struct{ Image string } }
+			}
+			if json.Unmarshal(spec, &v) != nil || v.TaskTemplate.ContainerSpec.Image == "" {
+				return nil, errors.New("service image unknown")
+			}
+			// A reference a server no longer resolves, such as the previous spec of a service whose old image was removed,
+			// protects nothing there: there is no local image for it. Every reference that does resolve stays protected.
+			refs[v.TaskTemplate.ContainerSpec.Image] = true
+		}
+	}
+	out := make([]hostCandidates, 0, len(hosts))
+	for _, h := range hosts {
+		images, err := c.hostCandidates(ctx, h, gone, refs)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, hostCandidates{h, images})
+	}
+	return out, nil
+}
+
+// hostCandidates is what a prune removes on one server: what Kedgr acquired on its node, less every image a container
+// there uses and every image there that refs name.
+func (c *Controller) hostCandidates(ctx context.Context, h pruneHost, gone pruneExclusions, refs map[string]bool) ([]state.AcquiredImage, error) {
+	owned, err := c.Store.AcquiredImages(ctx, h.node)
+	if err != nil {
+		return nil, errPruneHistory
+	}
+	images, err := h.h.InventoryImages(ctx)
+	if err != nil {
+		return nil, inventoryFailure(err, "image inventory unavailable")
+	}
+	containers, err := h.h.InventoryContainers(ctx)
+	if err != nil {
+		return nil, inventoryFailure(err, "container inventory unavailable")
+	}
 	ids := map[string]bool{}
 	aliases := map[string]string{}
 	for _, img := range images {
@@ -672,29 +727,6 @@ func (c *Controller) prunePlanWithForeign(ctx context.Context, gone pruneExclusi
 			return nil, errors.New("container image unknown")
 		}
 		ids[ctr.ImageID] = true
-	}
-	for _, svc := range services {
-		if gone.services[svc.ID] {
-			continue
-		}
-		for _, spec := range []json.RawMessage{svc.Spec, svc.PreviousSpec} {
-			if len(spec) == 0 || string(spec) == "null" {
-				continue
-			}
-			var v struct {
-				TaskTemplate struct{ ContainerSpec struct{ Image string } }
-			}
-			if json.Unmarshal(spec, &v) != nil || v.TaskTemplate.ContainerSpec.Image == "" {
-				return nil, errors.New("service image unknown")
-			}
-			ref := v.TaskTemplate.ContainerSpec.Image
-			refs[ref] = true
-			// A reference the engine no longer resolves, such as the previous spec of a service whose old image was
-			// removed, protects nothing: there is no local image for it. Every reference that does resolve stays protected.
-			if id := aliases[ref]; id != "" {
-				ids[id] = true
-			}
-		}
 	}
 	for ref := range refs {
 		if id := aliases[ref]; id != "" {
@@ -955,7 +987,16 @@ func ownedFinishedHook(c engine.ContainerSnapshot, h state.CompletedOneOff, id s
 	return !c.Running && c.ID == h.ID && id.Owns(c.Labels) && c.Labels["kedgr.operation"] == h.OperationID && c.Labels["kedgr.oneoff"] == h.Role
 }
 
-func (c *Controller) prunableHooks(ctx context.Context, acknowledgeMissing bool) ([]state.CompletedOneOff, error) {
+// hookOn is a finished one-off container a prune removes, and the Host of the server it is on.
+type hookOn struct {
+	state.CompletedOneOff
+	on hookPruner
+}
+
+// prunableHooks are the journaled one-off containers that a prune removes: each is looked for on every server of
+// everyHost, as a one-off runs where its role is placed. A record whose container no server holds is forgotten, with
+// acknowledgeMissing, only when every server answered: one that could not be asked may still hold it.
+func (c *Controller) prunableHooks(ctx context.Context, acknowledgeMissing bool) ([]hookOn, error) {
 	hooks, err := c.Store.CompletedOneOffs(ctx)
 	if err != nil {
 		return nil, err
@@ -963,26 +1004,39 @@ func (c *Controller) prunableHooks(ctx context.Context, acknowledgeMissing bool)
 	if len(hooks) == 0 {
 		return nil, nil
 	}
-	e, ok := c.agentHostOr().(hookPruner)
-	if !ok {
+	targets, faults, err := c.everyHost(ctx)
+	if err != nil {
 		return nil, errors.New("hook inventory unavailable")
 	}
-	var out []state.CompletedOneOff
+	hosts := make([]hookPruner, 0, len(targets))
+	for _, t := range targets {
+		e, ok := t.Host.(hookPruner)
+		if !ok {
+			return nil, errors.New("hook inventory unavailable")
+		}
+		hosts = append(hosts, e)
+	}
+	var out []hookOn
 	for _, h := range hooks {
-		container, err := e.InspectContainer(ctx, h.ID)
-		if err != nil {
+		found := false
+		for _, e := range hosts {
+			container, err := e.InspectContainer(ctx, h.ID)
 			if statusIs(err, 404) {
-				if acknowledgeMissing {
-					if err := c.Store.ForgetCompletedOneOff(ctx, h); err != nil {
-						return nil, err
-					}
-				}
 				continue
 			}
-			return nil, errors.New("hook inspection failed")
+			if err != nil {
+				return nil, errors.New("hook inspection failed")
+			}
+			found = true
+			if ownedFinishedHook(container, h, c.id()) {
+				out = append(out, hookOn{h, e})
+			}
+			break
 		}
-		if ownedFinishedHook(container, h, c.id()) {
-			out = append(out, h)
+		if !found && acknowledgeMissing && len(faults) == 0 {
+			if err := c.Store.ForgetCompletedOneOff(ctx, h); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return out, nil

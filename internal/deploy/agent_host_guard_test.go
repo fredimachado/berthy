@@ -21,13 +21,8 @@ var agentHostCallers = map[string]int{
 	"Controller.placedHost":      1, // Anywhere is the agent's server
 	"Controller.soleHost":        1, // a cluster of one server (plan section 2.7)
 
-	// Slice 4c part 2: prune per node, claim absence on every Host.
-	"Controller.absentClaims":              2,
-	"Controller.destroyFor":                1,
-	"Controller.inventories":               1,
-	"Controller.prunableHooks":             1,
-	"Controller.pruneNowWithForeign":       1,
-	"Controller.removeContainersAndImages": 1,
+	// Slice 4c part 2: claim absence on every Host.
+	"Controller.absentClaims": 2,
 
 	// Slice 4d: Compose, its networks and volumes on appHost; an image app's volumes on volumeHost; handoff on soleHost.
 	"Controller.GuardSecret":            3,

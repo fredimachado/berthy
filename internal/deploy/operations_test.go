@@ -719,7 +719,7 @@ func BenchmarkPruneAfter5000Deploys(b *testing.B) {
 	}}
 	c := Controller{Store: s, Engine: f, Hosts: hostOf(f)}
 	candidates, err := c.prunePlan(ctx)
-	if err != nil || len(candidates) != 1 || candidates[0].Ref != unused || candidates[0].ID != "id-unused" {
+	if err != nil || len(candidates) != 1 || len(candidates[0].images) != 1 || candidates[0].images[0].Ref != unused || candidates[0].images[0].ID != "id-unused" {
 		b.Fatalf("prune candidates %v, error %v", candidates, err)
 	}
 	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))

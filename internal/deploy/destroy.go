@@ -58,6 +58,30 @@ type destruction struct {
 	services      []string                    // Swarm services the destroy deletes, whose task containers Docker removes a moment later
 	tunnel        *state.IngressState         // the tunnel of managed ingress, if there is one, or one left behind
 	foreignImages map[string]bool
+	images        bool // the destroy prunes images: Docker offers the inventories a prune reads
+}
+
+// destroyHosts are the Hosts of every server a destroy cleans, with helper and one-off containers to list and remove
+// (everyHost). Destroy fails closed: a server whose Host cannot be looked up refuses it, with that server's 4b text,
+// before it removes anything. A controller without Docker hosts cleans none.
+func (c *Controller) destroyHosts(ctx context.Context) ([]destroyEngine, error) {
+	targets, faults, err := c.everyHost(ctx)
+	if errors.Is(err, errHostsUnavailable) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, errors.New("container inventory unavailable")
+	}
+	if len(faults) > 0 {
+		return nil, faults[0].err
+	}
+	var hosts []destroyEngine
+	for _, t := range targets {
+		if de, ok := t.Host.(destroyEngine); ok {
+			hosts = append(hosts, de)
+		}
+	}
+	return hosts, nil
 }
 
 // destroyCheck is what a destroy decides before reading anything: the caller is an administrator and has named the
@@ -75,7 +99,7 @@ func (c *Controller) destroyCheck(actor Actor, req Request) error {
 }
 
 func (c *Controller) planDestroy(ctx context.Context, actor Actor, req Request) (Plan, error) {
-	d, err := c.destroyFor(ctx, actor, req)
+	d, err := c.destroyFor(withHostScope(ctx), actor, req)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -189,8 +213,12 @@ func (c *Controller) destroyFor(ctx context.Context, actor Actor, req Request) (
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	// Helpers, one-offs and images.
-	if de, ok := c.agentHostOr().(destroyEngine); ok {
+	// Helpers, one-offs and images, on every server Kedgr may have used (4c).
+	hosts, err := c.destroyHosts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, de := range hosts {
 		containers, err := de.InventoryContainers(ctx)
 		if err != nil {
 			return nil, errors.New("container inventory unavailable")
@@ -208,20 +236,27 @@ func (c *Controller) destroyFor(ctx context.Context, actor Actor, req Request) (
 				d.plan.OneOffs = append(d.plan.OneOffs, containerName(ctr))
 			}
 		}
-		if _, _, ok := c.inventories(); ok {
-			d.foreignImages, err = c.foreignImages(ctx)
-			if err != nil {
-				return nil, err
-			}
-			candidates, err := c.prunePlanWithForeign(ctx, gone, d.foreignImages)
-			if err != nil {
-				if errors.Is(err, errPruneHistory) {
-					return nil, errPruneHistory
+	}
+	if _, inventory := c.engine().(serviceInventory); len(hosts) > 0 && inventory {
+		d.foreignImages, err = c.foreignImages(ctx)
+		if err != nil {
+			return nil, err
+		}
+		plans, err := c.prunePlanWithForeign(ctx, gone, d.foreignImages)
+		switch {
+		case errors.Is(err, errNoInventory):
+		case errors.Is(err, errPruneHistory):
+			return nil, errPruneHistory
+		case err != nil:
+			return nil, errors.New(pruneFailure(err))
+		default:
+			d.images = true
+			for _, p := range plans {
+				for _, i := range p.images {
+					if !slices.Contains(d.plan.Images, i.Ref) {
+						d.plan.Images = append(d.plan.Images, i.Ref)
+					}
 				}
-				return nil, errors.New(pruneFailure(err))
-			}
-			for _, i := range candidates {
-				d.plan.Images = append(d.plan.Images, i.Ref)
 			}
 		}
 	}
@@ -340,6 +375,7 @@ func tunnelReasons(ctx context.Context, cf *cloudflare.Client, st state.IngressS
 // runDestroy removes everything Kedgr made in the environment. Nothing changes when the plan has a blocker. Every step
 // can be repeated, so an interrupted destroy is finished by running it again.
 func (c *Controller) runDestroy(ctx context.Context, op state.Operation, actor Actor, req Request) (outcome state.Outcome) {
+	ctx = withHostScope(ctx)
 	ctx, pending, owner := removalContext(ctx)
 	defer c.finishRemoval(ctx, pending, owner, &outcome)
 	step := func(text string) {
@@ -432,33 +468,36 @@ func (c *Controller) sweepClaims(ctx context.Context) error {
 // removeContainersAndImages removes the helper and one-off containers and the images
 // Kedgr acquired that nothing uses. It reports what it keeps.
 func (c *Controller) removeContainersAndImages(ctx context.Context, d *destruction, step func(string)) state.Outcome {
-	de, ok := c.agentHostOr().(destroyEngine)
-	if !ok {
-		return state.Outcome{State: "succeeded"}
-	}
-	// Docker removes the task containers of a deleted service a moment later, and an image they use cannot go before they do.
-	if err := waitTasksGone(ctx, de, d.services); err != nil {
-		return state.Outcome{State: "failed", Err: string(errDestroyContainers)}
-	}
-	// Read again: a container may have started or stopped since the plan.
-	containers, err := de.InventoryContainers(ctx)
+	hosts, err := c.destroyHosts(ctx)
 	if err != nil {
-		return state.Outcome{State: "failed", Err: string(errDestroyContainers)}
+		return removeFailure(err, errDestroyContainers)
 	}
-	for _, ctr := range containers {
-		kind, removable := c.destroyable(ctr)
-		switch {
-		case kind == "":
-		case !removable:
-			step("kept container " + containerName(ctr) + ": " + ctr.State)
-		default:
-			if err = de.RemoveContainer(ctx, ctr.ID); err != nil && !statusIs(err, 404) {
-				return state.Outcome{State: "failed", Err: string(errDestroyContainers)}
+	for _, de := range hosts {
+		// Docker removes the task containers of a deleted service a moment later, and an image they use cannot go before
+		// they do.
+		if err := waitTasksGone(ctx, de, d.services); err != nil {
+			return state.Outcome{State: "failed", Err: string(errDestroyContainers)}
+		}
+		// Read again: a container may have started or stopped since the plan.
+		containers, err := de.InventoryContainers(ctx)
+		if err != nil {
+			return state.Outcome{State: "failed", Err: string(errDestroyContainers)}
+		}
+		for _, ctr := range containers {
+			kind, removable := c.destroyable(ctr)
+			switch {
+			case kind == "":
+			case !removable:
+				step("kept container " + containerName(ctr) + ": " + ctr.State)
+			default:
+				if err = de.RemoveContainer(ctx, ctr.ID); err != nil && !statusIs(err, 404) {
+					return state.Outcome{State: "failed", Err: string(errDestroyContainers)}
+				}
+				step("removed container " + containerName(ctr))
 			}
-			step("removed container " + containerName(ctr))
 		}
 	}
-	if _, _, ok := c.inventories(); ok {
+	if d.images {
 		removed, failure := c.pruneNowWithForeign(ctx, d.foreignImages)
 		for _, ref := range removed {
 			step("removed image " + ref)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 
 	"kedgr/internal/engine"
@@ -264,12 +265,20 @@ func (c *Controller) imageHosts(ctx context.Context, wheres []manifest.Where) ([
 		}
 		maps.Copy(all, hosts)
 	}
-	agent := c.hosts().AgentServer()
 	out := make([]pullTarget, 0, len(all))
 	for _, s := range slices.Sorted(maps.Keys(all)) {
 		out = append(out, pullTarget{s, all[s]})
 	}
-	slices.SortStableFunc(out, func(x, y pullTarget) int {
+	agentFirst(out, c.hosts().AgentServer())
+	if len(out) == 0 {
+		return nil, errPlacementCheck
+	}
+	return out, nil
+}
+
+// agentFirst moves the agent's server to the front of targets, which are sorted by name, and keeps the others' order.
+func agentFirst(targets []pullTarget, agent string) {
+	slices.SortStableFunc(targets, func(x, y pullTarget) int {
 		switch {
 		case x.server == agent && y.server != agent:
 			return -1
@@ -278,10 +287,47 @@ func (c *Controller) imageHosts(ctx context.Context, wheres []manifest.Where) ([
 		}
 		return 0
 	})
-	if len(out) == 0 {
-		return nil, errPlacementCheck
+}
+
+// serverFault is a server whose Host could not be looked up, with its 4b refusal.
+type serverFault struct {
+	server string
+	err    error
+}
+
+// everyHost is every server of a node in the cluster with its Host and node ID, the agent's server first and the others
+// by name: Kedgr may have pulled images or run one-offs on any of them. A node with no kedgr registration is skipped, as
+// Kedgr holds nothing there. faults are the other servers, by name, whose Host could not be looked up; the caller decides
+// whether one refuses its work or is skipped.
+func (c *Controller) everyHost(ctx context.Context) (hosts []pullTarget, faults []serverFault, err error) {
+	if c.hosts() == nil {
+		return nil, nil, errHostsUnavailable
 	}
-	return out, nil
+	err = c.withView(ctx, func(pc placementView) error {
+		for _, n := range pc.nodes {
+			s, named := pc.server[n.ID]
+			if !named {
+				return errPlacementCheck
+			}
+			h, err := pc.host(ctx, s)
+			var fault *engine.ServerError
+			switch {
+			case errors.As(err, &fault) && fault.Fault == engine.ServerUnregistered:
+			case err != nil:
+				faults = append(faults, serverFault{s, serverRefusal(err)})
+			default:
+				hosts = append(hosts, pullTarget{s, nodeHost{h, n.ID}})
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	slices.SortFunc(hosts, func(x, y pullTarget) int { return strings.Compare(x.server, y.server) })
+	agentFirst(hosts, c.hosts().AgentServer())
+	slices.SortFunc(faults, func(x, y serverFault) int { return strings.Compare(x.server, y.server) })
+	return hosts, faults, nil
 }
 
 // imageReader is one Host of a server that wheres match, to read an image that is the same on each: the agent's server
@@ -390,21 +436,6 @@ func (c *Controller) ensureVolumes(ctx context.Context, host Host, server string
 		}
 	}
 	return nil
-}
-
-// agentNode is the Swarm node ID of the agent's server, from the operation's view, under which the images Kedgr pulls
-// there are recorded.
-func (c *Controller) agentNode(ctx context.Context) (string, error) {
-	var id string
-	err := c.withView(ctx, func(pc placementView) error {
-		n, ok := pc.node[pc.agent]
-		if !ok {
-			return errPlacementCheck
-		}
-		id = n.ID
-		return nil
-	})
-	return id, err
 }
 
 // soleHost is the agent's host when the cluster lists exactly one node; otherwise kedgr migrate is refused (plan §2.7).
