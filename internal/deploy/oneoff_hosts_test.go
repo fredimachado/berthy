@@ -1,0 +1,233 @@
+package deploy
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"testing"
+
+	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
+	"kedgr/internal/state"
+)
+
+// listedEngine is a one-off fake that also lists the cluster's nodes.
+type listedEngine struct {
+	*hookEngine
+	nodes []engine.Node
+}
+
+func (e listedEngine) Nodes(context.Context) ([]engine.Node, error) { return e.nodes, nil }
+
+// namedServers is the Host of each server by name, and the server of each node. A server in faults answers that error.
+type namedServers struct {
+	agent  string
+	hosts  map[string]Host
+	nodes  map[string]string
+	faults map[string]error
+}
+
+func (n namedServers) Host(_ context.Context, s string) (Host, error) {
+	if err := n.faults[s]; err != nil {
+		return nil, err
+	}
+	h, ok := n.hosts[s]
+	if !ok {
+		return nil, &engine.UnknownServerError{Server: s}
+	}
+	return h, nil
+}
+func (n namedServers) Servers(context.Context) ([]string, error) {
+	return slices.Sorted(maps.Keys(n.hosts)), nil
+}
+func (n namedServers) AgentServer() string { return n.agent }
+func (n namedServers) ServerOf(_ context.Context, node string) (string, error) {
+	if s, ok := n.nodes[node]; ok {
+		return s, nil
+	}
+	return "", &engine.UnknownNodeError{NodeID: node}
+}
+
+// diagnosedHook is a one-off server that also records the diagnosis of a failed one-off.
+type diagnosedHook struct{ *hookEngine }
+
+func (h diagnosedHook) DiagnoseContainer(context.Context, string) (engine.ContainerDiagnosis, error) {
+	h.calls = append(h.calls, "diagnose")
+	return engine.ContainerDiagnosis{State: "exited"}, nil
+}
+func (h diagnosedHook) LogTail(context.Context, string, int, int) (string, bool, error) {
+	return "", false, nil
+}
+
+// twoServerHooks is hookFixture over servers a, the agent's, and b, each with its own one-off engine, the app placed on b.
+func twoServerHooks(t *testing.T, b Host) (*Controller, *hookEngine, string, preparedPlan) {
+	t.Helper()
+	c, fa, id, p := hookFixture(t)
+	c.Engine = listedEngine{fa, []engine.Node{
+		readyNode("n1", "host-a", map[string]string{"kedgr.server": "a"}),
+		readyNode("n2", "host-b", map[string]string{"kedgr.server": "b"}),
+	}}
+	c.Hosts = namedServers{agent: "a", hosts: map[string]Host{"a": fa, "b": b}, nodes: map[string]string{"n1": "a", "n2": "b"}}
+	a := p.Request.Manifest.Apps["app"]
+	a.Placement = onServer("b")
+	p.Request.Manifest.Apps["app"] = a
+	return c, fa, id, p
+}
+
+// A hook of an app placed on server b runs in a container on b, and a failed one is diagnosed there. The agent's server
+// records nothing.
+func TestHooksRunOnTheRolesServer(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		exit int
+		want []string
+	}{
+		{"a hook that passes", 0, []string{"create", "start", "wait"}},
+		{"a hook that fails", 2, []string{"create", "start", "wait", "diagnose"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fb := &hookEngine{exits: []int{tc.exit}}
+			c, fa, id, p := twoServerHooks(t, diagnosedHook{fb})
+			fb.store, fb.op = fa.store, id
+			fa.exits = []int{tc.exit}
+			a := p.Request.Manifest.Apps["app"]
+			a.Hooks.PreDeploy = []manifest.Hook{{Run: []string{"pre"}}}
+			p.Request.Manifest.Apps["app"] = a
+			_, _, err := c.runPre(context.Background(), id, p)
+			if (err == nil) != (tc.exit == 0) {
+				t.Fatalf("pre hooks: %v", err)
+			}
+			if !slices.Equal(fb.calls, tc.want) || len(fa.calls) != 0 {
+				t.Fatalf("server b %q, server a %q, want b %q and a nothing", fb.calls, fa.calls, tc.want)
+			}
+		})
+	}
+}
+
+// A hook whose placement no server can meet never runs, and the deploy's failure says why, in a public text.
+func TestAHookWithNoServerSaysWhy(t *testing.T) {
+	fb := &hookEngine{}
+	c, fa, id, p := twoServerHooks(t, fb)
+	a := p.Request.Manifest.Apps["app"]
+	a.Placement = onLabels(map[string]string{"tier": "none"})
+	a.Hooks.PreDeploy = []manifest.Hook{{Run: []string{"pre"}}}
+	p.Request.Manifest.Apps["app"] = a
+	const want = "app app: no ready, active server matches its placement"
+	_, _, err := c.runPre(context.Background(), id, p)
+	if got := hookFailureText(err, "pre"); got != want || !PublicMessage(got) {
+		t.Fatalf("pre hooks: %v, reported %q, want %q", err, got, want)
+	}
+	if len(fa.calls)+len(fb.calls) != 0 {
+		t.Fatalf("a hook ran: a %q, b %q", fa.calls, fb.calls)
+	}
+}
+
+// listedRun is a run fake that also lists the cluster's nodes.
+type listedRun struct {
+	*runFake
+	nodes []engine.Node
+}
+
+func (e listedRun) Nodes(context.Context) ([]engine.Node, error) { return e.nodes, nil }
+
+// volumedRun is a run fake on a registered server, which holds no volume until one is created.
+type volumedRun struct{ *runFake }
+
+func (r volumedRun) VolumeExists(context.Context, string) (bool, error) { return false, nil }
+func (r volumedRun) CreateVolume(_ context.Context, name string, _ map[string]string) error {
+	r.log("create volume " + name)
+	return nil
+}
+
+// kedgr run of a role placed on server b runs its container on b, once the role's volume exists there. The agent's server
+// records nothing.
+func TestRunRunsOnTheRolesServer(t *testing.T) {
+	m := runManifest("main")
+	role := m.Apps["web"].Roles["main"]
+	role.Placement, role.Volumes = onServer("b"), []string{"data:/data"}
+	m.Apps["web"].Roles["main"] = role
+	c, fa, _ := runFixture(t, m)
+	fb := newRunFake()
+	fb.logs = []byte("done\n")
+	c.Engine = listedRun{fa, []engine.Node{
+		readyNode("n1", "host-a", map[string]string{"kedgr.server": "a"}),
+		readyNode("n2", "host-b", map[string]string{"kedgr.server": "b"}),
+	}}
+	c.Hosts = namedServers{agent: "a", hosts: map[string]Host{"a": fa, "b": volumedRun{fb}}, nodes: map[string]string{"n1": "a", "n2": "b"}}
+	op, _, err := admit(t, c, context.Background(), runAdmin, runRequest("r1", "true"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitOperation(t, c, op.ID); got.State != "succeeded" {
+		t.Fatalf("state %s: %s", got.State, got.Err)
+	}
+	if got, want := fb.callList(), "create volume proj-test_data,create,start,wait,logs,remove"; got != want || fa.callList() != "" {
+		t.Fatalf("server b %s, server a %s, want b %s and a nothing", got, fa.callList(), want)
+	}
+}
+
+// recoveryServer is a server for one-off recovery: it holds the containers in held, by name, running until stopped, and
+// answers 404 for any other.
+type recoveryServer struct {
+	Host
+	oneOffEngine
+	held    map[string]engine.ContainerSnapshot
+	stopped []string
+}
+
+func (s *recoveryServer) InspectContainer(_ context.Context, name string) (engine.ContainerSnapshot, error) {
+	for key, snap := range s.held {
+		if key == name || snap.ID == name {
+			return snap, nil
+		}
+	}
+	return engine.ContainerSnapshot{}, &engine.StatusError{Code: 404}
+}
+func (s *recoveryServer) StopContainer(_ context.Context, id string, _ int) error {
+	s.stopped = append(s.stopped, id)
+	for key, snap := range s.held {
+		if snap.ID == id {
+			snap.Running = false
+			s.held[key] = snap
+		}
+	}
+	return nil
+}
+
+// Recovery of an interrupted one-off asks every server for its container, so one left running on server b is stopped
+// there. A server that cannot answer leaves the recovery unfinished rather than the container unseen; a server with no
+// kedgr node runs no one-off and is skipped.
+func TestRecoveryStopsAOneOffOnItsServer(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		faults map[string]error
+		fail   bool
+	}{
+		{"every server answers", nil, false},
+		{"a server with no kedgr node", map[string]error{"c": &engine.ServerError{Server: "c", Fault: engine.ServerUnregistered}}, false},
+		{"a server that cannot answer", map[string]error{"c": &engine.ServerError{Server: "c", Fault: engine.ServerUnreachable}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _, id, _ := hookFixture(t)
+			const name = "kedgr-pre_hook-stage-op-1"
+			if err := c.Store.RecordIntent(context.Background(), id, state.Intent{Ordinal: preHookOrdinal, Kind: "oneoff", Role: "pre_hook", Name: name, Desired: []byte(`{}`)}); err != nil {
+				t.Fatal(err)
+			}
+			labels := c.id().Labels()
+			labels["kedgr.operation"], labels["kedgr.oneoff"] = id, "pre_hook"
+			a := &recoveryServer{held: map[string]engine.ContainerSnapshot{}}
+			b := &recoveryServer{held: map[string]engine.ContainerSnapshot{name: {ID: "c1", Labels: labels, Running: true}}}
+			c.Hosts = namedServers{agent: "a", hosts: map[string]Host{"a": a, "b": b, "c": &recoveryServer{}}, faults: tc.faults}
+			err := c.recoverHooks(context.Background(), id)
+			if tc.fail {
+				if err == nil || len(b.stopped) != 0 {
+					t.Fatalf("recovery with a server that cannot answer: %v, stopped on b %q, want an error and nothing stopped", err, b.stopped)
+				}
+				return
+			}
+			if err != nil || !slices.Equal(b.stopped, []string{"c1"}) || len(a.stopped) != 0 {
+				t.Fatalf("recovery: %v, stopped on b %q and on a %q, want c1 on b", err, b.stopped, a.stopped)
+			}
+		})
+	}
+}

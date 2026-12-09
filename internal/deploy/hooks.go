@@ -167,6 +167,8 @@ type oneOff struct {
 	Resources *manifest.Resources
 	// Volumes are the named volumes of the container, as the role writes them. Empty means none.
 	Volumes []string
+	// host is the Host of the server the container runs on. runOneOff finds it with oneOffHost when it is nil.
+	host Host
 }
 
 // runOneOff runs a command in a new container and waits for it. A cancel of the operation stops the container and ends the
@@ -175,18 +177,47 @@ func (c *Controller) runOneOff(parent context.Context, opID string, p preparedPl
 	if err := cancelledBy(parent); err != nil {
 		return "", err
 	}
+	if o.host == nil {
+		h, err := c.oneOffHost(parent, p, o.Role, o.Volumes)
+		if err != nil {
+			return "", err
+		}
+		o.host = h
+	}
 	v, err := c.runOneOffUntilDone(parent, opID, p, o)
 	if err != nil {
 		if cancel := cancelledBy(parent); cancel != nil {
-			return "", c.settleCancelled(parent, opID, o.Ordinal, cancel, errors.Is(err, errPreHookCreateUnconfirmed))
+			return "", c.settleCancelled(parent, o.host, opID, o.Ordinal, cancel, errors.Is(err, errPreHookCreateUnconfirmed))
 		}
 	}
 	return v, err
 }
 
+// oneOffHost is the Host a one-off of the role runs on, roleHost's, with the volumes it mounts created there first when
+// that is a registered server. A hook or a migration has no role, so it runs where the app's placement says.
+func (c *Controller) oneOffHost(ctx context.Context, p preparedPlan, role string, mounts []string) (Host, error) {
+	m, app := p.Request.Manifest, p.Request.App
+	h, server, err := c.roleHost(ctx, m, app, role)
+	if err != nil {
+		return nil, err
+	}
+	volumes := make([]string, 0, len(mounts))
+	for _, raw := range mounts {
+		mount, err := manifest.ParseMount(raw)
+		if err != nil {
+			return nil, err
+		}
+		volumes = append(volumes, mount.Source)
+	}
+	if err := c.ensureVolumes(ctx, h, server, m, app, volumes); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
 // settleCancelled stops the interrupted command, removes a pre-deploy hook's container, and journals the step as finished.
 // It returns the *Cancelled once cleanup is journaled, or ErrOneOffUncertain when cleanup or its journal write cannot be confirmed.
-func (c *Controller) settleCancelled(ctx context.Context, opID string, ordinal int, cancel error, createUnconfirmed bool) error {
+func (c *Controller) settleCancelled(ctx context.Context, host Host, opID string, ordinal int, cancel error, createUnconfirmed bool) error {
 	steps, err := c.Store.Intents(ctx, opID)
 	if err != nil {
 		return ErrOneOffUncertain
@@ -211,7 +242,7 @@ func (c *Controller) settleCancelled(ctx context.Context, opID string, ordinal i
 		// Without a receipt, address the container by the name reserved in this step's intent.
 		container = step.Name
 	}
-	e, ok := c.agentHostOr().(oneOffEngine)
+	e, ok := host.(oneOffEngine)
 	if !ok {
 		return ErrOneOffUncertain
 	}
@@ -266,7 +297,7 @@ func (c *Controller) runOneOffUntilDone(parent context.Context, opID string, p p
 	if c.Store == nil || len(argv) == 0 || argv[0] == "" {
 		return "", errors.New("invalid one-off command")
 	}
-	e, ok := c.agentHostOr().(oneOffEngine)
+	e, ok := o.host.(oneOffEngine)
 	if !ok {
 		return "", errors.New("one-off containers unavailable")
 	}
@@ -313,14 +344,14 @@ func (c *Controller) runOneOffUntilDone(parent context.Context, opID string, p p
 		return "", ErrOneOffUncertain
 	}
 	if err = e.StartContainer(ctx, id); err != nil {
-		return "", c.uncertainOneOff(parent, ctx, err, id, kind, ordinal, timeout)
+		return "", c.uncertainOneOff(parent, ctx, o.host, err, id, kind, ordinal, timeout)
 	}
 	if err = c.Store.MarkStep(ctx, opID, ordinal, "started", receipt); err != nil {
 		return "", ErrOneOffUncertain
 	}
 	exit, err := e.WaitContainer(ctx, id)
 	if err != nil {
-		return "", c.uncertainOneOff(parent, ctx, err, id, kind, ordinal, timeout)
+		return "", c.uncertainOneOff(parent, ctx, o.host, err, id, kind, ordinal, timeout)
 	}
 	receipt, _ = json.Marshal(struct { //nolint:errcheck // The receipt contains only strings and an integer.
 		ID   string `json:"id"`
@@ -332,7 +363,7 @@ func (c *Controller) runOneOffUntilDone(parent context.Context, opID string, p p
 	if exit != 0 {
 		// The evidence is read now: nothing removes the container, but the next steps of the operation may.
 		capCtx, cancelCapture := captureContext(parent)
-		d := c.captureOneOff(capCtx, id, kind)
+		d := c.captureOneOff(capCtx, o.host, id, kind)
 		cancelCapture()
 		d.Index = commandIndex(kind, ordinal)
 		if d.ExitCode == nil {
@@ -413,10 +444,10 @@ func (p preparedPlan) oneOffSpec(argv []string, role string, limits *manifest.Re
 
 // uncertainOneOff is the error of a one-off whose outcome is unknown, such as one that ran past its time limit. It carries
 // what the container shows so far and leaves the container alone: recovery stops it.
-func (c *Controller) uncertainOneOff(parent, ctx context.Context, cause error, id, kind string, ordinal int, timeout time.Duration) error {
+func (c *Controller) uncertainOneOff(parent, ctx context.Context, host Host, cause error, id, kind string, ordinal int, timeout time.Duration) error {
 	capCtx, cancel := captureContext(parent)
 	defer cancel()
-	d := c.captureOneOff(capCtx, id, kind)
+	d := c.captureOneOff(capCtx, host, id, kind)
 	d.Index = commandIndex(kind, ordinal)
 	if errors.Is(cause, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		addNote(&d, errTimedOut+" after "+timeout.String())
@@ -459,10 +490,11 @@ func safeVersion(output []byte, p preparedPlan) (string, error) {
 	return s, nil
 }
 
-// recoverHooks never restarts a potentially executed command.
+// recoverHooks never restarts a potentially executed command. A one-off's container may be on any server, so every
+// server is asked for it by its unique name; a server that cannot answer leaves the recovery unfinished.
 func (c *Controller) recoverHooks(ctx context.Context, opID string) error {
-	e, ok := c.agentHostOr().(oneOffEngine)
-	if !ok {
+	hosts, err := c.oneOffServers(ctx)
+	if err != nil {
 		return errors.New("one-off recovery unavailable")
 	}
 	steps, err := c.Store.Intents(ctx, opID)
@@ -473,25 +505,65 @@ func (c *Controller) recoverHooks(ctx context.Context, opID string) error {
 		if step.Kind != "oneoff" {
 			continue
 		}
-		live, err := e.InspectContainer(ctx, step.Name)
+		for _, e := range hosts {
+			if err := c.recoverOneOff(ctx, e, opID, step); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// oneOffServers is the one-off engine of every server a one-off may have run on, which is every server but one with no kedgr
+// node. Any other fault is an error: that server's one-offs cannot be seen.
+func (c *Controller) oneOffServers(ctx context.Context) ([]oneOffEngine, error) {
+	hs := c.hosts()
+	if hs == nil {
+		return nil, errHostsUnavailable
+	}
+	servers, err := hs.Servers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var engines []oneOffEngine
+	for _, s := range servers {
+		h, err := hs.Host(ctx, s)
+		var fault *engine.ServerError
+		if errors.As(err, &fault) && fault.Fault == engine.ServerUnregistered {
+			continue
+		}
 		if err != nil {
-			var status *engine.StatusError
-			if errors.As(err, &status) && status.Code == 404 {
-				continue
-			}
-			return errors.New("one-off recovery inspection failed")
+			return nil, err
 		}
-		if !c.id().Owns(live.Labels) || live.Labels["kedgr.operation"] != opID || live.Labels["kedgr.oneoff"] != step.Role {
-			return errors.New("one-off recovery ownership mismatch")
+		e, ok := h.(oneOffEngine)
+		if !ok {
+			return nil, errors.New("one-off containers unavailable")
 		}
-		if live.Running {
-			if err = e.StopContainer(ctx, live.ID, 10); err != nil {
-				return errors.New("one-off recovery stop failed")
-			}
-			live, err = e.InspectContainer(ctx, live.ID)
-			if err != nil || live.Running {
-				return errors.New("one-off recovery stop unconfirmed")
-			}
+		engines = append(engines, e)
+	}
+	return engines, nil
+}
+
+// recoverOneOff stops the step's container on one server, if that server holds it.
+func (c *Controller) recoverOneOff(ctx context.Context, e oneOffEngine, opID string, step state.Intent) error {
+	live, err := e.InspectContainer(ctx, step.Name)
+	if err != nil {
+		var status *engine.StatusError
+		if errors.As(err, &status) && status.Code == 404 {
+			return nil
+		}
+		return errors.New("one-off recovery inspection failed")
+	}
+	if !c.id().Owns(live.Labels) || live.Labels["kedgr.operation"] != opID || live.Labels["kedgr.oneoff"] != step.Role {
+		return errors.New("one-off recovery ownership mismatch")
+	}
+	if live.Running {
+		if err = e.StopContainer(ctx, live.ID, 10); err != nil {
+			return errors.New("one-off recovery stop failed")
+		}
+		live, err = e.InspectContainer(ctx, live.ID)
+		if err != nil || live.Running {
+			return errors.New("one-off recovery stop unconfirmed")
 		}
 	}
 	return nil

@@ -31,7 +31,7 @@ func (e placementFailure) Unwrap() []error { return []error{errPlacementCheck, e
 
 // placementMessage is the text of a placement refusal. APP, ROLE and SERVER are manifest identifiers, checked before they
 // go into the text.
-var placementMessage = regexp.MustCompile(`^app [a-z0-9][a-z0-9_-]{0,62}(: server [a-z0-9][a-z0-9_-]{0,62} (has not joined the cluster|has no kedgr\.server label; set it up with kedgr setup)|: a node other than server [a-z0-9][a-z0-9_-]{0,62} carries its kedgr\.server label; remove the label there| role [a-z0-9][a-z0-9_-]{0,62}: no ready, active server matches its placement| has data and must name its server in a cluster of several servers)$`)
+var placementMessage = regexp.MustCompile(`^app [a-z0-9][a-z0-9_-]{0,62}(: server [a-z0-9][a-z0-9_-]{0,62} (has not joined the cluster|has no kedgr\.server label; set it up with kedgr setup)|: a node other than server [a-z0-9][a-z0-9_-]{0,62} carries its kedgr\.server label; remove the label there|( role [a-z0-9][a-z0-9_-]{0,62})?: no ready, active server matches its placement| has data and must name its server in a cluster of several servers)$`)
 
 var placementName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 

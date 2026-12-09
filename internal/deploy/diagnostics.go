@@ -388,9 +388,9 @@ func (c *Controller) captureRole(ctx context.Context, opID string, intent state.
 
 // captureOneOff collects evidence for a failed or timed-out one-off container: its state, exit code, error and last lines
 // of output.
-func (c *Controller) captureOneOff(ctx context.Context, containerID, role string) Diagnostic {
+func (c *Controller) captureOneOff(ctx context.Context, host Host, containerID, role string) Diagnostic {
 	d := Diagnostic{Kind: "oneoff", Name: role, Container: containerID, Captured: time.Now().UTC()}
-	de, ok := c.agentHostOr().(diagnosticEngine)
+	de, ok := host.(diagnosticEngine)
 	if !ok || containerID == "" {
 		return d
 	}

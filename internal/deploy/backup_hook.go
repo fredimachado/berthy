@@ -62,6 +62,11 @@ func hookFailureText(err error, when string) string {
 	if errors.As(err, &f) && f.diagnostic.Kind == "backup" {
 		return when + "-deploy backup failed"
 	}
+	// A command whose server cannot be used, by its placement, never ran: the refusal says why.
+	var r Refusal
+	if errors.As(err, &r) && placementRefusal(r) {
+		return string(r)
+	}
 	return when + "-deploy command failed"
 }
 

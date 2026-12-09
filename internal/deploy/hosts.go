@@ -329,6 +329,9 @@ func (pc placementView) roleHost(ctx context.Context, app, role string, where ma
 		if fault != nil {
 			return nil, "", fault
 		}
+		if role == "" {
+			return nil, "", Refusal("app " + app + ": no ready, active server matches its placement")
+		}
 		return nil, "", Refusal("app " + app + " role " + role + ": no ready, active server matches its placement")
 	}
 	return pc.serverHost(ctx, pc.agent)
