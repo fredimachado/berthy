@@ -188,6 +188,37 @@ func targetRefusal(t setup.TargetCopy) string {
 // claimed reports a target copy that has imported something, which must be discarded before another copy replaces it.
 func claimed(t setup.TargetCopy) bool { return t.Probe.Importing+t.Probe.Done > 0 }
 
+// discardedClaims are the volumes the run's discard removes before it parks, each mapped to the attempt whose label the
+// discard removes: the names the selected agent's parked copy records as importing or done. The agent's discard clears
+// exactly these (handleDiscard, internal/agent/handoff_import.go), from the same records GET handoff lists. It is nil
+// unless step is migrateDiscardPark and the selected agent's row is that parked copy, of the attempt the discard names.
+func discardedClaims(step migrationStep, v migrationView) map[string]string {
+	live := v.TargetLive
+	if step != migrateDiscardPark || live == nil || live.Side != string(state.HandoffTarget) || live.Phase != string(state.HandoffParked) ||
+		live.Attempt != v.Target.Probe.Handoff.Attempt {
+		return nil
+	}
+	claims := map[string]string{}
+	for _, vol := range live.Volumes {
+		if vol.Status == state.VolumeImporting || vol.Status == state.VolumeDone {
+			claims[vol.Name] = live.Attempt
+		}
+	}
+	return claims
+}
+
+// foreignVolumes are the names, in order, that held holds and that the discard does not remove: no claim for that name, or
+// a label other than the claim's attempt.
+func foreignVolumes(names []string, held, claims map[string]string) []string {
+	var foreign []string
+	for _, n := range names {
+		if attempt, ok := held[n]; ok && (claims[n] == "" || attempt != claims[n]) {
+			foreign = append(foreign, n)
+		}
+	}
+	return foreign
+}
+
 // newMoveStep is Table 2: no move on the configured agent, or a finished one there and another server selected.
 func newMoveStep(v migrationView) (migrationStep, string) {
 	if reason := targetRefusal(v.Target); reason != "" {

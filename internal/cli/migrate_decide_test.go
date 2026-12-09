@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"maps"
+	"slices"
 	"testing"
 
 	"kedgr/internal/api"
@@ -211,5 +213,49 @@ func TestMigrationRowsBySource(t *testing.T) {
 				t.Fatalf("decided = %v, want %v", decided, tc.decided)
 			}
 		})
+	}
+}
+
+// The run's discard removes the volumes the selected agent's parked copy records as importing or done, of the attempt the
+// discard names, and only on the step that discards before the park. Every other held name is foreign (plan-471 A3).
+func TestDiscardedClaims(t *testing.T) {
+	live := targetRow("parked", otherAttempt)
+	live.Volumes = []api.HandoffVolumeStatus{{Name: "importing", Movable: true, Status: "importing"}, {Name: "done", Movable: true, Status: "done"},
+		{Name: "new", Movable: true}, {Name: "purged", Movable: true, Status: "purged"}, {Name: "foreign", Movable: true, Status: "foreign"}}
+	view := func(edit func(v *migrationView)) migrationView {
+		v := migrationView{Target: targetCopy("parked", "target", otherAttempt, 1, 1), TargetLive: live}
+		if edit != nil {
+			edit(&v)
+		}
+		return v
+	}
+	for _, tc := range []struct {
+		name string
+		step migrationStep
+		v    migrationView
+		want map[string]string
+	}{
+		{"the discarding park", migrateDiscardPark, view(nil), map[string]string{"importing": otherAttempt, "done": otherAttempt}},
+		{"a plain park", migratePark, view(nil), nil},
+		{"no live row", migrateDiscardPark, view(func(v *migrationView) { v.TargetLive = nil }), nil},
+		{"another attempt live", migrateDiscardPark, view(func(v *migrationView) { v.TargetLive = targetRow("parked", moveAttempt) }), nil},
+		{"a copy that is not parked", migrateDiscardPark, view(func(v *migrationView) { v.TargetLive = targetRow("arrived", otherAttempt) }), nil},
+	} {
+		if got := discardedClaims(tc.step, tc.v); !maps.Equal(got, tc.want) || (got == nil) != (tc.want == nil) {
+			t.Errorf("%s: claims %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	names := []string{"absent", "unclaimed", "claimed", "relabelled", "unlabelled"}
+	held := map[string]string{"unclaimed": otherAttempt, "claimed": otherAttempt, "relabelled": moveAttempt, "unlabelled": ""}
+	claims := map[string]string{"claimed": otherAttempt, "relabelled": otherAttempt, "unlabelled": otherAttempt, "absent": otherAttempt}
+	if got, want := foreignVolumes(names, held, claims), []string{"unclaimed", "relabelled", "unlabelled"}; !slices.Equal(got, want) {
+		t.Errorf("foreign %q, want %q", got, want)
+	}
+	if got := foreignVolumes(names, held, nil); !slices.Equal(got, []string{"unclaimed", "claimed", "relabelled", "unlabelled"}) {
+		t.Errorf("without claims, foreign %q", got)
+	}
+	if got := foreignVolumes(names, map[string]string{}, claims); len(got) != 0 {
+		t.Errorf("nothing held, foreign %q", got)
 	}
 }

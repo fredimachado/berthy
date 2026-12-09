@@ -41,6 +41,11 @@ const (
 	migrateRunAgain            = "run kedgr migrate again to finish"
 	migrateTokenLeft           = "the token saved for the old server's address could not be removed from the credential store"
 	migrateNotThisRun          = "the old server holds a move this run did not start; nothing was restored: run kedgr migrate --abort to restore it"
+	migrateVolumeInTheWay      = "the new server already has a volume this move would copy"
+	// migrateForeignVolume ends the line naming each such volume: "volume " + name + migrateForeignVolume.
+	migrateForeignVolume = " exists on the new server and was not created by this move: remove it by hand if it holds nothing you need"
+	// migrateVolumesLater ends a dry run's line for a setup.VolumesUnchecked answer.
+	migrateVolumesLater = "; the move checks them before it stops the apps"
 )
 
 // migrateRowZeroPreview is row 0's dry run with a selector: what it previews is the earlier move, on the configured server
@@ -55,6 +60,8 @@ type migrateServer interface {
 	probe(ctx context.Context) (selected string, copy setup.TargetCopy, ok bool)
 	// provision runs ProvisionSteps.
 	provision(ctx context.Context) bool
+	// heldVolumes reads which of names the server's Docker holds, with each one's move label (setup.ProbeVolumes).
+	heldVolumes(ctx context.Context, names []string) (map[string]string, error)
 	// install puts the moved state on the server with the key copy, then checks the agent with token.
 	install(ctx context.Context, moved movedState, token string) bool
 }
@@ -204,7 +211,7 @@ func (m *migrateRun) run(ctx context.Context) bool {
 	}
 	step, reason = nextMigrationStep(v)
 	if step == migratePark || step == migrateDiscardPark {
-		reason = m.preParkRefusal(ctx)
+		reason = m.preParkRefusal(ctx, discardedClaims(step, v))
 	}
 	if step == migrateRefuse || reason != "" {
 		return m.fail("decide", reason)
@@ -216,9 +223,10 @@ func (m *migrateRun) run(ctx context.Context) bool {
 	return m.forward(ctx, step, v)
 }
 
-// preParkRefusal is the fixed reason a new move cannot park, or "": an app the target could not start again, or a Compose
-// app whose images it could not reproduce. The texts are the agent's fixed reasons.
-func (m *migrateRun) preParkRefusal(ctx context.Context) string {
+// preParkRefusal is the fixed reason a new move cannot park, or "": an app the target could not start again, a Compose app
+// whose images it could not reproduce, or a volume in the way on the selected server (volumeRefusal). The app texts are the
+// agent's fixed reasons. claims are the volumes the run's discard removes first (discardedClaims).
+func (m *migrateRun) preParkRefusal(ctx context.Context, claims map[string]string) string {
 	if m.c.Phase != "" && m.c.Phase != "arrived" {
 		return "" // a stopping source: the park the re-run completes recorded its apps already
 	}
@@ -235,6 +243,38 @@ func (m *migrateRun) preParkRefusal(ctx context.Context) string {
 		if !a.Reproducible {
 			return "app " + a.Name + ": " + a.Reason
 		}
+	}
+	return m.volumeRefusal(ctx, claims)
+}
+
+// volumeRefusal is the fixed reason a new move cannot park because the selected server holds a volume of a name the move
+// would copy that its discard does not remove, or "". Each such volume gets its own line. An answer that leaves the
+// volumes unchecked lets a dry run go on with a line that says so, and stops a real run (plan-471 A7, A8).
+func (m *migrateRun) volumeRefusal(ctx context.Context, claims map[string]string) string {
+	var names []string
+	for _, v := range m.c.Volumes {
+		if v.Movable {
+			names = append(names, v.Name)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	held, err := m.srv.heldVolumes(ctx, names)
+	var unchecked *setup.VolumesUnchecked
+	switch {
+	case errors.As(err, &unchecked) && m.dry:
+		m.lines = append(m.lines, unchecked.Error()+migrateVolumesLater)
+		return ""
+	case err != nil:
+		return m.errText(err)
+	}
+	foreign := foreignVolumes(names, held, claims)
+	for _, name := range foreign {
+		m.lines = append(m.lines, "volume "+name+migrateForeignVolume)
+	}
+	if len(foreign) > 0 {
+		return migrateVolumeInTheWay
 	}
 	return ""
 }

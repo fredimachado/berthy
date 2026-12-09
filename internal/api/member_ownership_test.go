@@ -185,6 +185,10 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 		"setup/handoff_state.go:handoffStateToken:tag:digest": 1,
 		"setup/handoff_state.go:handoffStateToken:tag:scope":  1,
 		"setup/handoff_state.go:handoffStateToken:tag:agent":  1,
+		// The line kedgr agent handoff-volumes prints for kedgr migrate's setup session: a helper's output, not the agent API.
+		"setup/handoff_volumes.go:heldVolumesLine:tag:volumes": 1,
+		"setup/handoff_volumes.go:heldVolumeEntry:tag:name":    1,
+		"setup/handoff_volumes.go:heldVolumeEntry:tag:attempt": 1,
 	}
 
 	// The text log row is a second view of the same agent contract.

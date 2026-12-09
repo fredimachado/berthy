@@ -566,6 +566,10 @@ func (v *sessionServer) probe(ctx context.Context) (string, setup.TargetCopy, bo
 	return strings.TrimPrefix(v.s.AgentURL(), "http://"), held, true
 }
 
+func (v *sessionServer) heldVolumes(ctx context.Context, names []string) (map[string]string, error) {
+	return setup.ProbeVolumes(ctx, v.s, names)
+}
+
 func (v *sessionServer) provision(ctx context.Context) bool {
 	return setup.Run(ctx, v.s, setup.ProvisionSteps(), v.show)
 }

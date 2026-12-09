@@ -5,7 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -15,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"kedgr/internal/agent"
 	"kedgr/internal/scope"
 	"kedgr/internal/state"
 )
@@ -40,6 +44,7 @@ type movedFake struct {
 	publishes  int    // runs of the publish script of an installed copy
 	publishErr int    // its exit code
 	staged     Result // the answer to the staged binary probe
+	volumes    Result // the answer to the volume check
 	scripts    []string
 	uploads    [][]byte
 	onDisk     []bool
@@ -64,6 +69,8 @@ func (f *movedFake) Run(_ context.Context, script string, stdin io.Reader) (Resu
 		return Result{Code: f.probeCode, Stdout: line}, err
 	case strings.HasPrefix(script, "# staged binary probe"):
 		return f.staged, nil
+	case strings.HasPrefix(script, "# read move volumes"):
+		return f.volumes, nil
 	case strings.HasPrefix(script, "# publish moved state"):
 		f.publishes++
 		return Result{Code: f.publishErr}, nil
@@ -519,5 +526,101 @@ func TestStagedBinaryProbeAcceptsOnlyAFixedAnswer(t *testing.T) {
 				t.Fatalf("staged binary probes %q", probes)
 			}
 		})
+	}
+}
+
+// ProbeVolumes reads the new server's volumes by the volume check's fixed answers: no Docker holds none, a stopped Docker
+// or a kedgr without the helper leaves them unchecked, and anything else is the helper's line or a read failure whose text
+// shows nothing the server printed (plan-471 A5 to A9, review F5).
+func TestProbeVolumesAnswers(t *testing.T) {
+	const attempt = "0123456789abcdef"
+	line, err := EncodeHeldVolumes([]HeldVolume{{Name: "shop-dev-data", Held: true, Attempt: attempt}, {Name: "shop-dev-logs"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unread := "could not read the volumes on ops@s1"
+	for name, tc := range map[string]struct {
+		answer Result
+		held   map[string]string
+		want   string
+	}{
+		"no Docker":         {Result{Stdout: []byte("no-docker\n")}, map[string]string{}, ""},
+		"Docker stopped":    {Result{Stdout: []byte("docker-stopped\n")}, nil, ErrVolumesDockerStopped.Error()},
+		"no helper":         {Result{Stdout: []byte("no-helper\n")}, nil, ErrVolumesNoHelper.Error()},
+		"an older kedgr":    {Result{Code: 2, Stderr: []byte("agent requires --config\n")}, nil, ErrVolumesNoHelper.Error()},
+		"no kedgr":          {Result{Code: 127}, nil, ErrVolumesNoHelper.Error()},
+		"the helper's line": {Result{Stdout: line}, map[string]string{"shop-dev-data": attempt}, ""},
+		"a failed read": {Result{Code: 1, Stdout: []byte(`{"Name":"a","Labels":{"secret":"SENTINEL"}}`), Stderr: []byte("SENTINEL")},
+			nil, unread},
+		"an unknown word": {Result{Stdout: []byte("SENTINEL\n")}, nil, unread},
+		"no answer":       {Result{}, nil, unread},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &movedFake{volumes: tc.answer}
+			s := movedSession(f)
+			held, err := ProbeVolumes(context.Background(), s, []string{"shop-dev-data", "shop-dev-logs"})
+			if got := fmt.Sprint(err); tc.want != "" && got != tc.want || tc.want == "" && err != nil {
+				t.Fatalf("error %q, want %q", got, tc.want)
+			}
+			if !maps.Equal(held, tc.held) || (tc.held == nil) != (held == nil) {
+				t.Fatalf("held %v, want %v", held, tc.held)
+			}
+			if len(f.scripts) != 1 || !strings.HasPrefix(f.scripts[0], "# read move volumes\n") ||
+				!strings.Contains(f.scripts[0], " 'shop-dev-data' 'shop-dev-logs'\n") {
+				t.Fatalf("scripts %q", f.scripts)
+			}
+		})
+	}
+	var unchecked *VolumesUnchecked
+	if f := (&movedFake{volumes: Result{Stdout: []byte("docker-stopped\n")}}); !errors.As(func() error {
+		_, err := ProbeVolumes(context.Background(), movedSession(f), []string{"a"})
+		return err
+	}(), &unchecked) {
+		t.Fatal("a stopped Docker is not a VolumesUnchecked")
+	}
+}
+
+// The check reads Docker's activity in its own script, never from the facts an earlier probe cached: Docker may have
+// stopped since (review F2).
+func TestProbeVolumesIgnoresCachedFacts(t *testing.T) {
+	f := &movedFake{volumes: Result{Stdout: []byte("docker-stopped\n")}}
+	s := movedSession(f)
+	s.F = &Facts{Docker: true, DockerActive: true}
+	if _, err := ProbeVolumes(context.Background(), s, []string{"a"}); err != ErrVolumesDockerStopped {
+		t.Fatalf("error %v, want ErrVolumesDockerStopped", err)
+	}
+}
+
+// The helper reads the Docker socket agent.json names, else Docker's default one.
+func TestProbeVolumesSocket(t *testing.T) {
+	for want, existing := range map[string]*agent.File{
+		"'/run/other.sock'":      {DockerSocket: "/run/other.sock"},
+		"'/var/run/docker.sock'": nil,
+	} {
+		f := &movedFake{volumes: Result{Stdout: []byte("no-docker\n")}}
+		s := movedSession(f)
+		s.existing = existing
+		if _, err := ProbeVolumes(context.Background(), s, []string{"a"}); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.scripts) != 1 || !strings.Contains(f.scripts[0], " agent handoff-volumes "+want+" 'a'\n") {
+			t.Fatalf("scripts %q, want the socket %s", f.scripts, want)
+		}
+	}
+	f := &movedFake{volumes: Result{Stdout: []byte("no-docker\n")}}
+	s := movedSession(f)
+	s.existing = &agent.File{}
+	if _, err := ProbeVolumes(context.Background(), s, []string{"a"}); err != nil || !strings.Contains(f.scripts[0], "'/var/run/docker.sock'") {
+		t.Fatalf("an agent.json without a socket: %v, scripts %q", err, f.scripts)
+	}
+}
+
+// A name that is not a Docker volume name is refused before any script runs.
+func TestProbeVolumesRefusesANameDockerCannotHold(t *testing.T) {
+	for _, name := range []string{"-rf", "a b"} {
+		f := &movedFake{}
+		if _, err := ProbeVolumes(context.Background(), movedSession(f), []string{"a", name}); err != errVolumeName || len(f.scripts) != 0 {
+			t.Fatalf("%q: %v, scripts %q", name, err, f.scripts)
+		}
 	}
 }
