@@ -476,8 +476,41 @@ func (c *Controller) closeOpenSessions(ctx context.Context, stopAdmission bool) 
 
 // RemoveOrphanSessions removes the containers of run sessions and of job, backup and restore runs an earlier agent process left behind: a running
 // agent owns neither of an earlier process, whatever state its container is in. Containers of other environments are left alone.
+// Every server is cleaned: one that cannot answer is skipped with a fixed log line, and one with no kedgr node runs none.
 func (c *Controller) RemoveOrphanSessions(ctx context.Context) error {
-	e, ok := c.agentHostOr().(orphanEngine)
+	hs := c.hosts()
+	if hs == nil {
+		return errors.New("session cleanup unavailable")
+	}
+	servers, err := hs.Servers(ctx)
+	if err != nil {
+		return errors.New("session cleanup unavailable")
+	}
+	var failed error
+	for _, s := range servers {
+		h, err := hs.Host(ctx, s)
+		var fault *engine.ServerError
+		switch {
+		case errors.As(err, &fault) && fault.Fault == engine.ServerUnregistered:
+			continue
+		case err != nil:
+			log := logctx.From(ctx, c.Log)
+			if resolvedServer.MatchString(s) {
+				log = log.With("server", s)
+			}
+			log.WarnContext(ctx, "session cleanup skipped a server that cannot answer")
+			continue
+		}
+		if err := c.removeOrphans(ctx, h); err != nil {
+			failed = err
+		}
+	}
+	return failed
+}
+
+// removeOrphans removes this environment's session and command containers on one server.
+func (c *Controller) removeOrphans(ctx context.Context, h Host) error {
+	e, ok := h.(orphanEngine)
 	if !ok {
 		return errors.New("session cleanup unavailable")
 	}

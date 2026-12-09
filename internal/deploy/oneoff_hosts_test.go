@@ -1,7 +1,10 @@
 package deploy
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -199,6 +202,42 @@ func TestImageJobRunsOnAMatchingServer(t *testing.T) {
 	}
 	if got := fb.callList(); !strings.HasPrefix(got, "create,start,wait,remove,create,attach ") || fa.callList() != "" {
 		t.Fatalf("server b %s, server a %s, want the session on b", got, fa.callList())
+	}
+}
+
+// The containers an earlier agent process left are removed on every server. A server that cannot answer is skipped with a
+// fixed log line, so the others are still cleaned; a server with no kedgr node holds none and is skipped quietly.
+func TestOrphanSessionsAreRemovedOnEveryServer(t *testing.T) {
+	c, fa := runSessionFixture(t)
+	fb := newRunSessionFake()
+	var logs bytes.Buffer
+	c.Log = slog.New(slog.NewJSONHandler(&logs, nil))
+	fa.labels["mine-a"] = map[string]string{"kedgr.environment": "test", "kedgr.session": "a", "kedgr.oneoff": "session"}
+	fb.labels["mine-b"] = map[string]string{"kedgr.environment": "test", "kedgr.job": "report", "kedgr.oneoff": "job"}
+	fb.labels["other-b"] = map[string]string{"kedgr.environment": "prod", "kedgr.session": "c"}
+	c.Hosts = namedServers{agent: "a", hosts: map[string]Host{"a": fa, "b": fb, "c": fa, "d": fa}, faults: map[string]error{
+		"c": &engine.ServerError{Server: "c", Fault: engine.ServerUnreachable},
+		"d": &engine.ServerError{Server: "d", Fault: engine.ServerUnregistered},
+	}}
+	if err := c.RemoveOrphanSessions(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	_, keptA := fa.labels["mine-a"]
+	_, keptB := fb.labels["mine-b"]
+	_, otherB := fb.labels["other-b"]
+	if keptA || keptB || !otherB {
+		t.Fatalf("left on a %v, on b %v, other environment's on b %v, want only the other environment's", keptA, keptB, otherB)
+	}
+	var lines []map[string]any
+	for line := range strings.Lines(logs.String()) {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, record)
+	}
+	if len(lines) != 1 || lines[0]["msg"] != "session cleanup skipped a server that cannot answer" || lines[0]["server"] != "c" {
+		t.Fatalf("log %v, want one fixed line for server c", lines)
 	}
 }
 
