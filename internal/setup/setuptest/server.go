@@ -12,6 +12,7 @@ import (
 	"io"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -45,10 +46,11 @@ type Server struct {
 	Active, Enabled               bool        // the agent service
 	Peers                         [][2]string // the state directory and key file of each other environment agent.json hosts
 
-	Containers   []Container
-	RefuseRemove map[string]bool
-	Dirs         map[string]bool
-	ProjectPeer  bool
+	Containers    []Container
+	RefuseRemove  map[string]bool
+	StartOnRemove string // ID of a container that starts before Docker handles its removal
+	Dirs          map[string]bool
+	ProjectPeer   bool
 
 	// LoseAt makes the answer of the LoseAt-th mutation (from 1) fail as a lost SSH connection after the mutation ran.
 	LoseAt    int
@@ -120,19 +122,44 @@ func (s *Server) listOneOffs() (setup.Result, error) {
 	return out(b.String())
 }
 
-func (s *Server) removeOneOffs(input string) (setup.Result, error) {
+func (s *Server) removeOneOffs(script, input string) (setup.Result, error) {
 	ids, ok := strings.CutSuffix(input, "\nend\n")
 	if !ok {
 		return setup.Result{Code: 3}, nil
 	}
-	names := strings.Split(ids, "\n")
+	requested := strings.Split(ids, "\n")
+	_, command, ok := strings.Cut(script, " container rm")
+	if !ok {
+		s.t.Fatal("one-off removal did not run docker container rm")
+	}
+	args, _, _ := strings.Cut(command, "\n")
+	var force bool
+	for _, arg := range strings.Fields(args) {
+		flag, value, hasValue := strings.Cut(arg, "=")
+		if flag != "--force" && flag != "-f" {
+			continue
+		}
+		force = true
+		if hasValue {
+			var err error
+			if force, err = strconv.ParseBool(value); err != nil {
+				return setup.Result{Code: 1}, nil
+			}
+		}
+	}
+	for i, c := range s.Containers {
+		if c.ID == s.StartOnRemove && slices.Contains(requested, c.ID) {
+			s.Containers[i].Status = "running"
+			break
+		}
+	}
 	before := len(s.Containers)
 	code := 0
 	s.Containers = slices.DeleteFunc(s.Containers, func(c Container) bool {
-		if !slices.Contains(names, c.ID) {
+		if !slices.Contains(requested, c.ID) {
 			return false
 		}
-		if c.Status == "running" || s.RefuseRemove[c.ID] {
+		if (c.Status == "running" && !force) || s.RefuseRemove[c.ID] {
 			code = 1
 			return false
 		}
@@ -275,7 +302,7 @@ func (s *Server) answer(script string, stdin io.Reader) (setup.Result, error) {
 	case first == "# list one-off containers":
 		return s.listOneOffs()
 	case first == "# remove one-off containers":
-		return s.removeOneOffs(string(input()))
+		return s.removeOneOffs(script, string(input()))
 	case first == "# remove environment directories":
 		return s.removeEnvironmentDirs(script)
 	case first == "# write removal record":

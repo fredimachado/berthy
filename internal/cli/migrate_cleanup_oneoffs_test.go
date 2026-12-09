@@ -160,3 +160,20 @@ func TestCleanupReportsAPartialRemoval(t *testing.T) {
 	}
 	h.converged(true)
 }
+
+func TestCleanupKeepsOneOffStartedAfterInspect(t *testing.T) {
+	h := newCleanupHarness(t, true)
+	seedLeftovers(h)
+	h.srv.Locked(func(s *setuptest.Server) { s.StartOnRemove = s.Containers[1].ID })
+
+	code, r := h.run()
+	want := "containers: removed 1 stopped one-off container of shop/dev: hook-a; could not remove 1: hook-b: run kedgr migrate --cleanup again"
+	if code != 1 || failure(r) != want {
+		t.Fatalf("exit %d, failure %q, want exit 1 and %q", code, failure(r), want)
+	}
+	h.srv.Locked(func(s *setuptest.Server) {
+		if len(s.Containers) != 1 || s.Containers[0].Name != "/hook-b" || s.Containers[0].Status != "running" {
+			t.Fatalf("remaining containers %+v, want only the running hook-b", s.Containers)
+		}
+	})
+}
