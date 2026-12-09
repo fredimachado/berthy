@@ -422,5 +422,9 @@ func TestPlacementLabels(t *testing.T) {
 		{"unquoted number", imageApp("placement:\n  labels:\n    rack: 1", ""), "apps.api.placement.labels.rack", unquoted},
 		{"unquoted boolean", imageApp("", "placement:\n  labels:\n    gpu: true"), "apps.api.roles.web.placement.labels.gpu", unquoted},
 		{"unquoted number on every server", connector("placement:\n  every_server: true\n  labels:\n    rack: 1.5"), "ingress.cloudflare.placement.labels.rack", unquoted},
+		// A list or a mapping is not a string either.
+		{"sequence", imageApp("placement:\n  labels:\n    zone: [a, b]", ""), "apps.api.placement.labels.zone", unquoted},
+		{"block sequence", imageApp("", "placement:\n  labels:\n    zone:\n      - a"), "apps.api.roles.web.placement.labels.zone", unquoted},
+		{"mapping", connector("placement:\n  labels:\n    zone:\n      eu: a"), "ingress.cloudflare.placement.labels.zone", unquoted},
 	})
 }
