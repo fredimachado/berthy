@@ -153,6 +153,16 @@ migrate() {
   "${cmd[@]}" </dev/null > "$private/$name.json" 2>"$LOG/migrate-$name.stderr" || code=$?
   cp "$private/$name.json" "$LOG/migrate-$name.json"
 }
+# tuidriver_command quotes each argument for the driver's splitCommand parser.
+tuidriver_command() {
+  local arg sep=
+  for arg in "$@"; do
+    arg=${arg//\\/\\\\}
+    arg=${arg//\"/\\\"}
+    printf '%s"%s"' "$sep" "$arg"
+    sep=' '
+  done
+}
 # migrate_tty NAME LAST CODE ARGS: capture the last screen of a migrate run and check its exit code.
 # The driver writes the snapshot to $LOG/tui-NAME/out/end.txt and leaves its own exit code in $code.
 migrate_tty() {
@@ -163,7 +173,7 @@ migrate_tty() {
   jq -n --arg last "$last" --argjson code "$want" \
     '[{wait_text: $last, timeout: "600s"}, {snapshot: "end"}, {expect_exit: $code, timeout: "60s"}]' > "$dir/script.json"
   code=0
-  "$TUI_BIN" --command "$BIN migrate -e $ENVN --config $cfg --binary $BIN --no-install-docker $*" --size 160x100 \
+  "$TUI_BIN" --command "$(tuidriver_command "$BIN" migrate -e "$ENVN" --config "$cfg" --binary "$BIN" --no-install-docker "$@")" --size 160x100 \
     --script "$dir/script.json" --out "$dir/out" --timeout 700s --redact-env "$token_env" > "$dir/driver.log" 2>&1 || code=$?
 }
 stopped_at() { jq -r '.stopped_at // ""' "$private/$1.json"; }
