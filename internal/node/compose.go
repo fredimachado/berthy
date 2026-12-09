@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -59,6 +61,13 @@ func decodeCompose(body io.Reader) (composeRequest, bool) {
 	if strictjson.Unmarshal(b, &req.ComposeRequest) != nil || !engine.ValidComposeProject(req.Project) {
 		return composeRequest{}, false
 	}
+	// The decoded command cannot tell an absent field from its zero value; the body can.
+	var present struct {
+		Command map[string]json.RawMessage `json:"command"`
+	}
+	if json.Unmarshal(b, &present) != nil || !commandFieldsAllowed(present.Command) {
+		return composeRequest{}, false
+	}
 	command, ok := engine.CommandOfWire(req.Command)
 	if !ok {
 		return composeRequest{}, false
@@ -83,6 +92,36 @@ func decodeCompose(body io.Reader) (composeRequest, bool) {
 		return composeRequest{}, false
 	}
 	return req, true
+}
+
+// commandFields are the fields a command of each kind may carry. Any other field is refused when it is present, even with
+// its zero value, such as "volumes":false on a ps (4d).
+var commandFields = map[string][]string{
+	nodeproto.ComposeKindConfig:  {"kind"},
+	nodeproto.ComposeKindHash:    {"kind", "services"},
+	nodeproto.ComposeKindUp:      {"kind", "mode", "services"},
+	nodeproto.ComposeKindRestart: {"kind"},
+	nodeproto.ComposeKindPS:      {"kind"},
+	nodeproto.ComposeKindDown:    {"kind", "volumes", "forget"},
+}
+
+// commandFieldsAllowed reports whether every field present in command, a ComposeCommand's JSON object, is one its kind
+// takes. An unknown kind is left to CommandOfWire.
+func commandFieldsAllowed(command map[string]json.RawMessage) bool {
+	var kind string
+	if json.Unmarshal(command["kind"], &kind) != nil {
+		return false
+	}
+	allowed, ok := commandFields[kind]
+	if !ok {
+		return true
+	}
+	for field := range command {
+		if !slices.Contains(allowed, field) {
+			return false
+		}
+	}
+	return true
 }
 
 // compose runs one Compose command for a project in the node's Compose root, laid out as the comment on runCompose says

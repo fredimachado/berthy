@@ -142,6 +142,24 @@ func TestRemoteComposeShipsTheProject(t *testing.T) {
 	}
 }
 
+// A Compose result without an exit status is not a run that succeeded: a 200 whose exit is absent or null is an invalid
+// answer, with no output and no *ComposeExitError (4d review F11).
+func TestRemoteComposeNeedsAnExitStatus(t *testing.T) {
+	for _, answer := range []string{`{}`, `{"exit":null,"stdout":"","stderr":""}`, `{"stdout":"b2s=","stderr":""}`} {
+		node := &fakeComposeNode{answer: func(w http.ResponseWriter, _ []byte) {
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(answer)) //nolint:errcheck // The test reads the client's answer.
+		}}
+		h := remoteComposeHost(t, node)
+		run, _ := remoteProject(t)
+		stdout, stderr, err := h.RunCompose(t.Context(), run)
+		var exit *ComposeExitError
+		if err == nil || errors.As(err, &exit) || stdout != nil || stderr != nil {
+			t.Errorf("answer %s: %q %q %v, want an invalid answer", answer, stdout, stderr, err)
+		}
+	}
+}
+
 // A node that cannot run Compose is "compose unavailable"; any other refusal is fixed text. Neither holds what the node
 // sent, which here echoes the request: the .env and the registry auth never reach an error (R-S2).
 func TestRemoteComposeRefusalHoldsNoSecret(t *testing.T) {

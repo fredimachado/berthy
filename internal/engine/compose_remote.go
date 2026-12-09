@@ -66,15 +66,26 @@ func (d *daemon) RunCompose(ctx context.Context, r ComposeRun) ([]byte, []byte, 
 	if err != nil {
 		return nil, nil, d.parseError(ctx, err)
 	}
-	var result nodeproto.ComposeResult
+	// nodeproto.ComposeResult, with its exit status as a pointer: an answer without one is no run that succeeded.
+	var result struct {
+		Exit   *int   `json:"exit"`
+		Stdout []byte `json:"stdout"`
+		Stderr []byte `json:"stderr"`
+	}
 	if err := strictjson.Unmarshal(answer, &result); err != nil {
 		return nil, nil, d.parseError(ctx, err)
 	}
-	if result.Exit != 0 {
-		return result.Stdout, result.Stderr, &ComposeExitError{Code: result.Exit}
+	if result.Exit == nil {
+		return nil, nil, d.parseError(ctx, errComposeNoExit)
+	}
+	if *result.Exit != 0 {
+		return result.Stdout, result.Stderr, &ComposeExitError{Code: *result.Exit}
 	}
 	return result.Stdout, result.Stderr, nil
 }
+
+// errComposeNoExit is a node's Compose result without an exit status.
+var errComposeNoExit = errors.New("compose result has no exit status")
 
 // errComposeFiles is a project directory a node cannot take: too many files or bytes, or a name the node refuses.
 var errComposeFiles = errors.New("compose files cannot be sent to the server")
