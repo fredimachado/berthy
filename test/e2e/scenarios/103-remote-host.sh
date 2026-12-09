@@ -179,7 +179,8 @@ second="kedgr-103-$PROJECT-$ENVN-second"
 request_on_s2 "$first" || die "cannot make a request inside s2's replica"
 logged() { cli logs web --replica "$replica" --tail 50 </dev/null | grep -Fq "GET /?$first HTTP"; }
 if wait_for "the request's log line" logged; then pass "logs --replica reads s2's replica"; else fail "logs --replica reads s2's replica" "no line for $first"; fi
-cli logs web --replica "$replica" -f </dev/null >"$private/follow.out" 2>&1 &
+# The binary itself goes to the background, not the cli function: $! is then kedgr's own PID, which the kill ends.
+"$BIN" logs -e "$ENVN" --config "$cfg" web --replica "$replica" -f </dev/null >"$private/follow.out" 2>&1 &
 follow_pid=$!
 followed() { grep -Fq "GET /?$1 HTTP" "$private/follow.out"; }
 wait_for "the follow's first line" followed "$first" || fail "logs -f streams s2's replica" "the follow never showed $first"
