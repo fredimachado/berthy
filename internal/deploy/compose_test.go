@@ -314,7 +314,7 @@ func newComposeDocker(containers ...engine.ComposeContainer) *composeDocker {
 }
 
 func composeApp(stateful bool) manifest.Manifest {
-	return manifest.Manifest{Project: "shop", Network: "kedgr", Apps: map[string]manifest.App{"db": {Kind: "compose", File: "compose.yaml", Stateful: stateful, Deploy: manifest.Deploy{DeployTimeout: "30s", DrainTimeout: "5s"}}}}
+	return manifest.Manifest{Project: "shop", Network: "kedgr", Apps: map[string]manifest.App{"db": {Kind: "compose", File: "compose.yaml", Stateful: stateful, Deploy: manifest.Deploy{DrainTimeout: "5s"}}}}
 }
 
 func composeReq(id, file string, m manifest.Manifest) Request {
