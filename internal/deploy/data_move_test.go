@@ -94,7 +94,7 @@ func TestDataDoesNotMove(t *testing.T) {
 		t.Run("compose "+tc.name, func(t *testing.T) {
 			c, _, _ := placementCluster(t)
 			seedComposeRelease(t, c.Store, placedCompose(tc.applied))
-			err := c.checkPlacement(context.Background(), placedCompose(onServer("b")), []string{"db"})
+			err := c.checkPlacement(context.Background(), placedCompose(onServer("b")), []string{"db"}, true)
 			if tc.refuse == "" && err != nil || tc.refuse != "" && (err == nil || err.Error() != tc.refuse || !PublicMessage(tc.refuse)) {
 				t.Fatalf("check: %v, want %q", err, tc.refuse)
 			}
@@ -102,7 +102,7 @@ func TestDataDoesNotMove(t *testing.T) {
 	}
 	t.Run("compose never applied", func(t *testing.T) {
 		c, _, _ := placementCluster(t)
-		if err := c.checkPlacement(context.Background(), placedCompose(onServer("b")), []string{"db"}); err != nil {
+		if err := c.checkPlacement(context.Background(), placedCompose(onServer("b")), []string{"db"}, true); err != nil {
 			t.Fatalf("check: %v", err)
 		}
 	})
@@ -180,7 +180,7 @@ func TestDataRefusalNamesFollowTheirGrammars(t *testing.T) {
 		e.nodes = append(e.nodes, readyNode("n5", "worker.example", nil))
 		hs.byNode["n5"] = "worker.example"
 		hs.volumes = map[string]map[string]string{"worker.example": {"proj-test_data": "yes"}}
-		if err := c.checkPlacement(context.Background(), placedManifest(onServer("b"), true, "data:/data"), []string{"web"}); err == nil || err.Error() != refuse || !PublicMessage(refuse) {
+		if err := c.checkPlacement(context.Background(), placedManifest(onServer("b"), true, "data:/data"), []string{"web"}, true); err == nil || err.Error() != refuse || !PublicMessage(refuse) {
 			t.Fatalf("check: %v, want %q", err, refuse)
 		}
 	})
@@ -189,14 +189,14 @@ func TestDataRefusalNamesFollowTheirGrammars(t *testing.T) {
 		c, _, hs := placementCluster(t)
 		hs.volumes = map[string]map[string]string{"d": {"proj-test_" + longest: "unlabelled"}}
 		refuse := "app web: volume proj-test_" + longest + ` on server d was not created by Kedgr and may hold this app's data; Kedgr will not place the app on b. Give the app's volume a new name in the manifest and copy the data into it by hand; see "Copy an unlabelled volume into a Kedgr volume" in the user guide`
-		if err := c.checkPlacement(context.Background(), placedManifest(onServer("b"), true, longest+":/data"), []string{"web"}); err == nil || err.Error() != refuse || !PublicMessage(refuse) {
+		if err := c.checkPlacement(context.Background(), placedManifest(onServer("b"), true, longest+":/data"), []string{"web"}, true); err == nil || err.Error() != refuse || !PublicMessage(refuse) {
 			t.Fatalf("a 128-character volume: %v, want %q", err, refuse)
 		}
 		tooLong := strings.Replace(refuse, longest, longest+"v", 1)
 		if PublicMessage(tooLong) {
 			t.Fatal("PublicMessage accepts a 129-character volume")
 		}
-		if err := c.checkPlacement(context.Background(), placedManifest(onServer("b"), true, longest+"v:/data"), []string{"web"}); err == nil || err.Error() != string(errPlacementCheck) {
+		if err := c.checkPlacement(context.Background(), placedManifest(onServer("b"), true, longest+"v:/data"), []string{"web"}, true); err == nil || err.Error() != string(errPlacementCheck) {
 			t.Fatalf("a 129-character volume: %v, want the fixed failure", err)
 		}
 	})

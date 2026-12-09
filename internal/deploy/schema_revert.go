@@ -114,7 +114,8 @@ func (c *Controller) runSchemaRevert(ctx context.Context, op state.Operation, ac
 			}
 			return state.Outcome{State: "failed", Err: "deployment preflight failed"}
 		}
-		if err = c.checkPlacement(ctx, resolved.Manifest, []string{resolved.App}); err != nil {
+		// The rollback runs no command: the revert commands run from the migration's release, checked below.
+		if err = c.checkPlacement(ctx, resolved.Manifest, []string{resolved.App}, false); err != nil {
 			c.recordPreflight(ctx, op.ID, "placement", err)
 			var r Refusal
 			if errors.As(err, &r) && placementRefusal(r) {
@@ -122,6 +123,14 @@ func (c *Controller) runSchemaRevert(ctx context.Context, op state.Operation, ac
 			}
 			return state.Outcome{State: "failed", Err: "deployment preflight failed"}
 		}
+	}
+	if err = c.checkCommandPlacement(ctx, sr.Prepared.Request.Manifest, sr.Prepared.Request.App); err != nil {
+		c.recordPreflight(ctx, op.ID, "placement", err)
+		var r Refusal
+		if errors.As(err, &r) && placementRefusal(r) {
+			return state.Outcome{State: "failed", Err: string(r)}
+		}
+		return state.Outcome{State: "failed", Err: "deployment preflight failed"}
 	}
 	if c.Reserve != nil {
 		claims, err := c.reserveNames(ctx, req)

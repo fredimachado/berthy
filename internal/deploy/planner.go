@@ -163,7 +163,7 @@ func (c *Controller) prepare(ctx context.Context, req Request, image string) (re
 		if c.hosts() == nil {
 			return Plan{}, errHostsUnavailable
 		}
-		h, err := c.imageReader(ctx, releaseWheres(req.Manifest, req.App))
+		h, err := c.imageReader(ctx, releaseWheres(req.Manifest, req.App, !req.rollback))
 		if err != nil {
 			return Plan{}, err
 		}

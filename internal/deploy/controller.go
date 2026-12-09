@@ -470,7 +470,7 @@ func (c *Controller) plan(ctx context.Context, actor Actor, req Request) (result
 		return p, nil
 	}
 	check = "placement"
-	if err := c.checkPlacement(ctx, req.Manifest, []string{req.App}); err != nil {
+	if err := c.checkPlacement(ctx, req.Manifest, []string{req.App}, !req.rollback); err != nil {
 		return Plan{}, err
 	}
 	check = "image selection"
@@ -1155,6 +1155,9 @@ func (c *Controller) planSchemaRevert(ctx context.Context, actor Actor, req Requ
 	}
 	sr, err := c.schemaRevertPlan(ctx, req)
 	if err != nil {
+		return Plan{}, err
+	}
+	if err = c.checkCommandPlacement(ctx, sr.Prepared.Request.Manifest, sr.Prepared.Request.App); err != nil {
 		return Plan{}, err
 	}
 	plan := Plan{App: req.App, Image: sr.Prepared.Image, Roles: []string{}}

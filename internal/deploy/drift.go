@@ -79,7 +79,8 @@ func (c *Controller) imageDrift(ctx context.Context, release state.Release, m ma
 	if c.hosts() == nil {
 		return nil, nil, errHostsUnavailable
 	}
-	h, err := c.imageReader(ctx, releaseWheres(m, app))
+	// The roles' servers run what drift compares.
+	h, err := c.imageReader(ctx, releaseWheres(m, app, false))
 	if err != nil {
 		return nil, nil, err
 	}

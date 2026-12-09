@@ -903,7 +903,8 @@ func (c *Controller) composePreflight(ctx context.Context, req Request) error {
 	if err := c.composeReady(); err != nil {
 		return err
 	}
-	if err := c.checkPlacement(ctx, req.Manifest, []string{req.App}); err != nil {
+	// A Compose app runs no command with no role.
+	if err := c.checkPlacement(ctx, req.Manifest, []string{req.App}, false); err != nil {
 		return preflightCheck("placement", err)
 	}
 	return nil

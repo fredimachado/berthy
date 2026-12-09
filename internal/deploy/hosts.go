@@ -328,14 +328,14 @@ func (c *Controller) imageReader(ctx context.Context, wheres []manifest.Where) (
 }
 
 // releaseWheres are the placements of everything a release of app runs: each role, and the app's own placement when it
-// runs commands with no role or has no role.
-func releaseWheres(m manifest.Manifest, app string) []manifest.Where {
+// has no role, or when commands says the operation runs its commands and it has some with no role.
+func releaseWheres(m manifest.Manifest, app string, commands bool) []manifest.Where {
 	a := m.Apps[app]
 	wheres := make([]manifest.Where, 0, len(a.Roles)+1)
 	for _, role := range slices.Sorted(maps.Keys(a.Roles)) {
 		wheres = append(wheres, m.RoleWhere(app, role))
 	}
-	if len(a.Roles) == 0 || appCommands(a) {
+	if len(a.Roles) == 0 || commands && appCommands(a) {
 		wheres = append(wheres, m.RoleWhere(app, ""))
 	}
 	return wheres

@@ -178,17 +178,30 @@ func (pc placementView) host(ctx context.Context, server string) (Host, error) {
 // constraint its placement emits to select that server's node and no other; a role placed by labels needs an eligible
 // node with every label, matched as Swarm matches them; each eligible node a placement names must have a usable Host.
 // A Compose app needs only its server and its Host: Swarm does not place it. Every refusal is a Refusal whose text
-// PublicMessage accepts.
-func (c *Controller) checkPlacement(ctx context.Context, m manifest.Manifest, apps []string) error {
+// PublicMessage accepts. commands says the operation runs the apps' command hooks and migrations, which need a Host
+// where each app's own placement says; a rollback runs none (F8).
+func (c *Controller) checkPlacement(ctx context.Context, m manifest.Manifest, apps []string, commands bool) error {
 	if c.hosts() == nil {
 		// Without Docker the deploy fails at its first host work, as Docker unavailable.
 		return nil
 	}
 	// Within an operation the check shares the operation's view, which its host work then uses.
-	return c.withView(ctx, func(pc placementView) error { return c.checkPlacementIn(ctx, pc, m, apps) })
+	return c.withView(ctx, func(pc placementView) error { return c.checkPlacementIn(ctx, pc, m, apps, commands) })
 }
 
-func (c *Controller) checkPlacementIn(ctx context.Context, pc placementView, m manifest.Manifest, apps []string) error {
+// checkCommandPlacement checks that app's commands with no role, such as a schema revert's, have a Host where the
+// app's own placement in m says.
+func (c *Controller) checkCommandPlacement(ctx context.Context, m manifest.Manifest, app string) error {
+	if c.hosts() == nil {
+		return nil
+	}
+	return c.withView(ctx, func(pc placementView) error {
+		_, _, err := pc.roleHost(ctx, app, "", m.RoleWhere(app, ""))
+		return err
+	})
+}
+
+func (c *Controller) checkPlacementIn(ctx context.Context, pc placementView, m manifest.Manifest, apps []string, commands bool) error {
 	for _, app := range apps {
 		a, ok := m.Apps[app]
 		if !ok {
@@ -225,8 +238,8 @@ func (c *Controller) checkPlacementIn(ctx context.Context, pc placementView, m m
 				}
 			}
 			// Command hooks and migrations have no role: they run where the app's own placement says, which the roles
-			// may all override (F3). They need a Host there, as the one-off finds it.
-			if appCommands(a) {
+			// may all override (F3). They need a Host there, as the one-off finds it, when the operation runs them.
+			if commands && appCommands(a) {
 				if _, _, err := pc.roleHost(ctx, app, "", m.RoleWhere(app, "")); err != nil {
 					return err
 				}

@@ -333,7 +333,7 @@ func TestPlacementOnServerSelectsOnlyItsNode(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cluster := &countedCluster{nodes: []engine.Node{readyLabelled("n1", "a", tc.agent), readyLabelled("n2", "w2", tc.worker)}}
 			c, _ := productionPlacement(t, cluster)
-			err := c.checkPlacement(context.Background(), placedManifest(onServer("a"), true), []string{"web"})
+			err := c.checkPlacement(context.Background(), placedManifest(onServer("a"), true), []string{"web"}, true)
 			if tc.refuse == "" && err != nil || tc.refuse != "" && (err == nil || err.Error() != tc.refuse || !PublicMessage(tc.refuse)) {
 				t.Fatalf("check: %v, want %q", err, tc.refuse)
 			}
@@ -350,7 +350,7 @@ func TestPlacementReadsTheClusterOnce(t *testing.T) {
 		readyLabelled("n3", "c", map[string]string{"kedgr.server": "c"}),
 	}}
 	c, nodes := productionPlacement(t, cluster)
-	if err := c.checkPlacement(context.Background(), placedManifest(onServer("b"), true, "data:/data", "logs:/logs"), []string{"web"}); err != nil {
+	if err := c.checkPlacement(context.Background(), placedManifest(onServer("b"), true, "data:/data", "logs:/logs"), []string{"web"}, true); err != nil {
 		t.Fatalf("check: %v", err)
 	}
 	if got := cluster.listed(); got != 1 {
@@ -389,7 +389,7 @@ func TestUnlabelledVolumesThroughTheEngineClient(t *testing.T) {
 				readyLabelled("n3", "c", map[string]string{"kedgr.server": "c"}),
 			}}
 			c, _ := productionPlacement(t, cluster, map[string]map[string]nodeAnswer{tc.node: {"proj-test_data": tc.answer}})
-			err := c.checkPlacement(context.Background(), placedManifest(onServer("b"), true, "data:/data"), []string{"web"})
+			err := c.checkPlacement(context.Background(), placedManifest(onServer("b"), true, "data:/data"), []string{"web"}, true)
 			if err == nil || err.Error() != tc.refuse || !PublicMessage(tc.refuse) {
 				t.Fatalf("check: %v, want %q", err, tc.refuse)
 			}
@@ -470,7 +470,7 @@ func TestVolumeRequestLostAfterHello(t *testing.T) {
 					readyLabelled("n3", "c", map[string]string{"kedgr.server": "c"}),
 				}}
 				c, nodes := pipePlacement(t, cluster, map[string]map[string]nodeAnswer{"n3": {"proj-test_data": tc.answer(cancel, read)}})
-				err := c.checkPlacement(ctx, placedManifest(onServer("b"), true, "data:/data"), []string{"web"})
+				err := c.checkPlacement(ctx, placedManifest(onServer("b"), true, "data:/data"), []string{"web"}, true)
 				if watchdog.Load() {
 					t.Fatal("the watchdog ended the check")
 				}
@@ -515,7 +515,7 @@ func TestVolumeScanNeedsEveryNodeNamed(t *testing.T) {
 		t.Fatalf("server names %v, want node %s unnamed", names, unnamed)
 	}
 	c, _ := productionPlacement(t, cluster)
-	err := c.checkPlacement(context.Background(), placedManifest(onServer("b"), true, "data:/data"), []string{"web"})
+	err := c.checkPlacement(context.Background(), placedManifest(onServer("b"), true, "data:/data"), []string{"web"}, true)
 	if errText(err) != string(errPlacementCheck) {
 		t.Fatalf("check: %v, want the fixed failure", err)
 	}
@@ -535,7 +535,7 @@ func TestPlacementMatchesLabelValuesAsSwarmDoes(t *testing.T) {
 	c, e, hs := placementCluster(t)
 	e.nodes[1].Labels["tier"] = "DB"
 	hs.faults["b"] = &engine.ServerError{Server: "b", Fault: engine.ServerUnreachable}
-	if err := c.checkPlacement(context.Background(), place, []string{"web"}); err == nil || err.Error() != refuse {
+	if err := c.checkPlacement(context.Background(), place, []string{"web"}, true); err == nil || err.Error() != refuse {
 		t.Fatalf("tier=DB on an unreachable server beside a reachable tier=db: %v, want %q", err, refuse)
 	}
 }
