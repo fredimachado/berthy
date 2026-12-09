@@ -50,6 +50,9 @@ var Routes = []Route{
 	// ResizeExec.
 	{"POST", "v1.44", []string{"exec", "{id}", "resize"}, []string{"h", "w"}, false, ScopeExec},
 
+	// LocalNetwork: read-only, and a network has no owner.
+	{"GET", "v1.44", []string{"networks", "{id}"}, nil, false, ScopeNetwork},
+
 	// VolumeExists (and so CreateVolume), VolumeLabels, InspectVolume.
 	{"GET", "v1.44", []string{"volumes", "{id}"}, nil, false, ScopeVolume},
 	// RemoveVolume.

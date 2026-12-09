@@ -112,6 +112,13 @@ func (d *allowDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		body = fmt.Sprintf(`{"Name":%q,"Labels":%s}`, name, labels)
+	case segments[0] == "networks" && len(segments) == 2:
+		name, err := url.PathUnescape(segments[1])
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		body = fmt.Sprintf(`{"Id":"n1","Name":%q,"Driver":"bridge","Scope":"local"}`, name)
 	case segments[0] == "distribution":
 		body = fmt.Sprintf(`{"Descriptor":{"Digest":%q}}`, allowDigest)
 	case segments[0] == "images" && last == "json":
@@ -388,6 +395,10 @@ func allowRows() []allowRow {
 		}},
 		{method: "ProjectVolumes", call: func(ctx context.Context, h engine.Host) error { _, err := h.ProjectVolumes(ctx, "shop"); return err }},
 		{method: "ProjectNetworks", call: func(ctx context.Context, h engine.Host) error { _, err := h.ProjectNetworks(ctx, "shop"); return err }},
+		{method: "LocalNetwork", call: func(ctx context.Context, h engine.Host) error {
+			_, err := h.LocalNetwork(ctx, "shop_default")
+			return err
+		}},
 	}
 	for _, form := range slices.Sorted(maps.Keys(images)) {
 		ref := images[form]

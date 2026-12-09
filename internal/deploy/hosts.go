@@ -175,6 +175,39 @@ func (c *Controller) appHost(ctx context.Context, m manifest.Manifest, app strin
 	}, where)
 }
 
+// localNetworker is a Host that inspects a network as its own daemon knows it.
+type localNetworker interface {
+	LocalNetwork(context.Context, string) (engine.Network, error)
+}
+
+// appNetworks inspects networks on the server that runs app's Compose project, appHost's, with LocalNetwork (4d, S35-8).
+// A bridge network Compose made there is known to that daemon only. The Host is looked up at the first inspect, so a
+// configuration that names no network looks up none. A failed lookup is returned as it is, with its 4b text; a Host
+// without LocalNetwork is errComposeUnavailable.
+func (c *Controller) appNetworks(m manifest.Manifest, app string) func(context.Context, string) (engine.Network, error) {
+	var h localNetworker
+	return func(ctx context.Context, name string) (engine.Network, error) {
+		if h == nil {
+			found, _, err := c.appHost(ctx, m, app)
+			if err != nil {
+				return engine.Network{}, appHostError{err}
+			}
+			ln, ok := found.(localNetworker)
+			if !ok {
+				return engine.Network{}, appHostError{errComposeUnavailable}
+			}
+			h = ln
+		}
+		return h.LocalNetwork(ctx, name)
+	}
+}
+
+// appHostError is appNetworks failing to find the app's Host, which a network inspect's caller reports as it is.
+type appHostError struct{ err error }
+
+func (e appHostError) Error() string { return e.err.Error() }
+func (e appHostError) Unwrap() error { return e.err }
+
 // volumeHost is the Host of manifest.VolumeWhere(volume): OnServer's server, else the agent's server. Backup, restore and
 // volume removal of an image app use it.
 func (c *Controller) volumeHost(ctx context.Context, m manifest.Manifest, volume string) (Host, string, error) {

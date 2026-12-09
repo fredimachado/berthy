@@ -1517,8 +1517,16 @@ func (c *Controller) absentClaims(ctx context.Context, claims []state.Claim) []s
 			_, err := c.engine().InspectService(ctx, claim.Name)
 			absent = serviceMissing(err)
 		case state.ClaimNetwork:
+			// The Cluster knows an overlay, and a server's daemon a Compose network it made (4d, S35-29).
 			_, err := c.engine().InspectNetwork(ctx, claim.Name)
-			absent = statusIs(err, 404)
+			absent = statusIs(err, 404) && everyHostAgrees(func(h Host) bool {
+				ln, ok := h.(localNetworker)
+				if !ok {
+					return false
+				}
+				_, err := ln.LocalNetwork(ctx, claim.Name)
+				return statusIs(err, 404)
+			})
 		case state.ClaimVolume:
 			absent = everyHostAgrees(func(h Host) bool {
 				e, ok := h.(interface {

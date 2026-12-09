@@ -78,6 +78,11 @@ type positiveEngine struct {
 func (e *positiveEngine) InspectNetwork(_ context.Context, name string) (engine.Network, error) {
 	return engine.Network{ID: "net", Name: name, Driver: "overlay", Scope: "swarm", Attachable: true}, nil
 }
+
+// LocalNetwork answers as InspectNetwork: a test cluster of one server, whose daemon knows each network the Cluster does.
+func (e *positiveEngine) LocalNetwork(ctx context.Context, name string) (engine.Network, error) {
+	return e.InspectNetwork(ctx, name)
+}
 func (e *positiveEngine) ResolveImage(context.Context, string, *engine.RegistryAuth) (string, error) {
 	return "", errors.New("unexpected resolution")
 }

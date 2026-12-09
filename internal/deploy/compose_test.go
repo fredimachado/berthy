@@ -1486,6 +1486,11 @@ func (e missingOldComposeNetwork) InspectNetwork(ctx context.Context, name strin
 	return e.composeDocker.InspectNetwork(ctx, name)
 }
 
+// LocalNetwork answers as InspectNetwork: the one server's daemon knows what the Cluster does.
+func (e missingOldComposeNetwork) LocalNetwork(ctx context.Context, name string) (engine.Network, error) {
+	return e.InspectNetwork(ctx, name)
+}
+
 func TestComposeRollbackDoesNotRequireOldEnvironmentNetwork(t *testing.T) {
 	config := strings.Replace(configOne, `"volumes":{"data":{"name":"shop-test-db_data"}}`, `"networks":{"default":{"name":"project-default"}},"volumes":{"data":{"name":"shop-test-db_data"}}`, 1)
 	runner := &fakeCompose{config: config, hashes: hashOne}
@@ -1579,6 +1584,11 @@ func (e missingExternalComposeNetwork) InspectNetwork(ctx context.Context, name 
 		return engine.Network{}, &engine.StatusError{Code: 404}
 	}
 	return e.composeDocker.InspectNetwork(ctx, name)
+}
+
+// LocalNetwork answers as InspectNetwork: the one server's daemon knows what the Cluster does.
+func (e missingExternalComposeNetwork) LocalNetwork(ctx context.Context, name string) (engine.Network, error) {
+	return e.InspectNetwork(ctx, name)
 }
 
 func TestComposeRollbackRefusesMissingExternalNetworkBeforeReplacingFiles(t *testing.T) {

@@ -23,7 +23,7 @@ import (
 // ships the fingerprint of a protocol, a change to any of them needs Protocol+1 and a new entry here; until then the commit
 // that changes them updates the entry.
 var fingerprints = map[int]string{
-	1: "b53c108ad5405e6ed59cf1f2b4a0bd1ca2d593bb27a744bd8edfb64e6a59badb",
+	1: "c0f023d47f1f41fda3392025f538fb324b4f0f2b2b325a72fe8fe5184b076f2f",
 }
 
 // fingerprintRoutes holds the Routes of each earlier protocol. The agent accepts a node one protocol behind, so Routes stays

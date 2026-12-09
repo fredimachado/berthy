@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
 	"kedgr/internal/state"
 
 	"github.com/containerd/platforms"
@@ -515,7 +516,7 @@ func TestAnAbsentImageSharedByServicesIsInspectedOnce(t *testing.T) {
 	}
 	c, _ := composeController(t, &fakeCompose{}, docker)
 	cfg := parseConfig(t, `{"services":{"one":{"image":"gone:1"},"two":{"image":"gone:1","volumes":[{"type":"image","source":"gone:1","target":"/seed"}]},"three":{"image":"alpine:3.20"}}}`)
-	want, err := c.composeExpectations(context.Background(), cfg)
+	want, err := c.composeExpectations(context.Background(), manifest.Manifest{}, "", cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

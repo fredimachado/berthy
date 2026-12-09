@@ -92,6 +92,7 @@ type Host interface {
 	VolumeLabels(ctx context.Context, name string) (map[string]string, bool, error)
 	ProjectVolumes(ctx context.Context, project string) ([]string, error)
 	ProjectNetworks(ctx context.Context, project string) ([]string, error)
+	LocalNetwork(ctx context.Context, name string) (Network, error)
 }
 
 // DaemonInfo is what a daemon's /info says about itself.

@@ -308,10 +308,18 @@ func volumeSteps() []contractStep {
 				t.Errorf("ProjectVolumes = %v, %v, want [%s]", names, err, c.volume)
 			}
 		}},
-		{[]string{"ProjectNetworks"}, func(t *testing.T, c *contract) {
+		{[]string{"ProjectNetworks", "LocalNetwork"}, func(t *testing.T, c *contract) {
 			c.docker.must(t, "POST", "/networks/create", map[string]any{"Name": c.network, "Labels": c.labels}, nil)
 			if names, err := c.h.ProjectNetworks(c.ctx, c.project); err != nil || !slices.Equal(names, []string{c.network}) {
 				t.Errorf("ProjectNetworks = %v, %v, want [%s]", names, err, c.network)
+			}
+			// A bridge network is the daemon's own, which a Compose project makes on its server.
+			if n, err := c.h.LocalNetwork(c.ctx, c.network); err != nil || n.Name != c.network || n.Driver != "bridge" || n.Scope != "local" || n.ID == "" {
+				t.Errorf("LocalNetwork = %+v, %v, want the bridge network %s", n, err, c.network)
+			}
+			var status *engine.StatusError
+			if _, err := c.h.LocalNetwork(c.ctx, c.project+"-absent"); !errors.As(err, &status) || status.Code != 404 {
+				t.Errorf("LocalNetwork of an absent network: %v, want a 404", err)
 			}
 		}},
 	}

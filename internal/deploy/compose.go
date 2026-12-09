@@ -717,7 +717,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		return composeChecked{}, errComposeConfig
 	}
 	check = "compose networks"
-	if err := c.checkComposeNetworkModes(ctx, cfg); err != nil {
+	if err := c.checkComposeNetworkModes(ctx, req.Manifest, req.App, cfg); err != nil {
 		return composeChecked{}, err
 	}
 	check = "compose name reservation"
@@ -768,7 +768,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	}
 	var expected map[string]composeExpected
 	if app.Stateful {
-		if expected, err = c.composeExpectations(ctx, pinnedConfig(cfg, req.handoffPins)); err != nil {
+		if expected, err = c.composeExpectations(ctx, req.Manifest, req.App, pinnedConfig(cfg, req.handoffPins)); err != nil {
 			return composeChecked{}, err
 		}
 	}
@@ -1142,7 +1142,7 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	} else if checked.Guarded {
 		// Read the expectations again: up may have pulled a newer image for the same reference.
 		after, e1 := c.agentHostOr().(composeEngine).ComposeContainers(upCtx, project)
-		want, e2 := c.composeExpectations(upCtx, pinnedConfig(checked.Config, req.handoffPins))
+		want, e2 := c.composeExpectations(upCtx, req.Manifest, req.App, pinnedConfig(checked.Config, req.handoffPins))
 		before := checked.Containers
 		if handoff {
 			// A handoff start's up touches only the services it names, so only theirs are judged (R6-1).
@@ -1552,15 +1552,17 @@ func (c *Controller) composeNamesWithLabels(ctx context.Context, req Request) ([
 }
 
 func (c *Controller) composeNamesIn(ctx context.Context, dir string, req Request) ([]state.Claim, map[state.Claim]string, error) {
-	return c.composeNamesAtWithLabels(ctx, dir, req.Manifest.ComposeProject(c.Environment, req.App), false)
+	return c.composeNamesAtWithLabels(ctx, dir, req.Manifest.ComposeProject(c.Environment, req.App), false, req.Manifest, req.App)
 }
 
 func (c *Controller) composeNamesAt(ctx context.Context, dir, project string, managedNetworksOnly bool) ([]state.Claim, error) {
-	claims, _, err := c.composeNamesAtWithLabels(ctx, dir, project, managedNetworksOnly)
+	claims, _, err := c.composeNamesAtWithLabels(ctx, dir, project, managedNetworksOnly, manifest.Manifest{}, "")
 	return claims, err
 }
 
-func (c *Controller) composeNamesAtWithLabels(ctx context.Context, dir, project string, managedNetworksOnly bool) ([]state.Claim, map[state.Claim]string, error) {
+// composeNamesAtWithLabels reads the project's configuration and its claims. Unless managedNetworksOnly, it checks the
+// configuration's networks on the server of app in m first.
+func (c *Controller) composeNamesAtWithLabels(ctx context.Context, dir, project string, managedNetworksOnly bool, m manifest.Manifest, app string) ([]state.Claim, map[state.Claim]string, error) {
 	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Command: engine.ComposeConfig{}})
 	if err != nil {
 		return nil, nil, errComposeConfig
@@ -1570,7 +1572,7 @@ func (c *Controller) composeNamesAtWithLabels(ctx context.Context, dir, project 
 		return nil, nil, errComposeConfig
 	}
 	if !managedNetworksOnly {
-		if err := c.checkComposeNetworkModes(ctx, cfg); err != nil {
+		if err := c.checkComposeNetworkModes(ctx, m, app, cfg); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -1582,7 +1584,13 @@ func namedComposeNetworkMode(mode string) bool {
 	return mode != "" && mode != "host" && mode != "none" && mode != "bridge" && mode != "default" && !strings.HasPrefix(mode, "service:") && !strings.HasPrefix(mode, "container:")
 }
 
-func (c *Controller) checkComposeNetworkModes(ctx context.Context, cfg composeConfigFile) error {
+// checkComposeNetworkModes checks the networks the configuration declares, and each network_mode that names a network,
+// on the server that runs app in m: a Compose network is that daemon's own (4d, S35-8). The environment overlay is the
+// Cluster's, which composePlanIn checks once, so it is skipped here: a server with no task on it may not know it yet.
+func (c *Controller) checkComposeNetworkModes(ctx context.Context, m manifest.Manifest, app string, cfg composeConfigFile) error {
+	overlay := m.NetworkName(c.Environment)
+	inspect := c.appNetworks(m, app)
+	var lookup appHostError
 	for _, key := range sortedKeys(cfg.Networks) {
 		name := cfg.Networks[key].Name
 		if !composeResourceKey.MatchString(key) || name == "" || c.engine() == nil {
@@ -1591,7 +1599,13 @@ func (c *Controller) checkComposeNetworkModes(ctx context.Context, cfg composeCo
 		if !engine.ValidName(name) {
 			return invalidComposeName("networks", key)
 		}
-		network, err := c.engine().InspectNetwork(ctx, name)
+		if name == overlay {
+			continue
+		}
+		network, err := inspect(ctx, name)
+		if errors.As(err, &lookup) {
+			return lookup.err
+		}
 		if err != nil && (!statusIs(err, 404) || cfg.Networks[key].external()) || err == nil && network.Name != name {
 			return errComposeNetwork
 		}
@@ -1604,7 +1618,13 @@ func (c *Controller) checkComposeNetworkModes(ctx context.Context, cfg composeCo
 		if !engine.ValidName(mode) || c.engine() == nil {
 			return errComposeConfig
 		}
-		network, err := c.engine().InspectNetwork(ctx, mode)
+		if mode == overlay {
+			continue
+		}
+		network, err := inspect(ctx, mode)
+		if errors.As(err, &lookup) {
+			return lookup.err
+		}
 		if err != nil || network.Name != mode {
 			return errComposeConfig
 		}

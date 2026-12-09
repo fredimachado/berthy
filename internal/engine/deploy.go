@@ -322,6 +322,18 @@ func (e *manager) DeleteService(ctx context.Context, id string) error {
 	return e.jsonRequestAt(ctx, dockerAPI, "DELETE", "/services/"+p, nil, nil, nil, serviceMutationDeadline)
 }
 func (e *manager) InspectNetwork(ctx context.Context, name string) (Network, error) {
+	return e.inspectNetwork(ctx, name)
+}
+
+// LocalNetwork inspects the network name as this server's daemon knows it: a bridge network Compose made here, which the
+// Swarm manager does not list, or an overlay once a task on this server joined it. It sends the same request as the
+// Cluster's InspectNetwork, under its own name so the Cluster and Host guards stay meaningful (4d, S35-8).
+func (e *daemon) LocalNetwork(ctx context.Context, name string) (Network, error) {
+	return e.inspectNetwork(ctx, name)
+}
+
+// inspectNetwork is GET /networks/{name}; an answer that names another network is refused.
+func (e *client) inspectNetwork(ctx context.Context, name string) (Network, error) {
 	p, err := pathID(name)
 	if err != nil {
 		return Network{}, err
