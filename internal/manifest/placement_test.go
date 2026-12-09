@@ -110,6 +110,14 @@ func TestPlacementShapes(t *testing.T) {
 		{"connector both", connector("placement:\n  server: a\n  labels:\n    tier: edge"), "ingress.cloudflare.placement", exactlyOne},
 		{"connector neither", connector("placement: {}"), "ingress.cloudflare.placement", exactlyOne},
 		{"connector every server on one", connector("placement:\n  every_server: true\n  server: a"), "ingress.cloudflare.placement", "every_server takes labels, not server"},
+		// A key that is written counts, whatever its value.
+		{"app server and empty labels", imageApp("placement:\n  server: a\n  labels: {}", ""), "apps.api.placement", exactlyOne},
+		{"app empty server and labels", imageApp("placement:\n  server: \"\"\n  labels:\n    tier: web", ""), "apps.api.placement", exactlyOne},
+		{"role server and empty labels", imageApp("", "placement:\n  server: b\n  labels: {}"), "apps.api.roles.web.placement", exactlyOne},
+		{"role empty server and labels", imageApp("", "placement:\n  server: \"\"\n  labels:\n    tier: web"), "apps.api.roles.web.placement", exactlyOne},
+		{"connector server and empty labels", connector("placement:\n  server: a\n  labels: {}"), "ingress.cloudflare.placement", exactlyOne},
+		{"connector empty server and labels", connector("placement:\n  server: \"\"\n  labels:\n    tier: edge"), "ingress.cloudflare.placement", exactlyOne},
+		{"connector every server on an empty one", connector("placement:\n  every_server: true\n  server: \"\""), "ingress.cloudflare.placement", "every_server takes labels, not server"},
 	})
 }
 
@@ -120,6 +128,7 @@ func TestPlacementNamesAServer(t *testing.T) {
 		{"app", imageApp("placement:\n  server: c", ""), "apps.api.placement.server", oneOfServers},
 		{"role", imageApp("", "placement:\n  server: c"), "apps.api.roles.web.placement.server", oneOfServers},
 		{"compose", composeApp("placement:\n  server: c"), "apps.db.placement.server", oneOfServers},
+		{"empty", imageApp("placement:\n  server: \"\"", ""), "apps.api.placement.server", oneOfServers},
 		{"connector", connector("placement:\n  server: c"), "ingress.cloudflare.placement.server", oneOfServers},
 	})
 	m := "project: demo\nnetwork: demo\n" + imageApp("placement:\n  server: a", "")
@@ -262,6 +271,7 @@ func TestComposePlacementTakesAServer(t *testing.T) {
 	checkShapes(t, []placementShape{
 		{"labels", composeApp("placement:\n  labels:\n    tier: db"), "apps.db.placement.labels", oneServer},
 		{"labels and server", composeApp("placement:\n  server: a\n  labels:\n    tier: db"), "apps.db.placement.labels", oneServer},
+		{"empty labels and server", composeApp("placement:\n  server: a\n  labels: {}"), "apps.db.placement.labels", oneServer},
 		{"reserved labels", composeApp("placement:\n  labels:\n    kedgr.server: a"), "apps.db.placement.labels", oneServer},
 		{"role", composeApp("placement:\n  server: a\nroles:\n  postgres:\n    placement:\n      server: a"), "apps.db.roles.postgres.placement", oneServer},
 	})

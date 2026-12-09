@@ -9,8 +9,9 @@ import (
 )
 
 // Placement is the manifest's placement block as written. Validate refuses any shape but exactly one of Server and Labels.
+// A key that is written is set whatever its value: Server is not nil, and Labels is not nil, even when empty.
 type Placement struct {
-	Server string            `json:"server,omitempty" yaml:"server,omitempty"`
+	Server *string           `json:"server,omitempty" yaml:"server,omitempty"`
 	Labels map[string]string `json:"labels,omitempty" yaml:"labels,omitempty"`
 }
 
@@ -18,7 +19,7 @@ type Placement struct {
 // spells out Placement's fields rather than embedding it, because the shape walk, the JSON Schema and the key registry read
 // only named fields.
 type ConnectorPlacement struct {
-	Server      string            `json:"server,omitempty" yaml:"server,omitempty"`
+	Server      *string           `json:"server,omitempty" yaml:"server,omitempty"`
 	Labels      map[string]string `json:"labels,omitempty" yaml:"labels,omitempty"`
 	EveryServer bool              `json:"every_server,omitempty" yaml:"every_server,omitempty"`
 }
@@ -32,7 +33,7 @@ const dataOnSeveralServers = "an app with data must name its server when the man
 // checkAppPlacement checks the placement of app a at path, which a Compose app gives only as a server. With several
 // servers, a Compose app, whose data stays where it runs, must name one.
 func (m *Manifest) checkAppPlacement(p *Problems, path string, a App) {
-	if a.Kind == "compose" && a.Placement != nil && len(a.Placement.Labels) > 0 {
+	if a.Kind == "compose" && a.Placement != nil && a.Placement.Labels != nil {
 		p.add(path+".labels", "%s.labels: %s", path, composeOnOneServer)
 		return
 	}
@@ -121,17 +122,20 @@ func (m *Manifest) pinned(w Where) bool {
 	return one || len(m.Servers) < 2
 }
 
-// checkPlacement checks the placement block at path: exactly one of server and labels, and a server that servers lists.
+// checkPlacement checks the placement block at path: exactly one of server and labels written, labels that select by at
+// least one label, and a server that servers lists.
 func (m *Manifest) checkPlacement(p *Problems, path string, pl *Placement) {
 	if pl == nil {
 		return
 	}
-	if (pl.Server != "") == (len(pl.Labels) > 0) {
+	if (pl.Server != nil) == (pl.Labels != nil) || (pl.Labels != nil && len(pl.Labels) == 0) {
 		p.add(path, "%s: set exactly one of server and labels", path)
 		return
 	}
-	if _, ok := m.Servers[pl.Server]; pl.Server != "" && !ok {
-		p.add(path+".server", "%s.server: must be one of the servers keys", path)
+	if pl.Server != nil {
+		if _, ok := m.Servers[*pl.Server]; !ok {
+			p.add(path+".server", "%s.server: must be one of the servers keys", path)
+		}
 	}
 	checkLabels(p, path+".labels", pl.Labels)
 }
@@ -186,7 +190,7 @@ func (m *Manifest) checkConnectorPlacement(p *Problems) {
 	if m.Ingress.Cloudflare.Replicas != nil {
 		p.add("ingress.cloudflare.replicas", "ingress.cloudflare.replicas: every_server replaces replicas")
 	}
-	if c.Server != "" {
+	if c.Server != nil {
 		p.add(path, "%s: every_server takes labels, not server", path)
 		return
 	}
@@ -253,8 +257,8 @@ func (p *Placement) resolve() Where {
 	switch {
 	case p == nil:
 		return Anywhere{}
-	case p.Server != "":
-		return OnServer{Server: p.Server}
+	case p.Server != nil:
+		return OnServer{Server: *p.Server}
 	case len(p.Labels) > 0:
 		return OnLabels{Labels: labelsOf(p.Labels)}
 	}
