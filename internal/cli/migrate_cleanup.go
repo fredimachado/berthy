@@ -436,7 +436,8 @@ func (a handoffAgent) purge(ctx context.Context, attempt string) error {
 }
 
 // runCleanup is kedgr migrate --cleanup. The environment is resolved without credentials, and the local entry's token only
-// when the run asks the old server's agent (review S9-F3): the move carried the tokens, so it is valid there too. The
+// when the run asks an agent (review S9-F3): the agent of the server being cleaned and, for a parked copy, also the agent
+// of its source, which the entry names. The move carried the tokens, so the entry's token is valid on both. The
 // configuration's location is resolved only then, or to infer the project: a server cleanup can finish over SSH alone
 // needs none, and a missing location counts as no entry (review S9-F3 r2).
 func runCleanup(ctx context.Context, cmd migrateCommand, sel agentclient.Selector, out, errout io.Writer) int {
