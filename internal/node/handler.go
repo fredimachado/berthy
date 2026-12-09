@@ -29,9 +29,12 @@ type DialFunc func(ctx context.Context) (net.Conn, error)
 func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.HostReader, compose engine.Compose, composeRoot string) http.Handler {
 	_ = compose // 4d runs Compose; until then a Compose request is not a route
 	// Every request to Docker gets its own connection, so nothing stays open on the socket between requests.
+	// MaxIdleConnsPerHost < 0 closes each connection after its answer without sending Connection: close, which would
+	// make Docker's HTTP server skip draining an unread request body and reset the connection before the proxy reads
+	// the response.
 	transport := &http.Transport{
-		DialContext:       func(ctx context.Context, _, _ string) (net.Conn, error) { return docker(ctx) },
-		DisableKeepAlives: true,
+		DialContext:         func(ctx context.Context, _, _ string) (net.Conn, error) { return docker(ctx) },
+		MaxIdleConnsPerHost: -1,
 		// The proxy forwards bytes as Docker sent them; the transport must not ask for or undo compression.
 		DisableCompression: true,
 	}
