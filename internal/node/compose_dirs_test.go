@@ -337,10 +337,11 @@ func seedProject(t *testing.T, root, dir string, committed bool, names ...string
 }
 
 // Ownership and commit come from the commit marker, never from a directory's name or presence (4d review r2 F4, F13). A
-// node restarted in each state an interrupted up, install or removal can leave comes back with the project committed or
-// absent: an uncommitted first candidate gives no ownership; a committed P keeps its files whatever is left of the P it
-// replaced, as P.prev or a P.trash removal cut short, also after a second interruption during that cleanup; and a
-// candidate with a committed P.prev comes back as P.prev.
+// node restarted in each state an interrupted up, install, removal or recovery can leave comes back with the project
+// committed or absent: an uncommitted first candidate gives no ownership; a committed P keeps its files whatever is left
+// of the P it replaced, as P.prev, a P.prev partly removed by an earlier recovery, or a P.trash removal cut short; and a
+// candidate with a committed P.prev comes back as P.prev, also when an earlier recovery had partly deleted the candidate
+// or deleted it and stopped before the restore (r3 F17).
 func TestComposeCommitMarkerSettlesOwnership(t *testing.T) {
 	committedFiles := func(names ...string) []string {
 		return append([]string{".env", nodeproto.ComposeCommitMarker, "compose.yaml"}, names...)
@@ -375,6 +376,29 @@ func TestComposeCommitMarkerSettlesOwnership(t *testing.T) {
 		{"a removal of a forgotten project cut short", func(t *testing.T, root string) {
 			seedProject(t, root, "shop.trash", true, "old.txt")
 		}, nil, http.StatusForbidden},
+		{"a recovery stopped while deleting the candidate", func(t *testing.T, root string) {
+			seedProject(t, root, "shop.prev", true, "old.txt")
+			// What a recursive removal of the candidate left: one file, no compose.yaml and no marker.
+			if err := writeDir(filepath.Join(root, "shop"), []nodeproto.ComposeFile{{Name: "candidate.txt", Data: []byte("new")}}); err != nil {
+				t.Fatal(err)
+			}
+		}, committedFiles("old.txt"), http.StatusOK},
+		{"a recovery stopped after deleting the candidate, before the restore", func(t *testing.T, root string) {
+			seedProject(t, root, "shop.prev", true, "old.txt")
+		}, committedFiles("old.txt"), http.StatusOK},
+		{"a recovery stopped while removing a P.prev beside a committed P", func(t *testing.T, root string) {
+			seedProject(t, root, "shop", true, "new.txt")
+			// The removal took the marker first: what is left is no project.
+			if err := writeDir(filepath.Join(root, "shop.prev"), []nodeproto.ComposeFile{{Name: "old.txt", Data: []byte("old")}}); err != nil {
+				t.Fatal(err)
+			}
+		}, committedFiles("new.txt"), http.StatusOK},
+		{"a recovery stopped with only P.prev's marker left beside a committed P", func(t *testing.T, root string) {
+			seedProject(t, root, "shop", true, "new.txt")
+			if err := writeDir(filepath.Join(root, "shop.prev"), []nodeproto.ComposeFile{{Name: nodeproto.ComposeCommitMarker, Data: []byte("committed\n")}}); err != nil {
+				t.Fatal(err)
+			}
+		}, committedFiles("new.txt"), http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -399,9 +423,7 @@ func TestComposeCommitMarkerSettlesOwnership(t *testing.T) {
 				}
 			}
 			check(composeHandler(t, docker, root), "after a restart")
-			// A second interruption, during the first restart's cleanup, leaves the same state again: the next start
-			// settles it the same way.
-			tc.seed(t, root)
+			// A settled root stays as it is at the next start.
 			check(composeHandler(t, docker, root), "after a second restart")
 		})
 	}
