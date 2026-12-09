@@ -56,6 +56,9 @@ var moveAttempt = regexp.MustCompile(`^[0-9a-f]{16}$`)
 // ValidMoveAttempt reports whether s is a move attempt.
 func ValidMoveAttempt(s string) bool { return moveAttempt.MatchString(s) }
 
+// ValidKeyID reports whether s is a state key's public ID, as an agent reports it.
+func ValidKeyID(s string) bool { return keyIDPattern.MatchString(s) }
+
 // errHandoffState is any answer of the state helper that setup cannot read. It shows nothing of the answer.
 var errHandoffState = errors.New("the server's state for this environment could not be read")
 
