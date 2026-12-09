@@ -367,7 +367,7 @@ func (pc placementView) volumeStays(ctx context.Context, app, name string, where
 		case errors.As(err, &status) && status.NotKedgrs:
 			return Refusal("app " + app + ": volume " + name + " on server " + s + " was not created by Kedgr and may hold this app's data; Kedgr will not place the app on " + to.Server + unlabelledHint)
 		case err != nil:
-			return serverRefusal(err)
+			return volumeFailure(ctx, s, err)
 		case exists && s != to.Server:
 			return refuseMove(app, s, to.Server)
 		}
@@ -398,6 +398,19 @@ func (c *Controller) composeDataStays(ctx context.Context, pc placementView, app
 		return refuseMove(app, from, to.Server)
 	}
 	return nil
+}
+
+// volumeFailure is a server's failed answer to a volume request after its Host was found. A check whose context ended is
+// cancelled, not refused. A request lost in transport, or one the client gave up waiting for, leaves the server
+// unreachable, with its fixed text; any other failure is the fixed placement failure.
+func volumeFailure(ctx context.Context, server string, err error) error {
+	if ctx.Err() != nil {
+		return err
+	}
+	if errors.Is(err, engine.ErrTransport) || errors.Is(err, context.DeadlineExceeded) {
+		return serverRefusal(&engine.ServerError{Server: server, Fault: engine.ServerUnreachable})
+	}
+	return serverRefusal(err)
 }
 
 // serverRefusal is the ServerError text of a server that cannot answer, or the fixed placement failure for any other error.

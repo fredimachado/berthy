@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -49,10 +50,13 @@ type fakeNode struct {
 	volumes map[string]nodeAnswer
 }
 
-// nodeAnswer is a node's HTTP answer: its status and body.
+// nodeAnswer is a node's HTTP answer: its status and body. A dropping answer first calls before, if set, then closes the
+// connection with no answer at all.
 type nodeAnswer struct {
 	status int
 	body   string
+	drop   bool
+	before func()
 }
 
 func (f *fakeNode) serve(t *testing.T, nodeID string) netip.AddrPort {
@@ -66,6 +70,16 @@ func (f *fakeNode) serve(t *testing.T, nodeID string) netip.AddrPort {
 			return
 		}
 		if _, name, ok := strings.Cut(r.URL.Path, "/volumes/"); ok {
+			if a, ok := f.volumes[name]; ok && a.drop {
+				if a.before != nil {
+					a.before()
+				}
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if err == nil {
+					conn.Close() //nolint:errcheck // The agent sees the connection end with no answer either way.
+				}
+				return
+			}
 			if a, ok := f.volumes[name]; ok {
 				w.WriteHeader(a.status)
 				fmt.Fprint(w, a.body) //nolint:errcheck // The agent's read determines the result.
@@ -168,7 +182,7 @@ func TestUnlabelledVolumesThroughTheEngineClient(t *testing.T) {
 		here  = `app web: volume proj-test_data on server b was not created by Kedgr and may hold data; Kedgr will not mount it. Give the app's volume a new name in the manifest and copy the data into it by hand; see "Copy an unlabelled volume into a Kedgr volume" in the user guide`
 		there = `app web: volume proj-test_data on server c was not created by Kedgr and may hold this app's data; Kedgr will not place the app on b. Give the app's volume a new name in the manifest and copy the data into it by hand; see "Copy an unlabelled volume into a Kedgr volume" in the user guide`
 	)
-	scope := nodeAnswer{http.StatusForbidden, `{"fault":"scope"}`}
+	scope := nodeAnswer{status: http.StatusForbidden, body: `{"fault":"scope"}`}
 	for _, tc := range []struct {
 		name   string
 		node   string
@@ -177,7 +191,7 @@ func TestUnlabelledVolumesThroughTheEngineClient(t *testing.T) {
 	}{
 		{"on the proposed server", "n2", scope, here},
 		{"on another server", "n3", scope, there},
-		{"another refusal", "n3", nodeAnswer{http.StatusForbidden, `{"fault":"route"}`}, string(errPlacementCheck)},
+		{"another refusal", "n3", nodeAnswer{status: http.StatusForbidden, body: `{"fault":"route"}`}, string(errPlacementCheck)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cluster := &countedCluster{nodes: []engine.Node{
@@ -189,6 +203,48 @@ func TestUnlabelledVolumesThroughTheEngineClient(t *testing.T) {
 			err := c.checkPlacement(context.Background(), placedManifest(onServer("b"), true, "data:/data"), []string{"web"})
 			if err == nil || err.Error() != tc.refuse || !PublicMessage(tc.refuse) {
 				t.Fatalf("check: %v, want %q", err, tc.refuse)
+			}
+		})
+	}
+}
+
+// A server that answers its hello and then loses the volume request in transport is unreachable, with its fixed text. A
+// check whose context ends meanwhile is cancelled, not a refusal, and any other failure stays the fixed failure.
+func TestVolumeRequestLostAfterHello(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer func(cancel context.CancelFunc) nodeAnswer
+		want   func(error) bool
+	}{
+		{"the connection drops", func(context.CancelFunc) nodeAnswer { return nodeAnswer{drop: true} },
+			func(err error) bool {
+				return err != nil && err.Error() == "server c is unreachable" && PublicMessage(err.Error())
+			}},
+		{"the check is cancelled", func(cancel context.CancelFunc) nodeAnswer { return nodeAnswer{drop: true, before: cancel} },
+			func(err error) bool {
+				var refusal Refusal
+				return errors.Is(err, context.Canceled) && !errors.As(err, &refusal)
+			}},
+		{"the node fails", func(context.CancelFunc) nodeAnswer {
+			return nodeAnswer{status: http.StatusInternalServerError, body: `{}`}
+		},
+			func(err error) bool { return err != nil && err.Error() == string(errPlacementCheck) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			cluster := &countedCluster{nodes: []engine.Node{
+				readyLabelled("n1", "a", map[string]string{"kedgr.server": "a"}),
+				readyLabelled("n2", "b", map[string]string{"kedgr.server": "b"}),
+				readyLabelled("n3", "c", map[string]string{"kedgr.server": "c"}),
+			}}
+			c, nodes := productionPlacement(t, cluster, map[string]map[string]nodeAnswer{"n3": {"proj-test_data": tc.answer(cancel)}})
+			err := c.checkPlacement(ctx, placedManifest(onServer("b"), true, "data:/data"), []string{"web"})
+			if !tc.want(err) {
+				t.Fatalf("check: %v", err)
+			}
+			if got := nodes["n3"].answered(); got != 1 {
+				t.Fatalf("node n3 answered %d hellos, want one before its volume request", got)
 			}
 		})
 	}
