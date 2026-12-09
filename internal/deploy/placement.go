@@ -224,9 +224,30 @@ func (c *Controller) checkPlacement(ctx context.Context, m manifest.Manifest, ap
 					}
 				}
 			}
+			// Command hooks and migrations have no role: they run where the app's own placement says, which the roles
+			// may all override (F3). They need a Host there, as the one-off finds it.
+			if appCommands(a) {
+				if _, _, err := pc.roleHost(ctx, app, "", m.RoleWhere(app, "")); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil
+}
+
+// appCommands reports whether an image app runs commands with no role: a command hook or migrations. A backup hook runs
+// the backup, which names its own role.
+func appCommands(a manifest.App) bool {
+	if a.Migrations != nil {
+		return true
+	}
+	for _, h := range append(append([]manifest.Hook(nil), a.Hooks.PreDeploy...), a.Hooks.PostDeploy...) {
+		if len(h.Run) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // check refuses one role's placement, or a Compose app's when role is "". data says the role keeps data.
