@@ -1871,7 +1871,7 @@ role web: hostname "handmade" is not in the manifest; the first deploy drops it
 role web: env LEGACY_FLAG is not in the manifest; the first deploy drops it
 ```
 
-Read these lines before you deploy. To keep a setting, put it in the manifest (`user` and `entrypoint` are role keys). Environment variables are listed by name, never by value. The same is true of every later deploy: a change made by hand to a running service, such as `docker service update --user`, does not survive the next deploy. A service with added capabilities, privileges, a host mount, a published port or another network is refused.
+Read these lines before you deploy. To keep a setting, put it in the manifest (`user`, `entrypoint` and `placement` are role keys). Environment variables are listed by name, never by value. The same is true of every later deploy: a change made by hand to a running service, such as `docker service update --user`, does not survive the next deploy. A service with added capabilities, privileges, a host mount, a published port or another network is refused.
 
 The spec's [adoption checklist](spec-v1.md#adopting-an-existing-deployment) lists the steps.
 

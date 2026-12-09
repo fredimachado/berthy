@@ -79,10 +79,37 @@ func TestAdoptionPlanNamesInheritedFields(t *testing.T) {
 		`role web: entrypoint ["/entry","--serve"] is not in the manifest; the first deploy drops it (set roles.web.entrypoint to keep it)`,
 		`role web: hostname "handmade" is not in the manifest; the first deploy drops it`,
 		`role web: user "1000" is not in the manifest; the first deploy drops it (set roles.web.user to keep it)`,
-		`role web: placement {"Constraints":["node.role==manager"]} is not in the manifest; the first deploy drops it`,
+		`role web: placement {"Constraints":["node.role==manager"]} is not in the manifest; the first deploy drops it (set roles.web.placement to keep it)`,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("changes:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// Adoption shows a live placement as the manifest key that keeps it. A role whose placement names the same server makes
+// the same constraint, so adoption has no line for it.
+func TestAdoptShowsPlacementAsItsKey(t *testing.T) {
+	role := adoptionRole()
+	live := changedByHand(t, role, func(_, _, task map[string]any) {
+		task["Placement"] = map[string]any{"Constraints": []any{"node.labels.kedgr.server==api1"}}
+	})
+	got, err := planChanges(t, live, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`role web: placement {"Constraints":["node.labels.kedgr.server==api1"]} is not in the manifest; the first deploy drops it (set roles.web.placement to keep it)`}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("changes:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	server := "api1"
+	role.Placement = &manifest.Placement{Server: &server}
+	engine1 := loggingPositive{&positiveEngine{spec: live}, "json-file", nil}
+	c := Controller{Engine: engine1, Hosts: hostOf(engine1), Environment: "test"}
+	req := adoptionRequest(role)
+	req.Manifest.Servers = map[string]manifest.Server{"api1": {SSH: "ops@10.0.0.5"}}
+	p, _, err := c.planAdoption(context.Background(), req)
+	if err != nil || len(p.Changes) != 0 {
+		t.Fatalf("changes %q: %v", p.Changes, err)
 	}
 }
 

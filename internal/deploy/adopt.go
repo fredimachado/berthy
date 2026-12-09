@@ -73,7 +73,7 @@ var specFields = map[string]specField{
 	"TaskTemplate.ContainerSpec.Hostname":         {"hostname", ""},
 	"TaskTemplate.ContainerSpec.Mounts":           {"volumes", "volumes"},
 	"TaskTemplate.ContainerSpec.Healthcheck.Test": {"health.test", "health.test"},
-	"TaskTemplate.Placement":                      {"placement", ""},
+	"TaskTemplate.Placement":                      {"placement", "placement"},
 	"TaskTemplate.Resources.Limits.NanoCPUs":      {"cpu limit (nano CPUs)", "resources.cpu"},
 	"TaskTemplate.Resources.Limits.MemoryBytes":   {"memory limit (bytes)", "resources.memory"},
 	"Mode.Replicated.Replicas":                    {"replicas", "replicas"},
