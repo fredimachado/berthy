@@ -25,6 +25,9 @@ type Cluster interface {
 	InventoryServices(ctx context.Context) ([]InventoryService, error)
 	InspectNetwork(ctx context.Context, name string) (Network, error)
 	Nodes(ctx context.Context) ([]Node, error)
+	// OwnNode and UpdateNode read and label the agent's own node.
+	OwnNode(ctx context.Context) (NodeSnapshot, error)
+	UpdateNode(ctx context.Context, id string, version uint64, spec json.RawMessage) error
 	// SwarmApps is the Swarm part of Apps: each service with its active tasks, as replicas without container details, and
 	// the node ID of each listed task, empty while Swarm has not placed it.
 	SwarmApps(ctx context.Context) (apps []api.App, taskNodes map[string]string, err error)

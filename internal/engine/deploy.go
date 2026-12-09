@@ -271,6 +271,12 @@ func (e *manager) UpdateService(ctx context.Context, id string, version uint64, 
 		return err
 	}
 	defer resp.Body.Close()
+	return updateAnswer(resp, deadline, ErrServiceVersionConflict)
+}
+
+// updateAnswer reads the answer to a Swarm object update. Swarm's refusal of a version that is no longer the object's is
+// conflict; any other refusal keeps its status.
+func updateAnswer(resp *http.Response, deadline time.Duration, conflict error) error {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		status := &StatusError{Code: resp.StatusCode}
 		// Docker 28.5.2 exposes this Swarm refusal as a generic HTTP 500 with only a message.
@@ -282,13 +288,12 @@ func (e *manager) UpdateService(ctx context.Context, id string, version uint64, 
 			data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 			if err == nil && len(data) <= limit && strictjson.Unmarshal(data, &body) == nil &&
 				body.Message == "rpc error: code = Unknown desc = update out of sequence" {
-				return &RequestError{cause: errors.Join(ErrServiceVersionConflict, status), deadline: deadline, message: ErrServiceVersionConflict.Error()}
+				return &RequestError{cause: errors.Join(conflict, status), deadline: deadline, message: conflict.Error()}
 			}
 		}
 		return &RequestError{cause: status, deadline: deadline}
 	}
-	_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDockerResponse))
-	if err != nil {
+	if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, maxDockerResponse)); err != nil {
 		return &RequestError{cause: err, deadline: deadline}
 	}
 	return nil
