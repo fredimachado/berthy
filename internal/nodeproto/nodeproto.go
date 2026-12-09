@@ -46,6 +46,7 @@ const (
 	FaultScope   Fault = "scope"   // 403: the object is not Kedgr's, or the create would mount what is not Kedgr's
 	FaultBody    Fault = "body"    // 400: a body the node must read was invalid or too large
 	FaultCompose Fault = "compose" // 503: the node cannot run Compose
+	FaultDocker  Fault = "docker"  // 502: Docker failed the inspect that shows whom an object belongs to, or answered one the node cannot read
 )
 
 // ErrorBody is every refusal the node itself makes.

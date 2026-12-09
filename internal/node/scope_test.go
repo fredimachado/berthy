@@ -92,8 +92,20 @@ func TestNodeRefusesForeignContainers(t *testing.T) {
 		"GET /v1.44/exec/"+idExecForeign+"/json", "GET /v1.44/containers/"+idForeign+"/json")
 	expect(t, h, d, "GET", "/v1.44/volumes/plain", nil, forbidden, nodeproto.FaultScope, "GET /v1.44/volumes/plain")
 	expect(t, h, d, "DELETE", "/v1.44/volumes/plain", nil, forbidden, nodeproto.FaultScope, "GET /v1.44/volumes/plain")
-	// Docker failing the inspect cannot show the object is Kedgr's.
-	expect(t, h, d, "POST", "/v1.44/containers/broken/stop", nil, forbidden, nodeproto.FaultScope, "GET /v1.44/containers/broken/json")
+	// Docker failing the inspect, or answering what the node cannot read, shows nothing about the object: the node answers
+	// 502 docker, never 403 scope, which says that the object is not Kedgr's.
+	const badGateway = http.StatusBadGateway
+	expect(t, h, d, "POST", "/v1.44/containers/broken/stop", nil, badGateway, nodeproto.FaultDocker, "GET /v1.44/containers/broken/json")
+	d.addMalformed("containers/cut")
+	expect(t, h, d, "GET", "/v1.44/containers/cut/json", nil, badGateway, nodeproto.FaultDocker, "GET /v1.44/containers/cut/json")
+	d.addMalformed("exec/cut")
+	expect(t, h, d, "POST", "/v1.44/exec/cut/start", []byte(`{}`), badGateway, nodeproto.FaultDocker, "GET /v1.44/exec/cut/json")
+	d.addMalformed("volumes/cut")
+	expect(t, h, d, "DELETE", "/v1.44/volumes/cut", nil, badGateway, nodeproto.FaultDocker, "GET /v1.44/volumes/cut")
+	cutMount := `{"Labels":{"kedgr.project":"shop","kedgr.environment":"prod"},"HostConfig":{"Mounts":[{"Type":"volume","Source":"cut"}]}}`
+	expect(t, h, d, "POST", "/v1.44/containers/create", []byte(cutMount), badGateway, nodeproto.FaultDocker, "GET /v1.44/volumes/cut")
+	cutVolume := `{"Name":"cut","Labels":{"kedgr.project":"shop","kedgr.environment":"prod"}}`
+	expect(t, h, d, "POST", "/v1.44/volumes/create", []byte(cutVolume), badGateway, nodeproto.FaultDocker, "GET /v1.44/volumes/cut")
 
 	// Kedgr's by its labels: forwarded after the inspects.
 	expect(t, h, d, "POST", "/v1.44/containers/web.1.abc/stop?t=10", nil, http.StatusOK, "",

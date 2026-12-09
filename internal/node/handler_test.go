@@ -44,6 +44,7 @@ type fakeDocker struct {
 	infoLocation string
 	objects      map[string]fakeObject // "containers/NAME", "exec/NAME" or "volumes/NAME", for every name Docker resolves
 	broken       map[string]bool       // the same keys, whose inspect answers 500
+	malformed    map[string]bool       // the same keys, whose inspect answers 200 with a body that is not one JSON value
 	attach       http.HandlerFunc      // when set, it serves every request that asks to upgrade
 }
 
@@ -129,6 +130,13 @@ func (d *fakeDocker) addBroken(name string) {
 	d.broken["containers/"+name] = true
 }
 
+// addMalformed makes the inspect at key, such as "volumes/NAME", answer 200 with a cut JSON body.
+func (d *fakeDocker) addMalformed(key string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.malformed[key] = true
+}
+
 // inspect answers r when it inspects a container (GET /v1.44/containers/NAME/json), an exec (GET /v1.44/exec/NAME/json)
 // or a volume (GET /v1.44/volumes/NAME), as Docker would, and reports whether it did.
 func (d *fakeDocker) inspect(w http.ResponseWriter, r *http.Request) bool {
@@ -146,7 +154,13 @@ func (d *fakeDocker) inspect(w http.ResponseWriter, r *http.Request) bool {
 	d.mu.Lock()
 	o, ok := d.objects[kind+"/"+name]
 	broken := d.broken[kind+"/"+name]
+	malformed := d.malformed[kind+"/"+name]
 	d.mu.Unlock()
+	if malformed {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"Id":`) // the test reads what the node made of it
+		return true
+	}
 	var status int
 	var answer any
 	switch {
@@ -174,7 +188,7 @@ func (d *fakeDocker) inspect(w http.ResponseWriter, r *http.Request) bool {
 
 func newFakeDocker(t *testing.T) *fakeDocker {
 	t.Helper()
-	d := &fakeDocker{objects: map[string]fakeObject{}, broken: map[string]bool{}, infoStatus: http.StatusOK, info: `{"Name":"host-1","Swarm":{"NodeID":"abcdefghijklmnopqrstuvwxy"}}
+	d := &fakeDocker{objects: map[string]fakeObject{}, broken: map[string]bool{}, malformed: map[string]bool{}, infoStatus: http.StatusOK, info: `{"Name":"host-1","Swarm":{"NodeID":"abcdefghijklmnopqrstuvwxy"}}
 `}
 	d.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body) // a cut body shows in the recorded bytes, which the tests compare

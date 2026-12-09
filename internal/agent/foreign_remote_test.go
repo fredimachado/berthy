@@ -118,8 +118,14 @@ func (emptyDaemon) FillReplicaDetails(context.Context, []*api.Replica) error { r
 // records every request the agent sends the node.
 func foreignEngine(t *testing.T, asked *pathLog) *engine.Engine {
 	t.Helper()
-	docker := httptest.NewServer(http.HandlerFunc(foreignDocker))
-	t.Cleanup(docker.Close)
+	return remoteEngine(t, asked, http.HandlerFunc(foreignDocker))
+}
+
+// remoteEngine is foreignEngine with s2's Docker served by docker.
+func remoteEngine(t *testing.T, asked *pathLog, docker http.Handler) *engine.Engine {
+	t.Helper()
+	dockerSrv := httptest.NewServer(docker)
+	t.Cleanup(dockerSrv.Close)
 	allow, err := nodeproto.NewAllowlist(nodeproto.Routes)
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +136,7 @@ func foreignEngine(t *testing.T, asked *pathLog) *engine.Engine {
 		return func(ctx context.Context) (net.Conn, error) { return (&net.Dialer{}).DialContext(ctx, "tcp", address) }
 	}
 	f := node.File{Listen: "127.0.0.1:7711", TokenDigest: nodeproto.TokenDigest(token)}
-	srv := httptest.NewServer(asked.record(node.Handler(f, allow, dial(docker.Listener.Addr().String()), statsHost{}, engine.Compose{}, t.TempDir())))
+	srv := httptest.NewServer(asked.record(node.Handler(f, allow, dial(dockerSrv.Listener.Addr().String()), statsHost{}, engine.Compose{}, t.TempDir())))
 	t.Cleanup(srv.Close)
 	hs, err := engine.HostsOf("box", map[string]engine.Host{"box": emptyDaemon{nodeDaemon{node: "n1"}}})
 	if err != nil {
@@ -138,6 +144,37 @@ func foreignEngine(t *testing.T, asked *pathLog) *engine.Engine {
 	}
 	hs.RegisterForTest(engine.Remote{NodeID: "n2", Token: token}, dial(srv.Listener.Addr().String()))
 	return engine.Assemble(foreignCluster{}, hs)
+}
+
+// A Kedgr replica on a registered server whose inspect Docker fails is a failed read of that server, not a container that
+// is not Kedgr's: Apps reports s2 unavailable and the replica's details unknown, rather than dropping them in silence.
+func TestAFailedInspectOnARegisteredServerIsAFailedRead(t *testing.T) {
+	e := remoteEngine(t, &pathLog{}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1.44/containers/"+kedgrReplica+"/json" {
+			http.Error(w, `{"message":"boom"}`, http.StatusInternalServerError)
+			return
+		}
+		foreignDocker(w, r)
+	}))
+	var log bytes.Buffer
+	ctx, cancel := context.WithTimeout(logctx.With(t.Context(), slog.New(slog.NewJSONHandler(&log, nil))), time.Minute)
+	defer cancel()
+	apps, err := e.Apps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range apps {
+		for _, role := range a.Roles {
+			for _, r := range role.Replicas {
+				if r.ContainerID == kedgrReplica && (r.Health != "unknown" || r.RestartCount != nil) {
+					t.Errorf("replica %s: health %s, restarts %v; want unknown details", kedgrReplica, r.Health, r.RestartCount)
+				}
+			}
+		}
+	}
+	if !strings.Contains(log.String(), "server unavailable") {
+		t.Errorf("s2 was not reported unavailable: %s", log.String())
+	}
 }
 
 // Containers that are not Kedgr's on a registered server, which its node refuses to show, cost the server nothing: Apps

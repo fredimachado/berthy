@@ -29,6 +29,9 @@ var (
 	errUnreachable = errors.New("docker cannot be read")
 	errNotKedgrs   = errors.New("the object is not Kedgr's")
 	errBody        = errors.New("the body is invalid or too large")
+	// errInspect is an ownership inspect that Docker failed or answered with what the node cannot read. It shows nothing
+	// about the object, so it is not errNotKedgrs: the caller must not take a failed read for an object that is not its own.
+	errInspect = errors.New("docker failed the inspect")
 )
 
 // notFound is Docker's 404 for an inspected object.
@@ -40,7 +43,8 @@ type notFound struct {
 func (*notFound) Error() string { return "docker has no such object" }
 
 // answerUnscoped answers a scoped request the node does not forward: Docker's 404 as Docker sent it, 502 with an empty
-// body when Docker cannot be read, 400 body for a create body it cannot read, and 403 scope for anything else.
+// body when Docker cannot be read, 502 docker when Docker failed an ownership inspect, 400 body for a create body it
+// cannot read, and 403 scope for anything else.
 func answerUnscoped(w http.ResponseWriter, r *http.Request, err error) {
 	var missing *notFound
 	switch {
@@ -54,6 +58,8 @@ func answerUnscoped(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, errUnreachable):
 		logUnreachable(r)
 		w.WriteHeader(http.StatusBadGateway)
+	case errors.Is(err, errInspect):
+		refuse(w, r, http.StatusBadGateway, nodeproto.FaultDocker)
 	case errors.Is(err, errBody):
 		refuse(w, r, http.StatusBadRequest, nodeproto.FaultBody)
 	default:
@@ -155,7 +161,7 @@ func (n *node) kedgrs(labels map[string]string) bool {
 }
 
 // inspect reads one object from Docker, in one round trip, into v. Docker's 404 is a *notFound; any other answer that is
-// not 200 with exactly one JSON value is errNotKedgrs, because it cannot show that the object is Kedgr's.
+// not 200 with exactly one JSON value is errInspect: it shows neither that the object is Kedgr's nor that it is not.
 func (n *node) inspect(ctx context.Context, escapedPath string, v any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker"+escapedPath, nil)
 	if err != nil {
@@ -169,7 +175,7 @@ func (n *node) inspect(ctx context.Context, escapedPath string, v any) error {
 	switch resp.StatusCode {
 	case http.StatusOK:
 		if !decodeOne(resp.Body, v) {
-			return errNotKedgrs
+			return errInspect
 		}
 		return nil
 	case http.StatusNotFound:
@@ -179,7 +185,7 @@ func (n *node) inspect(ctx context.Context, escapedPath string, v any) error {
 		}
 		return &notFound{contentType: resp.Header.Get("Content-Type"), body: body}
 	}
-	return errNotKedgrs
+	return errInspect
 }
 
 // checkCreate reads a create body of at most maxCreateBody bytes and checks it. A container create carries Kedgr's scope
@@ -240,7 +246,7 @@ func (n *node) checkCreate(r *http.Request, s nodeproto.Scope) (*http.Request, e
 			return nil, errNotKedgrs
 		}
 		if _, err := n.ownedVolume(r.Context(), m.Source); err != nil {
-			if errors.Is(err, errUnreachable) {
+			if errors.Is(err, errUnreachable) || errors.Is(err, errInspect) {
 				return nil, err
 			}
 			// An absent volume is not Kedgr's: Docker would create it without labels.
