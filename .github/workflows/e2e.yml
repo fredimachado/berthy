@@ -1,0 +1,99 @@
+name: End-to-end
+
+on:
+  workflow_call:
+    inputs:
+      scope:
+        description: Scenario scope (full or smoke)
+        type: string
+        default: full
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    env:
+      PROJECT: shop
+      ENVN: stage
+      E2E_SCOPE: ${{ inputs.scope }}
+    name: ${{ format('End-to-end ({0}/{1})', matrix.shard, strategy.job-total) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.scope == 'smoke' && '[1,2]' || '[1,2,3,4,5,6]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Pull e2e images from mirror
+        run: bash test/e2e/ci-images.sh
+
+      - name: Prepare the fixture
+        env:
+          DOCKER_BUILDKIT: "0"
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          {
+            echo "GO=$(command -v go)"
+            echo "DOCKER_BIN=$(command -v docker)"
+            echo "SOCK=/var/run/docker.sock"
+            echo "COMPOSE_BIN=$(docker info --format '{{range .ClientInfo.Plugins}}{{if eq .Name "compose"}}{{.Path}}{{end}}{{end}}')"
+          } >> "$GITHUB_ENV"
+          selected=$(bash test/e2e/shard.sh "$SHARD" "$SHARDS" "$E2E_SCOPE")
+          test -n "$selected"
+          mapfile -t scenarios <<< "$selected"
+          test "${#scenarios[@]}" -gt 0
+          DOCKER_BIN=$(command -v docker) SOCK=/var/run/docker.sock bash test/e2e/ci-prepare.sh "${scenarios[@]}"
+
+      - name: Run shard
+        # The 50-minute job budget includes image pulls, fixture setup and log upload.
+        timeout-minutes: 40
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          shard_started=$(date +%s)
+          echo "E2E_SHARD_STARTED=$shard_started" >> "$GITHUB_ENV"
+          selected=$(bash test/e2e/shard.sh "$SHARD" "$SHARDS" "$E2E_SCOPE")
+          test -n "$selected"
+          mapfile -t scenarios <<< "$selected"
+          test "${#scenarios[@]}" -gt 0
+          bash test/e2e/run.sh "${scenarios[@]}"
+
+      - name: Collect in-progress agent logs and Docker journal
+        if: failure() || cancelled()
+        run: |
+          root=~/berthy-e2e/harness
+          mkdir -p "$root/runs/in-progress"
+          # Other files in logs/ can contain secrets entered by scenarios.
+          for log in agent.log agent2.log; do
+            if [ -f "$root/logs/$log" ]; then
+              cp -- "$root/logs/$log" "$root/runs/in-progress/"
+            fi
+          done
+          if [ -n "${E2E_SHARD_STARTED:-}" ]; then
+            # A missing journal must not prevent the scenario logs from being uploaded.
+            timeout --kill-after=1s 20s sudo journalctl --boot --unit=docker.service \
+              --since "@$E2E_SHARD_STARTED" --lines=2000 --no-pager 2>&1 |
+              bash test/e2e/redact-journal.sh > "$root/runs/docker-journal.log" || true
+          fi
+
+      - name: Keep the scenario logs
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-logs-${{ matrix.shard }}
+          path: ~/berthy-e2e/harness/runs

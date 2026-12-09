@@ -415,3 +415,11 @@
 - Proven: Restoring the unconditional setup start displayed two initial frames and reported 0.4s for 0.8s of work.
 - Existing violations: 1 fixed, 0 baselined.
 - Follow-up: none.
+
+## 2026-12-10: Exercise shard rejection and propagate selection failures
+- Rule: In e2e shard callers, check selection status and non-empty output before running scenarios, because no arguments runs the full suite.
+- Level: 2, behavioral fixture checks exercise the CLI boundary.
+- Enforced by: test/e2e/tests/shard.sh rejects empty, duplicate and unknown smoke fixtures; callers use checked assignments and non-empty guards.
+- Proven: Removing production validation made shard tests fail; restoring it passed. Both workflow selection blocks and README were exercised with failed, partial and empty output and never reached the runner.
+- Existing violations: 1 duplicated validation test replaced; 3 callers hardened; 1 trailing blank line removed.
+- Follow-up: none

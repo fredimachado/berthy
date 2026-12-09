@@ -14,9 +14,21 @@ From inside WSL:
 
     bash /mnt/d/code/berthy/test/e2e/run.sh 00-smoke
 
-CI runs the harness in six shards for relevant changes on ready (non-draft) pull requests and on every push to `main`.
-Run one shard locally against the
-configured fixture with `mapfile -t scenarios < <(bash test/e2e/shard.sh 1 6); bash test/e2e/run.sh "${scenarios[@]}"`.
+CI runs the smoke scenarios in `smoke.txt` in two shards for relevant changes on ready (non-draft) pull requests and
+on every push to `main`. The full suite runs in six shards nightly at 03:00 UTC on `main` and before a release.
+Add the `full-e2e` label to a ready pull request to run the full suite, even for changes outside the usual e2e paths.
+Dispatch `ci.yml` with scope `full` (the default) or `smoke` for an on-demand run. Nightly and dispatched runs run every CI job.
+Release publishing and dry-run signing require a fresh full run on the exact release commit as well as successful CI.
+Run one smoke shard locally against the configured fixture:
+
+```bash
+selected=$(bash test/e2e/shard.sh 1 2 smoke) &&
+  test -n "$selected" &&
+  mapfile -t scenarios <<< "$selected" &&
+  bash test/e2e/run.sh "${scenarios[@]}"
+```
+
+Use a count of 6 and omit the scope to select a full shard.
 `durations.txt` uses Actions run 46096508758 as its original baseline. Scenarios 71 and 75–78 use main run 46209424070
 at `7ae1558`. The measurements include fixture setup and run from each scenario's start to the next scenario's start.
 For the last scenario in a shard, the original baseline ends at the summary and the later run ends at its PASS line.

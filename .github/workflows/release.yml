@@ -64,6 +64,17 @@ jobs:
             sleep 30
           done
 
+  # The local reusable workflow checks out github.sha and runs all six full shards.
+  # Both publishing and the dry run wait for it, independently of the earlier CI run's scope.
+  full-e2e:
+    name: Full end-to-end
+    needs: gate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository] -- Pinned actionlint 1.7.12 does not support $/ syntax.
+    with:
+      scope: full
+
   # The builds start with the gate, not after it, so they overlap a gate that is still waiting for CI. Each target has its own
   # runner. The Linux checks run where the Linux binary is built.
   build:
@@ -167,7 +178,7 @@ jobs:
   publish:
     name: Publish
     if: github.event_name == 'push'
-    needs: [gate, build]
+    needs: [gate, build, full-e2e]
     runs-on: ubuntu-latest
     # RELEASE_SIGNING_KEY is a secret of this environment, not of the repository. Only a job that names the release
     # environment and passes its protection rules reads it: a v* tag, and the approval of a required reviewer. Those rules
@@ -279,7 +290,7 @@ jobs:
   dry-run-sign:
     name: Sign (dry run)
     if: github.event_name == 'workflow_dispatch'
-    needs: [gate, build]
+    needs: [gate, build, full-e2e]
     runs-on: ubuntu-latest
     permissions:
       contents: read
