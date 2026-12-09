@@ -9,10 +9,11 @@ import (
 
 // HeldVolume is one requested name in the answer of `kedgr agent handoff-volumes`: whether the server's Docker holds a
 // volume of that name, and its state.HandoffVolumeLabel when that is a valid move attempt ("" otherwise, and when not held).
+// heldVolumeEntry is its form on the wire.
 type HeldVolume struct {
-	Name    string `json:"name"`
-	Held    bool   `json:"held"`
-	Attempt string `json:"attempt"`
+	Name    string
+	Held    bool
+	Attempt string
 }
 
 // heldVolumesLine is the one JSON line the helper prints. Pointers let the decoder refuse a missing or null member, as
