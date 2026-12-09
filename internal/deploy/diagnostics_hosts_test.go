@@ -248,6 +248,36 @@ func TestDiagnosticsCheckARemoteInspect(t *testing.T) {
 	}
 }
 
+// oddStateServer is server b whose node answers an inspect with a container state outside Docker's set.
+type oddStateServer struct{ *serverHost }
+
+func (oddStateServer) DiagnoseContainer(context.Context, string) (engine.ContainerDiagnosis, error) {
+	return engine.ContainerDiagnosis{State: "running\u202eforged", Health: "none"}, nil
+}
+func (oddStateServer) LogTail(context.Context, string, int, int) (string, bool, error) {
+	return "", false, nil
+}
+
+// A task without a state from Swarm takes its state from the inspect. A registered server's state outside Docker's set
+// is stored as unknown.
+func TestDiagnosticsCheckARemoteContainerState(t *testing.T) {
+	s := openStore(t)
+	ctx := context.Background()
+	op, _, err := s.Admit(ctx, state.Admission{RequestID: "odd-state", ActorID: "a", Kind: "deploy", App: "web", PublicRequest: json.RawMessage("{}")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := failedOn(op.ID, "id", "n2", 1)
+	task.State = ""
+	hosts := withB{diagServers{a: diagServer{&serverHost{name: "a"}}}, oddStateServer{&serverHost{name: "b"}}}
+	c := &Controller{Store: s, Environment: "stage", Hosts: hosts, Engine: taskCluster{tasks: []engine.ServiceTask{task}}}
+	c.recordRolloutFailure(ctx, op.ID, []roleWork{{intent: state.Intent{Role: "web", Name: "app-web", ServiceID: "id"}}}, "rollout failed", nil)
+	got := storedDiagnostics(t, s, op.ID)
+	if len(got) != 1 || got[0].Server != "b" || got[0].State != "unknown" {
+		t.Fatalf("stored %+v, want b's task with state unknown", got)
+	}
+}
+
 // A task Swarm rejected on a node before it made a container still names that node's server. With no container there
 // is nothing to inspect or tail, so the server gets no read.
 func TestDiagnosticsNameTheServerOfATaskWithoutAContainer(t *testing.T) {

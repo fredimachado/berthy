@@ -107,18 +107,24 @@ func addNote(d *Diagnostic, note string) {
 // dockerHealth is Docker's closed set of health states, with the empty state of a container that has no health check.
 var dockerHealth = map[string]bool{"": true, "starting": true, "healthy": true, "unhealthy": true, "none": true}
 
+// dockerStates is Docker's closed set of container states, with the empty state of an inspect that gives none.
+var dockerStates = map[string]bool{"": true, "created": true, "running": true, "paused": true, "restarting": true, "removing": true, "exited": true, "dead": true}
+
 // errContainerHidden is the note for a registered server's container error that deploy.PublicMessage refuses.
 const errContainerHidden = "container error not shown"
 
 // remoteDiagnosis reads a container on a registered server, through its node. The node's answer is checked like any
-// input from outside the agent: a health state outside Docker's set becomes "unknown", and a container error that is not
-// a public message becomes a fixed note.
+// input from outside the agent: a container state or health state outside Docker's set becomes "unknown", and a container
+// error that is not a public message becomes a fixed note.
 type remoteDiagnosis struct{ diagnosticEngine }
 
 func (r remoteDiagnosis) DiagnoseContainer(ctx context.Context, id string) (engine.ContainerDiagnosis, error) {
 	d, err := r.diagnosticEngine.DiagnoseContainer(ctx, id)
 	if err != nil {
 		return d, err
+	}
+	if !dockerStates[d.State] {
+		d.State = "unknown"
 	}
 	if !dockerHealth[d.Health] {
 		d.Health = "unknown"
