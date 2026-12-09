@@ -20,7 +20,7 @@ import (
 // TestNodeComposeHelperProcess is the fake Compose CLI the node's Compose tests run. It runs only with the sentinel
 // argument. It records each call in calls.log beside its working directory, inside the Compose root, and prints its
 // arguments, its working directory and the regular files there. It fails a down with status 3 when the directory holds
-// fail-down.
+// fail-down, and an up with status 4 when it holds fail-up.
 func TestNodeComposeHelperProcess(t *testing.T) {
 	at := slices.Index(os.Args, "node-compose-sentinel")
 	if at < 0 {
@@ -48,6 +48,10 @@ func TestNodeComposeHelperProcess(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "fail-down")); err == nil && slices.Contains(args, "down") {
 		os.Stderr.WriteString("down failed")
 		os.Exit(3)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "fail-up")); err == nil && slices.Contains(args, "up") {
+		os.Stderr.WriteString("up failed")
+		os.Exit(4)
 	}
 	c := composeCall{Args: args, Dir: dir, Files: files}
 	if config := os.Getenv("DOCKER_CONFIG"); config != "" {
@@ -251,7 +255,8 @@ func TestComposeDirsAndOwnership(t *testing.T) {
 	if exists(dir) || owned() != http.StatusForbidden {
 		t.Fatal("config made the project's directory")
 	}
-	// The override files and the registry auth are written for the run alone, the auth mode 0600, and removed after it.
+	// The override files and the registry auth are written for the run alone, the auth mode 0600, and removed after it,
+	// with the stage.
 	code, result, body := runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: nodeproto.ComposeCommand{Kind: "hash"}, Files: composeFiles(),
 		Extra: []nodeproto.ComposeFile{{Name: "pins.yaml", Data: []byte("services: {}\n")}}, DockerConfig: []byte(`{"auths":{}}`)})
 	if code != http.StatusOK {
@@ -267,8 +272,8 @@ func TestComposeDirsAndOwnership(t *testing.T) {
 	if !c.AuthRead || !strings.HasPrefix(c.DockerConfig, root) || runtime.GOOS != "windows" && c.AuthMode != 0600 {
 		t.Errorf("auth %s read %t mode %v, want config.json, mode 0600, under the root", c.DockerConfig, c.AuthRead, c.AuthMode)
 	}
-	if entries, _ := os.ReadDir(root); len(entries) != 2 { //nolint:errcheck // The listing is what the test reads.
-		t.Errorf("the root after hash holds %v, want the stage directory and the call log only", entries)
+	if entries, _ := os.ReadDir(root); len(entries) != 1 { //nolint:errcheck // The listing is what the test reads.
+		t.Errorf("the root after hash holds %v, want the call log only", entries)
 	}
 	if c := call(run(nodeproto.ComposeCommand{Kind: "up", Mode: "replace"}, "s.txt", "fail-down")); c.Dir != dir || !slices.Equal(c.Files, []string{".env", "compose.yaml", "fail-down", "s.txt"}) {
 		t.Errorf("up ran in %s with %q, want the project's directory with the request's files", c.Dir, c.Files)
