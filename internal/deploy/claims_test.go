@@ -1811,7 +1811,7 @@ func TestComposeNetworkModeRejectsNetworkID(t *testing.T) {
 
 func TestComposeDefaultNetworkModeNeedsNoLookupOrClaim(t *testing.T) {
 	cfg := composeConfigFile{Services: map[string]composeConfigService{"web": {NetworkMode: "default"}}}
-	if err := (&Controller{}).checkComposeNetworkModes(context.Background(), manifest.Manifest{}, "", cfg); err != nil {
+	if err := (&Controller{}).checkComposeNetworkModes(context.Background(), manifest.Manifest{}, "", cfg, true); err != nil {
 		t.Fatalf("default lookup: %v", err)
 	}
 	claims, err := composeConfigNames("project", cfg, false)
@@ -1856,7 +1856,7 @@ func TestComposeAllowsNewNetwork(t *testing.T) {
 	cfg := composeConfigFile{Networks: map[string]composeConfigVolume{"new": {Name: "new-net"}}}
 	engine18 := &composeNetworkInventory{}
 	c := &Controller{Engine: engine18, Hosts: hostOf(engine18)}
-	if err := c.checkComposeNetworkModes(context.Background(), manifest.Manifest{}, "", cfg); err != nil {
+	if err := c.checkComposeNetworkModes(context.Background(), manifest.Manifest{}, "", cfg, true); err != nil {
 		t.Fatalf("new network: %v", err)
 	}
 }

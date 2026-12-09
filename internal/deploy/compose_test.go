@@ -1640,3 +1640,68 @@ func TestComposeRollbackRefusesMissingExternalNetworkBeforeReplacingFiles(t *tes
 		t.Fatalf("current project file: %q, %v", file, err)
 	}
 }
+
+// A rollback skips the Cluster overlay check, because its old overlay may be gone and unused. When the saved Compose file
+// does use it, as an external network or a network_mode, the rollback is refused while the Cluster does not know it, before
+// any project file is replaced or Compose's up runs (4d1 review r1 F1).
+func TestComposeRollbackRefusesAMissingOverlayItUses(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+		want         Refusal
+	}{
+		{"an external network", `{"services":{"database":{"image":"alpine"}},"networks":{"env":{"name":"old-overlay","external":true}}}`, errComposeNetwork},
+		{"a network_mode", `{"services":{"database":{"image":"alpine","network_mode":"old-overlay"}}}`, errComposeConfig},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &fakeCompose{config: configOne, hashes: hashOne}
+			c, s := composeController(t, runner, newComposeDocker())
+			ctx := context.Background()
+			actor := Actor{ID: "admin", Admin: true}
+			old, current := composeApp(false), composeApp(false)
+			old.Network, current.Network = "old-overlay", "new-overlay"
+			for _, d := range []struct {
+				id, file string
+				m        manifest.Manifest
+			}{{"old", composeFileOne, old}, {"new", composeFileTwo, current}} {
+				op, _, err := admit(t, c, ctx, actor, composeReq(d.id, d.file, d.m))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := waitOperation(t, c, op.ID); got.State != "succeeded" {
+					t.Fatalf("%s: %+v", d.id, got)
+				}
+			}
+			if err := c.Drain(ctx); err != nil {
+				t.Fatal(err)
+			}
+			runner.config = tc.config
+			// The Cluster no longer knows the old overlay; the server's daemon still answers for it, and is not asked.
+			c.Engine = missingOldComposeNetwork{newComposeDocker()}
+			c.Hosts = hostOf(newComposeDocker())
+			req := Request{DeployRequest: api.DeployRequest{RequestID: "rollback-uses-overlay", App: "db", Kind: "rollback", Manifest: current}}
+			if _, err := c.Plan(ctx, actor, req); err == nil || err.Error() != string(tc.want) {
+				t.Fatalf("plan: %v, want %s", err, tc.want)
+			}
+			resolved, err := c.rollbackRequest(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			op, _, err := s.Admit(ctx, state.Admission{RequestID: req.RequestID, ActorID: actor.ID, Kind: "rollback", App: "db", PublicRequest: []byte(`{}`)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			upBefore := runner.upRuns()
+			out := c.runCompose(ctx, op, actor, resolved, true)
+			if err = s.Finish(ctx, op.ID, out); err != nil {
+				t.Fatal(err)
+			}
+			if out.State != "failed" || out.Err != string(tc.want) || runner.upRuns() != upBefore {
+				t.Fatalf("execution: %+v, ups %d after %d", out, runner.upRuns(), upBefore)
+			}
+			file, err := os.ReadFile(filepath.Join(c.composeDir(current.ComposeProject("test", "db")), "compose.yaml"))
+			if err != nil || string(file) != composeFileTwo {
+				t.Fatalf("current project file: %q, %v", file, err)
+			}
+		})
+	}
+}

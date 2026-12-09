@@ -717,7 +717,9 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		return composeChecked{}, errComposeConfig
 	}
 	check = "compose networks"
-	if err := c.checkComposeNetworkModes(ctx, req.Manifest, req.App, cfg); err != nil {
+	// A deploy checked the overlay on the Cluster above; a rollback, which may not use its old overlay, checks it there only
+	// when its configuration does.
+	if err := c.checkComposeNetworkModes(ctx, req.Manifest, req.App, cfg, !req.rollback); err != nil {
 		return composeChecked{}, err
 	}
 	check = "compose name reservation"
@@ -1572,7 +1574,7 @@ func (c *Controller) composeNamesAtWithLabels(ctx context.Context, dir, project 
 		return nil, nil, errComposeConfig
 	}
 	if !managedNetworksOnly {
-		if err := c.checkComposeNetworkModes(ctx, m, app, cfg); err != nil {
+		if err := c.checkComposeNetworkModes(ctx, m, app, cfg, false); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -1586,10 +1588,17 @@ func namedComposeNetworkMode(mode string) bool {
 
 // checkComposeNetworkModes checks the networks the configuration declares, and each network_mode that names a network,
 // on the server that runs app in m: a Compose network is that daemon's own (4d, S35-8). The environment overlay is the
-// Cluster's, which composePlanIn checks once, so it is skipped here: a server with no task on it may not know it yet.
-func (c *Controller) checkComposeNetworkModes(ctx context.Context, m manifest.Manifest, app string, cfg composeConfigFile) error {
+// Cluster's, so it is read there, never on the server: a server with no task on it may not know it yet. overlayChecked
+// says the caller has already checked the overlay on the Cluster, so it is skipped.
+func (c *Controller) checkComposeNetworkModes(ctx context.Context, m manifest.Manifest, app string, cfg composeConfigFile, overlayChecked bool) error {
 	overlay := m.NetworkName(c.Environment)
-	inspect := c.appNetworks(m, app)
+	local := c.appNetworks(m, app)
+	inspect := func(ctx context.Context, name string) (engine.Network, error) {
+		if name == overlay {
+			return c.engine().InspectNetwork(ctx, name)
+		}
+		return local(ctx, name)
+	}
 	var lookup appHostError
 	for _, key := range sortedKeys(cfg.Networks) {
 		name := cfg.Networks[key].Name
@@ -1599,7 +1608,7 @@ func (c *Controller) checkComposeNetworkModes(ctx context.Context, m manifest.Ma
 		if !engine.ValidName(name) {
 			return invalidComposeName("networks", key)
 		}
-		if name == overlay {
+		if name == overlay && overlayChecked {
 			continue
 		}
 		network, err := inspect(ctx, name)
@@ -1618,7 +1627,7 @@ func (c *Controller) checkComposeNetworkModes(ctx context.Context, m manifest.Ma
 		if !engine.ValidName(mode) || c.engine() == nil {
 			return errComposeConfig
 		}
-		if mode == overlay {
+		if mode == overlay && overlayChecked {
 			continue
 		}
 		network, err := inspect(ctx, mode)
