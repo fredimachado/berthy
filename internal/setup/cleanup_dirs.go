@@ -48,7 +48,7 @@ func removeEnvironmentDirsStep(ctx context.Context, s *Session) (string, string,
 	// rmdir only removes an empty directory, so this step needs no decommission recheck.
 	// A mount point or a directory that gains an entry can stay without blocking finish.
 	script := "# remove environment directories\nset -eu\nfor dir in " + strings.Join(quoted, " ") + "; do\n" + `
-  if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then printf 'kept\n'
+  if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then printf 'busy\n'
   elif [ ! -e "$dir" ]; then printf 'absent\n'
   elif [ "$(realpath -e -- "$dir" 2>/dev/null)" != "$dir" ]; then printf 'busy\n'
   elif ! entries=$(ls -Ab -- "$dir" 2>/dev/null); then printf 'busy\n'
