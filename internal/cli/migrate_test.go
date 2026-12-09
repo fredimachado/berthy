@@ -74,6 +74,27 @@ func TestMigrateUsageErrors(t *testing.T) {
 	}
 }
 
+// A --server the manifest does not list is a usage mistake, refused before the configuration is read: the one named here
+// does not exist (review r2 F8).
+func TestMigrateRefusesAnUnknownServerBeforeTheConfiguration(t *testing.T) {
+	t.Setenv("KEDGR_ENV", "")
+	missing := filepath.Join(t.TempDir(), "absent.json")
+	for name, tc := range map[string]struct {
+		servers []string
+		text    string
+	}{
+		"unknown key": {[]string{"b ops@b 10.0.0.2"}, `the manifest of dev has no server "x": use one of b`},
+		"no servers":  {nil, "the manifest of dev lists no servers"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, out, errs := runMigrateCmd("-e", "dev", "--config", missing, "--manifest-dir", manifestWithServers(t, tc.servers...), "--server", "x")
+			if code != 2 || out != "" || !strings.Contains(errs, tc.text) || !strings.Contains(errs, migrateUsage) {
+				t.Fatalf("exit %d\nstdout %q\nstderr %q", code, out, errs)
+			}
+		})
+	}
+}
+
 func TestMigrateHelp(t *testing.T) {
 	code, out, _ := runCLI("help", "migrate")
 	for _, want := range []string{"kedgr migrate --abort", "Give up the move", "SSH destination of the new server"} {
@@ -537,8 +558,9 @@ func TestMigrateSessionOptions(t *testing.T) {
 	}
 }
 
-// The destination is resolved only when a run needs it: --server from the manifest, with its address as the default
-// listen IP, and never the manifest's only server without --server (review S8-F2).
+// --server is resolved while the command line is checked, from the manifest, with its address as the default listen IP
+// (review r2 F8). A missing selector is refused only when a run needs a destination, and the manifest's only server is
+// never taken without --server (review S8-F2).
 func TestMigrateDestinationFromTheManifest(t *testing.T) {
 	dir := manifestWithServers(t, "b ops@b 10.0.0.2")
 	for _, tc := range []struct {
@@ -551,7 +573,7 @@ func TestMigrateDestinationFromTheManifest(t *testing.T) {
 		{nil, "", "", errNoDestination},
 	} {
 		cmd, code := parseMigrate(append([]string{"-e", "dev", "--manifest-dir", dir}, tc.args...), io.Discard)
-		if code != 0 || cmd.host != "" || cmd.selector != tc.selector {
+		if code != 0 || cmd.host != tc.host || cmd.selector != tc.selector {
 			t.Fatalf("%v: exit %d, command %+v", tc.args, code, cmd)
 		}
 		if err := cmd.destination(); err != tc.err || cmd.host != tc.host || tc.host != "" && cmd.defaultListenIP.String() != "10.0.0.2" {

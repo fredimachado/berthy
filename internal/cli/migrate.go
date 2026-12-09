@@ -63,8 +63,9 @@ func migrateFlagSet(f *migrateFlags, errout io.Writer) *flag.FlagSet {
 	return fset
 }
 
-// migrateCommand is a kedgr migrate command line once it is checked. The selected server is resolved only once a run needs
-// it (destination), so a run that needs none, such as row 0, is not stopped by it (A8-23, review S8-F2).
+// migrateCommand is a kedgr migrate command line once it is checked. A --server is resolved while the command line is
+// checked; a missing selector is refused only once a run needs a destination, so a run that needs none, such as row 0, is
+// not stopped by it (A8-23, review S8-F2, review r2 F8).
 type migrateCommand struct {
 	f               migrateFlags
 	envFromVariable bool
@@ -185,6 +186,11 @@ func parseMigrate(args []string, errout io.Writer) (migrateCommand, int) {
 		c.selector, c.host = "--host", f.host
 	case serverGiven:
 		c.selector = "--server"
+		// A --server the manifest does not list is a usage mistake, refused before the configuration, a credential or a
+		// request. Only a missing selector waits until the run knows it needs one (review r2 F8).
+		if err := c.destination(); err != nil {
+			return usage("%s", err.Error())
+		}
 	}
 	return c, 0
 }
@@ -256,18 +262,6 @@ func runMigrateWithContext(ctx context.Context, args []string, out, errout io.Wr
 		return code
 	}
 	f := cmd.f
-	if f.cleanup {
-		// The old server is resolved before any configuration or credential, so a mistake there is a usage mistake.
-		if err := cmd.destination(); err != nil {
-			var usage *migrateUsageError
-			if !errors.As(err, &usage) {
-				usage = &migrateUsageError{text: err.Error()}
-			}
-			printRefusal(errout, terminalSafe(usage.text), !f.asJSON)
-			fmt.Fprintln(errout, migrateUsage)
-			return 2
-		}
-	}
 	sel := agentclient.Selector{Project: f.project, Environment: f.env}
 	if cmd.manifestProject {
 		sel.ManifestDir = f.dir
