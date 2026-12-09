@@ -216,8 +216,8 @@ func (t authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // remoteBody is a remote response body. net/http quotes a malformed body, such as a bad chunked trailer, in its read
 // error, so a read error other than the body's end becomes fixed text: io.EOF stays the end, a cut body stays
-// io.ErrUnexpectedEOF, and anything else is errInvalidResponse in text, unwrapping to the request's canceled context or
-// deadline when that is the cause.
+// io.ErrUnexpectedEOF, a failed connection is ErrTransport in text, and anything else is errInvalidResponse in text,
+// each unwrapping to the request's canceled context or deadline when that is the cause.
 type remoteBody struct {
 	io.ReadCloser
 	ctx context.Context
@@ -230,6 +230,8 @@ func (b remoteBody) Read(p []byte) (int, error) {
 		return n, err
 	case errors.Is(err, io.ErrUnexpectedEOF):
 		return n, io.ErrUnexpectedEOF
+	case cutConnection(err):
+		return n, &remoteError{message: ErrTransport.Error(), cause: remoteCause(b.ctx, err, ErrTransport)}
 	}
 	return n, &remoteError{message: errInvalidResponse.Error(), cause: remoteCause(b.ctx, err, errInvalidResponse)}
 }

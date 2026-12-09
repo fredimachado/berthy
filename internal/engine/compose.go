@@ -321,28 +321,39 @@ func (e *daemon) InspectVolume(ctx context.Context, name string) (VolumeInfo, er
 }
 
 // VolumeExists reports whether Docker holds a volume with this name. Docker answers 404 for a volume it does not hold.
+// A failed inspect is a *VolumeError, classified here, where the request and its body are read.
 func (e *daemon) VolumeExists(ctx context.Context, name string) (bool, error) {
 	p, err := pathID(name)
 	if err != nil {
 		return false, err
 	}
-	resp, deadline, err := e.sendRequest(ctx, dockerAPI, "GET", "/volumes/"+p, nil, nil, clientDeadline)
-	if err != nil {
+	resp, deadline, sent, err := e.send(ctx, dockerAPI, "GET", "/volumes/"+p, nil, nil, clientDeadline)
+	switch {
+	case err != nil:
 		return false, err
+	case sent != nil:
+		return false, &RequestError{cause: volumeFailure(ctx, sent), deadline: deadline}
 	}
 	defer resp.Body.Close() //nolint:errcheck // The status and the bounded reads below determine the result.
 	switch {
 	case resp.StatusCode >= 200 && resp.StatusCode < 300:
 		if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, maxDockerResponse)); err != nil {
-			return false, &RequestError{cause: err, deadline: deadline}
+			return false, &RequestError{cause: volumeFailure(ctx, err), deadline: deadline}
 		}
 		return true, nil
 	case resp.StatusCode == http.StatusNotFound:
 		return false, nil
 	}
-	// A kedgr node refuses a volume that is not Kedgr's with its scope fault: the volume exists, and it is not absent.
-	status := &StatusError{Code: resp.StatusCode, NotKedgrs: e.token != nil && resp.StatusCode == http.StatusForbidden && scopeRefusal(resp.Body)}
-	return false, &RequestError{cause: status, deadline: deadline}
+	status := &StatusError{Code: resp.StatusCode}
+	if e.token != nil && resp.StatusCode == http.StatusForbidden {
+		// A kedgr node refuses a volume that is not Kedgr's with its scope fault: the volume exists, and it is not absent.
+		scope, err := readScopeRefusal(resp.Body)
+		if err != nil {
+			return false, &RequestError{cause: volumeFailure(ctx, err), deadline: deadline}
+		}
+		status.NotKedgrs = scope
+	}
+	return false, &RequestError{cause: &VolumeError{Fault: VolumeStatus, message: status.Error(), cause: status}, deadline: deadline}
 }
 
 // canonicalName is Compose's getCanonicalContainerName: the name without its leading slash among a container's names

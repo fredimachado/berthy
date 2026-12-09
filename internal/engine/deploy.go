@@ -163,16 +163,33 @@ func (e *client) requestAt(ctx context.Context, version, method, path string, bo
 }
 
 func (e *client) sendRequest(ctx context.Context, version, method, path string, body []byte, auth *RegistryAuth, limit requestDeadline) (*http.Response, time.Duration, error) {
+	resp, deadline, sent, err := e.send(ctx, version, method, path, body, auth, limit)
+	switch {
+	case err != nil:
+		return nil, deadline, err
+	case sent == nil:
+		return resp, deadline, nil
+	case ctx.Err() != nil:
+		return nil, deadline, &RequestError{cause: ctx.Err(), deadline: deadline}
+	case errors.Is(sent, context.DeadlineExceeded):
+		return nil, deadline, &RequestError{cause: context.DeadlineExceeded, deadline: deadline, message: ErrTransport.Error()}
+	}
+	return nil, deadline, &RequestError{cause: ErrTransport, deadline: deadline}
+}
+
+// send sends a request and returns Docker's response, the time available to it, and either net/http's own error for a
+// request that got no response head, sent, or err for a request it could not send.
+func (e *client) send(ctx context.Context, version, method, path string, body []byte, auth *RegistryAuth, limit requestDeadline) (resp *http.Response, deadline time.Duration, sent, err error) {
 	req, err := http.NewRequestWithContext(ctx, method, "http://docker/"+version+path, bytes.NewReader(body))
 	if err != nil {
-		return nil, 0, fmt.Errorf("invalid Docker request")
+		return nil, 0, nil, fmt.Errorf("invalid Docker request")
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	h, err := authHeader(auth)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	if h != "" {
 		req.Header.Set("X-Registry-Auth", h)
@@ -181,28 +198,19 @@ func (e *client) sendRequest(ctx context.Context, version, method, path string, 
 	cutoff, bounded := ctx.Deadline()
 	if limit != clientDeadline {
 		if !bounded {
-			return nil, 0, errors.New(string(limit))
+			return nil, 0, nil, errors.New(string(limit))
 		}
 		client = e.untimed()
 	}
-	deadline := client.Timeout
+	deadline = client.Timeout
 	if bounded {
 		remaining := max(0, time.Until(cutoff))
 		if deadline == 0 || remaining < deadline {
 			deadline = remaining
 		}
 	}
-	resp, err := doDocker(client, req)
-	if err != nil {
-		if cause := ctx.Err(); cause != nil {
-			return nil, deadline, &RequestError{cause: cause, deadline: deadline}
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, deadline, &RequestError{cause: context.DeadlineExceeded, deadline: deadline, message: ErrTransport.Error()}
-		}
-		return nil, deadline, &RequestError{cause: ErrTransport, deadline: deadline}
-	}
-	return resp, deadline, nil
+	resp, sent = doDocker(client, req)
+	return resp, deadline, sent, nil
 }
 func (e *client) jsonRequest(ctx context.Context, method, path string, body []byte, auth *RegistryAuth, out any) error {
 	return e.jsonRequestAt(ctx, dockerAPI, method, path, body, auth, out, clientDeadline)

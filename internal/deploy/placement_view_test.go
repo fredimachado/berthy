@@ -1,15 +1,20 @@
 package deploy
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"kedgr/internal/engine"
 	"kedgr/internal/nodeproto"
@@ -51,12 +56,51 @@ type fakeNode struct {
 }
 
 // nodeAnswer is a node's HTTP answer: its status and body. A dropping answer first calls before, if set, then closes the
-// connection with no answer at all.
+// connection with no answer at all. A raw answer writes raw on the connection, then closes it, with reset by resetting
+// it, or with hold keeps it open until the agent closes it. bodyRead, if set, runs on the agent's side when it first reads the connection after a raw
+// answer's headers that end with bodyMarker, which is its first read of the body.
 type nodeAnswer struct {
-	status int
-	body   string
-	drop   bool
-	before func()
+	status   int
+	body     string
+	drop     bool
+	before   func()
+	raw      string
+	hold     bool
+	reset    bool
+	bodyRead func()
+}
+
+// bodyMarker ends the headers of a raw answer whose body read bodyRead marks.
+const bodyMarker = "X-Test-Body: next\r\n\r\n"
+
+// bodyReadConn is the agent's connection to a fake node: once the bytes it has returned contain bodyMarker, its next
+// read first runs onBody.
+type bodyReadConn struct {
+	net.Conn
+	mu     sync.Mutex
+	tail   []byte
+	armed  bool
+	onBody func()
+}
+
+func (c *bodyReadConn) Read(p []byte) (int, error) {
+	c.mu.Lock()
+	armed := c.armed
+	c.mu.Unlock()
+	if armed {
+		c.onBody()
+	}
+	n, err := c.Conn.Read(p)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.tail = append(c.tail, p[:n]...)
+	if len(c.tail) > 4*len(bodyMarker) {
+		c.tail = c.tail[len(c.tail)-2*len(bodyMarker):]
+	}
+	if bytes.Contains(c.tail, []byte(bodyMarker)) {
+		c.armed = true
+	}
+	return n, err
 }
 
 func (f *fakeNode) serve(t *testing.T, nodeID string) netip.AddrPort {
@@ -77,6 +121,21 @@ func (f *fakeNode) serve(t *testing.T, nodeID string) netip.AddrPort {
 				conn, _, err := http.NewResponseController(w).Hijack()
 				if err == nil {
 					conn.Close() //nolint:errcheck // The agent sees the connection end with no answer either way.
+				}
+				return
+			}
+			if a, ok := f.volumes[name]; ok && a.raw != "" {
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					return
+				}
+				defer conn.Close()      //nolint:errcheck // The agent's read of the raw answer determines the result.
+				fmt.Fprint(conn, a.raw) //nolint:errcheck // The agent's read of the raw answer determines the result.
+				if a.hold {
+					io.Copy(io.Discard, conn) //nolint:errcheck // The agent closing the connection ends the hold either way.
+				}
+				if tcp, ok := conn.(*net.TCPConn); ok && a.reset {
+					tcp.SetLinger(0) //nolint:errcheck // Without it the close ends the body cleanly, and the row fails.
 				}
 				return
 			}
@@ -116,10 +175,27 @@ func productionPlacement(t *testing.T, cluster *countedCluster, volumes ...map[s
 			continue
 		}
 		nodes[n.ID] = &fakeNode{}
+		var onBody func()
 		for _, v := range volumes {
 			nodes[n.ID].volumes = v[n.ID]
+			for _, a := range v[n.ID] {
+				if a.bodyRead != nil {
+					onBody = sync.OnceFunc(a.bodyRead)
+				}
+			}
 		}
-		hs.RegisterForTest(engine.Remote{NodeID: n.ID, Address: nodes[n.ID].serve(t, n.ID), Token: []byte("node-token")}, nil)
+		addr := nodes[n.ID].serve(t, n.ID)
+		var dial func(context.Context) (net.Conn, error)
+		if onBody != nil {
+			dial = func(ctx context.Context) (net.Conn, error) {
+				conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr.String())
+				if err != nil {
+					return nil, err
+				}
+				return &bodyReadConn{Conn: conn, onBody: onBody}, nil
+			}
+		}
+		hs.RegisterForTest(engine.Remote{NodeID: n.ID, Address: addr, Token: []byte("node-token")}, dial)
 	}
 	e := engine.Assemble(cluster, hs)
 	return &Controller{Engine: cluster, Hosts: EngineHosts(e.Hosts()), Store: openStore(t), Environment: "test"}, nodes
@@ -208,31 +284,52 @@ func TestUnlabelledVolumesThroughTheEngineClient(t *testing.T) {
 	}
 }
 
-// A server that answers its hello and then loses the volume request in transport is unreachable, with its fixed text. A
-// check whose context ends meanwhile is cancelled, not a refusal, and any other failure stays the fixed failure.
+// A server that answers its hello and then loses the volume request in transport, before its answer or partway through
+// its body, is unreachable, with its fixed text. A check whose context ends meanwhile, even while it reads a refusal's
+// body, is cancelled, not a refusal. An answer that is not HTTP, and any other failure, stays the fixed failure.
 func TestVolumeRequestLostAfterHello(t *testing.T) {
+	unreachable := func(err error) bool {
+		return err != nil && err.Error() == "server c is unreachable" && PublicMessage(err.Error())
+	}
+	cancelled := func(err error) bool {
+		var refusal Refusal
+		return errors.Is(err, context.Canceled) && !errors.As(err, &refusal)
+	}
+	fixed := func(err error) bool { return err != nil && err.Error() == string(errPlacementCheck) }
+	var bodyReads atomic.Int32
 	for _, tc := range []struct {
 		name   string
 		answer func(cancel context.CancelFunc) nodeAnswer
 		want   func(error) bool
+		body   bool
 	}{
-		{"the connection drops", func(context.CancelFunc) nodeAnswer { return nodeAnswer{drop: true} },
-			func(err error) bool {
-				return err != nil && err.Error() == "server c is unreachable" && PublicMessage(err.Error())
-			}},
-		{"the check is cancelled", func(cancel context.CancelFunc) nodeAnswer { return nodeAnswer{drop: true, before: cancel} },
-			func(err error) bool {
-				var refusal Refusal
-				return errors.Is(err, context.Canceled) && !errors.As(err, &refusal)
-			}},
+		{"the body is cut short", func(context.CancelFunc) nodeAnswer {
+			return nodeAnswer{raw: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"Name\":"}
+		}, unreachable, false},
+		{"the connection is reset during the body", func(context.CancelFunc) nodeAnswer {
+			return nodeAnswer{raw: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"Name\":", reset: true}
+		}, unreachable, false},
+		{"the status line is malformed", func(context.CancelFunc) nodeAnswer {
+			return nodeAnswer{raw: "HTTP/1.1 2x0 OK\r\nContent-Length: 0\r\n\r\n"}
+		}, fixed, false},
+		{"the check is cancelled while it reads a refusal", func(cancel context.CancelFunc) nodeAnswer {
+			return nodeAnswer{raw: "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: 17\r\n" + bodyMarker, hold: true,
+				bodyRead: func() { bodyReads.Add(1); cancel() }}
+		}, cancelled, true},
+		{"the connection drops", func(context.CancelFunc) nodeAnswer { return nodeAnswer{drop: true} }, unreachable, false},
+		{"the check is cancelled", func(cancel context.CancelFunc) nodeAnswer { return nodeAnswer{drop: true, before: cancel} }, cancelled, false},
 		{"the node fails", func(context.CancelFunc) nodeAnswer {
 			return nodeAnswer{status: http.StatusInternalServerError, body: `{}`}
-		},
-			func(err error) bool { return err != nil && err.Error() == string(errPlacementCheck) }},
+		}, fixed, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
+			// A failure-only watchdog: a held answer that the check never cancels would otherwise wait for the client's
+			// deadline.
+			var watchdog atomic.Bool
+			defer time.AfterFunc(time.Minute, func() { watchdog.Store(true); cancel() }).Stop()
+			bodyReads.Store(0)
 			cluster := &countedCluster{nodes: []engine.Node{
 				readyLabelled("n1", "a", map[string]string{"kedgr.server": "a"}),
 				readyLabelled("n2", "b", map[string]string{"kedgr.server": "b"}),
@@ -240,8 +337,14 @@ func TestVolumeRequestLostAfterHello(t *testing.T) {
 			}}
 			c, nodes := productionPlacement(t, cluster, map[string]map[string]nodeAnswer{"n3": {"proj-test_data": tc.answer(cancel)}})
 			err := c.checkPlacement(ctx, placedManifest(onServer("b"), true, "data:/data"), []string{"web"})
+			if watchdog.Load() {
+				t.Fatal("the watchdog ended the check")
+			}
 			if !tc.want(err) {
 				t.Fatalf("check: %v", err)
+			}
+			if tc.body && bodyReads.Load() != 1 {
+				t.Fatalf("the check was cancelled at %d body reads, want while it read the refusal's body", bodyReads.Load())
 			}
 			if got := nodes["n3"].answered(); got != 1 {
 				t.Fatalf("node n3 answered %d hellos, want one before its volume request", got)
