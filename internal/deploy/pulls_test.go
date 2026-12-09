@@ -28,6 +28,8 @@ type pullServers struct {
 	mu     sync.Mutex
 	held   map[string]bool // by server
 	reads  []string        // the servers whose image was inspected, in order
+	// incomplete servers answer an inspect of an image they do not hold with 200 and {}, an image with no ID.
+	incomplete map[string]bool
 }
 
 func (s *pullServers) Host(_ context.Context, server string) (Host, error) {
@@ -62,6 +64,9 @@ func (h pullHost) InspectImage(context.Context, string) (engine.Image, error) {
 	h.servers.mu.Lock()
 	defer h.servers.mu.Unlock()
 	h.servers.reads = append(h.servers.reads, h.server)
+	if !h.servers.held[h.server] && h.servers.incomplete[h.server] {
+		return engine.Image{}, nil
+	}
 	if !h.servers.held[h.server] {
 		return engine.Image{}, &engine.StatusError{Code: 404}
 	}
@@ -161,5 +166,25 @@ func TestADrainedAgentStillGetsTheImageItsOneOffsUse(t *testing.T) {
 				t.Fatalf("changes %q, want %q before the service", changes, tc.pulls)
 			}
 		})
+	}
+}
+
+// Each server must show the image it holds: an inspect that answers 200 with no image ID establishes nothing (r1 F4). The
+// agent's server a answers in full; b answers {} until it pulls, so the deploy pulls on b too and records it there.
+func TestAnIncompleteInspectOnAnotherServerStillPulls(t *testing.T) {
+	c, e, hs := pullCluster(t)
+	hs.faults["c"] = &engine.ServerError{Server: "c", Fault: engine.ServerUnregistered}
+	hs.held["a"] = true
+	hs.incomplete = map[string]bool{"b": true}
+	version := "sha256:" + strings.Repeat("b", 64)
+	if op := runBound(t, c.Store, c, Request{DeployRequest: api.DeployRequest{RequestID: "pull", App: "web", Version: version, Manifest: placedManifest(nil, false)}}); op.State != "succeeded" {
+		t.Fatalf("deploy %s %q", op.State, op.Err)
+	}
+	changes := e.changes()
+	if i := slices.Index(changes, "create service"); i < 0 || !slices.Equal(changes[:i], []string{"pull b"}) {
+		t.Fatalf("changes %q, want a pull on b before the service", changes)
+	}
+	if images, err := c.Store.AcquiredImages(context.Background(), pullNodeB); err != nil || len(images) != 1 || images[0].ID != "sha256:image-b" {
+		t.Fatalf("b acquired %v %v, want the pulled image", images, err)
 	}
 }

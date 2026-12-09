@@ -245,8 +245,10 @@ func (c *Controller) ensureHandoffReference(ctx context.Context, ref string, aut
 // ensureReference inspects the image ref names on every server of imageHosts(wheres) and pulls it there once, within two
 // minutes, when that server does not hold it. Every server is found before any pull, so a server that cannot be used
 // refuses with its 4b text and nothing is pulled. A pulled image is recorded as acquired under the server's node ID. The
-// image returned is the first server's; a pinned reference is the same image on each. The string is the fixed text of a
-// failure.
+// image returned is the first server's; a pinned reference is the same image on each. Every other server must show the
+// image ID it holds: an inspect that answers {} is pulled there, and must show one after the pull (r1 F4). The first
+// server keeps the answer it has always had, an ordinary deploy carrying on with an incomplete one (S4-F9). The string is
+// the fixed text of a failure.
 func (c *Controller) ensureReference(ctx context.Context, ref string, auth *engine.RegistryAuth, wheres []manifest.Where) (engine.Image, string, error) {
 	if c.hosts() == nil {
 		return engine.Image{}, errHostsUnavailable.Error(), errHostsUnavailable
@@ -261,7 +263,7 @@ func (c *Controller) ensureReference(ctx context.Context, ref string, auth *engi
 	}
 	var first engine.Image
 	for i, ih := range hosts {
-		img, failure, err := c.ensureOn(ctx, ih, ref, auth)
+		img, failure, err := c.ensureOn(ctx, ih, ref, auth, i > 0)
 		if err != nil {
 			return img, failure, err
 		}
@@ -272,15 +274,16 @@ func (c *Controller) ensureReference(ctx context.Context, ref string, auth *engi
 	return first, "", nil
 }
 
-// ensureOn is ensureReference on one server.
-func (c *Controller) ensureOn(ctx context.Context, ih pullTarget, ref string, auth *engine.RegistryAuth) (engine.Image, string, error) {
+// ensureOn is ensureReference on one server. With needID, an inspect without an image ID does not show the image held, so
+// the server pulls it.
+func (c *Controller) ensureOn(ctx context.Context, ih pullTarget, ref string, auth *engine.RegistryAuth, needID bool) (engine.Image, string, error) {
 	h := ih.Host
 	img, err := h.InspectImage(ctx, ref)
-	if err == nil {
+	if err == nil && (img.ID != "" || !needID) {
 		return img, "", nil
 	}
 	var status *engine.StatusError
-	if !errors.As(err, &status) || status.Code != 404 {
+	if err != nil && (!errors.As(err, &status) || status.Code != 404) {
 		return img, "image inspection failed", err
 	}
 	waitCtx, stop := interruptible(ctx)
