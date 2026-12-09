@@ -263,6 +263,14 @@ func TestComposePlacementTakesAServer(t *testing.T) {
 	})
 }
 
+// every_server runs one connector on each matching server, so it takes the place of replicas.
+func TestEveryServerReplacesReplicas(t *testing.T) {
+	checkShapes(t, []placementShape{
+		{name: "replicas without every_server", body: connector("replicas: 2\nplacement:\n  labels:\n    tier: edge")},
+		{"replicas with every_server", connector("replicas: 2\nplacement:\n  every_server: true"), "ingress.cloudflare.replicas", "every_server replaces replicas"},
+	})
+}
+
 // A label key follows Docker's label grammar and stays out of kedgr.*, and a value is 1 to 128 printable characters
 // without = or spaces, in every placement that takes labels.
 func TestPlacementLabels(t *testing.T) {

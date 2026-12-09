@@ -106,6 +106,9 @@ func (m *Manifest) checkConnectorPlacement(p *Problems) {
 		m.checkPlacement(p, path, &Placement{Server: c.Server, Labels: c.Labels})
 		return
 	}
+	if m.Ingress.Cloudflare.Replicas != nil {
+		p.add("ingress.cloudflare.replicas", "ingress.cloudflare.replicas: every_server replaces replicas")
+	}
 	if c.Server != "" {
 		p.add(path, "%s: every_server takes labels, not server", path)
 		return
