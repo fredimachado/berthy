@@ -232,14 +232,15 @@ func (rt *routeRuntime) recordedVolume(call routeCall, name string) (state.Hando
 	return state.HandoffVolume{}, false
 }
 
-// archiver is the helper that reads and fills a move's volumes, or nil on an agent without backups. sole is the Host
-// SoleHost returned: the cluster's one server is the agent's, so the agent's own Archiver serves the move there (plan
-// section 2.7).
+// archiver is the helper that reads and fills a move's volumes on sole, the Host SoleHost returned, or nil on an agent
+// without backups or a Host that cannot run the helper's containers. It is the agent's Archiver on sole's Docker
+// (archiverOn), so the move's volumes are read and filled on the Host that was checked (plan section 2.7).
 func (rt *routeRuntime) archiver(sole deploy.Host) *backup.Archiver {
-	if sole == nil || rt.backups == nil || rt.backups.Runner == nil {
+	host, ok := sole.(backup.ArchiverEngine)
+	if !ok || rt.backups == nil || rt.backups.Runner == nil {
 		return nil
 	}
-	return rt.backups.agent
+	return rt.backups.archiverOn(host)
 }
 
 // writeHandoffStepError answers a store step of a move that failed: the move's refusal, a conflict, or unavailable state.

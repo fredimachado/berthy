@@ -22,13 +22,11 @@ var agentHostCallers = map[string]int{
 	"Controller.soleHost":        1, // a cluster of one server (plan section 2.7)
 
 	// Slice 4d: Compose, its networks and volumes on appHost; an image app's volumes on volumeHost; handoff on soleHost.
-	// The move's helpers composePins, composeWorkloads, handoffOverride, handoffVolumes and waitContainersGone stay on the
-	// agent's server: they serve only a move, whose every entry soleHost guards (TestEveryHandoffEntryRefusesSeveralServers),
+	// The move's helpers composePins, handoffOverride, handoffVolumes and waitContainersGone stay on the agent's server: they serve only a move, whose every entry soleHost guards (TestEveryHandoffEntryRefusesSeveralServers),
 	// so the agent's server is the cluster's one server (plan section 2.7).
 	"Controller.GuardSecret":        3,
 	"Controller.composePins":        1,
 	"Controller.composeReady":       1,
-	"Controller.composeWorkloads":   2,
 	"Controller.existingVolumes":    1,
 	"Controller.handoffOverride":    1,
 	"Controller.handoffVolumes":     1,

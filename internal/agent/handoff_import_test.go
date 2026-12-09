@@ -399,6 +399,39 @@ func (e hostTransferEngine) RemoveVolume(ctx context.Context, name string) error
 	return e.docker.RemoveVolume(ctx, name)
 }
 
+// The helper's containers and new volumes are the fake's too, so the move's Archiver on this Host runs there.
+func (e hostTransferEngine) CreateContainer(ctx context.Context, name string, spec json.RawMessage) (string, error) {
+	return e.docker.CreateContainer(ctx, name, spec)
+}
+
+func (e hostTransferEngine) Attach(ctx context.Context, id string, stdin bool) (io.ReadCloser, io.WriteCloser, *engine.BoundedBuffer, error) {
+	return e.docker.Attach(ctx, id, stdin)
+}
+
+func (e hostTransferEngine) StartContainer(ctx context.Context, id string) error {
+	return e.docker.StartContainer(ctx, id)
+}
+
+func (e hostTransferEngine) WaitContainer(ctx context.Context, id string) (int, error) {
+	return e.docker.WaitContainer(ctx, id)
+}
+
+func (e hostTransferEngine) RemoveContainer(ctx context.Context, id string) error {
+	return e.docker.RemoveContainer(ctx, id)
+}
+
+func (e hostTransferEngine) InventoryContainers(ctx context.Context) ([]engine.InventoryContainer, error) {
+	return e.docker.InventoryContainers(ctx)
+}
+
+func (e hostTransferEngine) VolumeExists(ctx context.Context, name string) (bool, error) {
+	return e.docker.VolumeExists(ctx, name)
+}
+
+func (e hostTransferEngine) CreateVolume(ctx context.Context, name string, labels map[string]string) error {
+	return e.docker.CreateVolume(ctx, name, labels)
+}
+
 // Closing the host closes a transfer in flight and joins it, the goroutine that reads its client included, before any store
 // closes: the transfer's last write, which forgets the claim of the volume it removed, lands in an open store. The removal
 // takes time, so a store closed without the join would refuse that write.
@@ -453,6 +486,8 @@ func newTargetHost(t *testing.T) *targetHost {
 	// A move asks the Cluster how many servers it has: one, the agent's, whose Docker the fake stands for.
 	r.deployment.Engine = listedNodes{Engine: r.deployment.Engine, n: 1}
 	r.backups.agent = &backup.Archiver{Engine: docker, Image: func(context.Context) (string, error) { return "kedgr-helper:test", nil }, Project: id.Project, Env: id.Environment}
+	// The move's Archiver keeps that image rather than importing the agent's binary into the Host's Docker.
+	r.backups.imageOn = nil
 	if err = host.Start(ctx); err != nil {
 		host.Close()
 		t.Fatal(err)

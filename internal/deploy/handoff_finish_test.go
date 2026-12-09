@@ -730,3 +730,30 @@ func (f *startFixture) sole() Host {
 	}
 	return h
 }
+
+// noContainers is a Host that lists no container of any Compose project.
+type noContainers struct{ Host }
+
+func (noContainers) ComposeContainers(context.Context, string) ([]engine.ComposeContainer, error) {
+	return nil, nil
+}
+
+// HandoffProgress reads the workloads on the Host it is given, the one SoleHost returned to its caller, and never looks
+// the agent's server up again: an app that runs on its pins there is not running on a Host that lists no container
+// (4d review F8).
+func TestHandoffProgressReadsTheGivenHost(t *testing.T) {
+	f := newStartFixture(t, true)
+	f.docker.local = map[string]bool{dbPin: true, workerPin: true}
+	a := f.recordMove(state.HandoffArrived, state.HandoffTarget)
+	op, err := f.handoffStart(moveAttempt, a.Release, "start-1")
+	if err != nil || op.State != "succeeded" {
+		t.Fatalf("start %+v %v", op, err)
+	}
+	f.runningOnPins()
+	if running, reconcile := f.ctrl.HandoffProgress(context.Background(), f.sole(), f.recordedApp()); !running || reconcile != op.ID {
+		t.Fatalf("on the sole host: running %t, reconcile %q, want running and %s", running, reconcile, op.ID)
+	}
+	if running, reconcile := f.ctrl.HandoffProgress(context.Background(), noContainers{f.sole()}, f.recordedApp()); running || reconcile != "" {
+		t.Fatalf("on a Host with no container: running %t, reconcile %q, want neither", running, reconcile)
+	}
+}
