@@ -3,7 +3,11 @@ package deploy
 import (
 	"context"
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
+
+	"kedgr/internal/api"
 
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
@@ -101,6 +105,51 @@ func TestDataDoesNotMove(t *testing.T) {
 			t.Fatalf("check: %v", err)
 		}
 	})
+}
+
+// A plan of a placed role comes out byte-identical when it is re-planned at approval, even after every node rejoined the
+// cluster under a new ID and in another order: the plan names servers and labels, never node IDs, and so does the
+// service's constraint.
+func TestPlanWithPlacementIsByteIdentical(t *testing.T) {
+	ctx := context.Background()
+	c, e, hs := placementCluster(t)
+	rejoin := func(prefix string) {
+		slices.Reverse(e.nodes)
+		for i := range e.nodes {
+			id := prefix + e.nodes[i].Hostname
+			hs.byNode[id] = hs.byNode[e.nodes[i].ID]
+			e.nodes[i].ID = id
+		}
+	}
+	if planErr, state, opErr := deployPlaced(t, c, "first", placedManifest(onServer("a"), true)); planErr != nil || state != "succeeded" {
+		t.Fatalf("first release: plan %v, deploy %s %q", planErr, state, opErr)
+	}
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "moved", App: "web", Version: "sha256:" + strings.Repeat("c", 64), Manifest: placedManifest(onLabels(map[string]string{"tier": "db"}), true), DryRun: true}}
+	rejoin("nodeid-before-")
+	before, err := c.Plan(ctx, Actor{ID: "admin", Admin: true}, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejoin("nodeid-after-")
+	after, err := c.Plan(ctx, Actor{ID: "admin", Admin: true}, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, errA := json.Marshal(before)
+	b, errB := json.Marshal(after)
+	if errA != nil || errB != nil {
+		t.Fatal(errA, errB)
+	}
+	if string(a) != string(b) || strings.Contains(string(a), "nodeid-") {
+		t.Fatalf("the re-plan changed, or names a node:\n%s\n%s", a, b)
+	}
+	req.DryRun = false
+	if op := runBound(t, c.Store, c, req); op.State != "succeeded" {
+		t.Fatalf("deploy %s %q", op.State, op.Err)
+	}
+	if !strings.Contains(string(e.spec), `"Constraints":["node.labels.tier==db"]`) || strings.Contains(string(e.spec), "nodeid-") {
+		t.Fatalf("service spec %s", e.spec)
+	}
 }
 
 // placedCompose is composeApp with servers a to d and the app placed by place.
