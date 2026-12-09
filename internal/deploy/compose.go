@@ -1188,7 +1188,8 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 		case e1 != nil:
 			err = checked.Site.failure(e1, errComposeFailed)
 		case e2 != nil:
-			err = errComposeFailed
+			// composeExpectations has classified a fault of the app's server; failure passes it through (4d review r2 F8).
+			err = checked.Site.failure(e2, errComposeFailed)
 		case !composeGuardHolds(before, after, checked.Hashes, want):
 			err = errComposeGuard
 		}

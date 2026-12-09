@@ -29,7 +29,9 @@ type composeCalls struct {
 	reads   []string
 	failing map[string]bool
 	faults  map[string]int
-	dirs    map[string][]string // the run's Dir by command, for each server
+	// after arms faults once the command it names, "SERVER COMMAND", runs and succeeds: a fault on a later call alone.
+	after map[string]map[string]int
+	dirs  map[string][]string // the run's Dir by command, for each server
 	// deployed holds each server that keeps the project's directory, as a kedgr node does: from an up until a down
 	// --volumes or a forget down that succeeds.
 	deployed map[string]bool
@@ -106,6 +108,12 @@ func (r recordingRunner) Run(ctx context.Context, run engine.ComposeRun) ([]byte
 		defer r.calls.mu.Unlock()
 		if r.calls.deployed == nil {
 			r.calls.deployed = map[string]bool{}
+		}
+		for call, n := range r.calls.after[r.server+" "+command] {
+			if r.calls.faults == nil {
+				r.calls.faults = map[string]int{}
+			}
+			r.calls.faults[call] += n
 		}
 		switch c := run.Command.(type) {
 		case engine.ComposeUp:

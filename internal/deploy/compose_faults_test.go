@@ -129,3 +129,42 @@ func TestComposeClaimNamesCarryTheServersFault(t *testing.T) {
 		t.Fatalf("b's config gets no answer: %v, want b's refusal", err)
 	}
 }
+
+// A guarded up on b reads its images again after up to check the guard: when that read gets no answer, the deploy fails
+// with b's text, not "compose deploy failed" (4d review r2 F8). The fault is on that read alone: the plan's reads of the
+// same images got their answers.
+func TestComposeGuardedUpCarriesThePostUpImageFault(t *testing.T) {
+	const want = "server b is unreachable"
+	runner := &fakeCompose{config: configOne, hashes: hashOne}
+	c, calls, m := remoteComposeController(t, runner)
+	hs := c.Hosts.(networkHosts)
+	for _, server := range []string{"a", "b"} {
+		h := hs.by[server].(networkHost)
+		h.composeDocker = newComposeDocker()
+		hs.by[server] = readsHost{h, calls}
+	}
+	app := m.Apps["db"]
+	app.Stateful = true
+	m.Apps["db"] = app
+	calls.mu.Lock()
+	calls.after = map[string]map[string]int{"b up": {"b InspectImageContent": 1}}
+	calls.mu.Unlock()
+	got := admitAndDrain(t, c, composeReq("guarded", composeFileOne, m))
+	if got.State != "failed" || got.Err != want {
+		t.Fatalf("deploy: %s %q, want failed with %q", got.State, got.Err, want)
+	}
+	calls.mu.Lock()
+	defer calls.mu.Unlock()
+	if !slices.Contains(calls.runs, "b up") || calls.faults["b InspectImageContent"] != 0 {
+		t.Errorf("runs %q, faults left %v: want a guarded up on b and the post-up image read failed", calls.runs, calls.faults)
+	}
+	reads := 0
+	for _, r := range calls.reads {
+		if r == "b InspectImageContent" {
+			reads++
+		}
+	}
+	if reads < 2 {
+		t.Errorf("reads %q, want the plan's image read on b and the one after up", calls.reads)
+	}
+}
