@@ -423,7 +423,8 @@ func (c *cleanupRun) steps(ctx context.Context, s *setup.Session, steps []setup.
 	})
 }
 
-// cleanupAgent is the old server's agent at listen, its agent.json address, under the environment's prefix, with token.
+// cleanupAgent is the agent of the server being cleaned at listen, its agent.json address, under the environment's
+// prefix, with token.
 func cleanupAgent(id scope.ID, token, listen string) handoffAgent {
 	t := &agentclient.Target{Project: id.Project, Env: id.Environment, Base: &url.URL{Scheme: "http", Host: listen}, Prefix: id.APIPath(),
 		Token: token}

@@ -48,8 +48,9 @@ func (d decommission) purge() removal {
 		Origin: cleanupRemoval{moved: d.moved()}}
 }
 
-// DecommissionSteps retire the agent of a server whose last environment moved away: they record what they will remove,
-// stop and disable the agent, move agent.json aside, remove the state, keys and empty directories, and delete the record.
+// DecommissionSteps retire the agent of the server being cleaned, whose last environment is a copy a move left
+// there: they record what they will remove, stop and disable the agent, move agent.json aside, remove the state, keys and
+// empty directories, and delete the record.
 // A re-run resumes from the record. Steps that change recorded files first recheck their identities.
 //
 // moved is what the cleanup checked, which the record keeps (review S9-F2, S9-F4).

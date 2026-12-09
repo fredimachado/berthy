@@ -81,10 +81,10 @@ func (k CopyKind) holds(p state.HandoffProbe) bool {
 }
 
 // MovedCopy is what kedgr migrate --cleanup writes into the record of the removal or decommission it starts, so that a
-// cleanup cut short resumes only as a cleanup (review S9-F1, S9-F2): the attempt of the move that cleared the copy, and the
-// old agent's listen address from agent.json, normalised, taken before a decommission retires agent.json. A resumed
-// cleanup checks the local CLI entry against that address. Kept are the volumes the purge kept, which the cleared move
-// names until the state that holds it is removed (review S9-F4).
+// cleanup cut short resumes only as a cleanup (review S9-F1, S9-F2): which copy it is, the attempt of the copy's move, and
+// the listen address of the agent of the server being cleaned, from agent.json, normalised, taken before a decommission
+// retires agent.json. A resumed cleanup checks the local CLI entry against that address. Kept are the volumes the purge
+// kept, which the cleared move names until the state that holds it is removed (review S9-F4); a parked copy keeps none.
 type MovedCopy struct {
 	Kind    CopyKind
 	Attempt string
@@ -218,7 +218,8 @@ func checkMovedCopy(moved MovedCopy, attempt, listen string) error {
 // errNotCheckedCopy refuses a cleanup of a copy other than the one kedgr migrate --cleanup checked.
 var errNotCheckedCopy = errors.New("the copy on this server is not the one cleanup checked: run kedgr migrate --cleanup again")
 
-// CleanupCopy is what kedgr migrate --cleanup reads of the old server before it changes anything (plan-39 slice 9 step 3).
+// CleanupCopy is what kedgr migrate --cleanup reads of the server being cleaned before it changes anything (plan-39 slice 9
+// step 3).
 type CleanupCopy struct {
 	TargetCopy
 	Listen string // the agent's listen address from agent.json; "" when the server has no agent.json
