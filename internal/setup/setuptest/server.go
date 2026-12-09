@@ -7,17 +7,28 @@ package setuptest
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
+	"path"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
+	"kedgr/internal/scope"
 	"kedgr/internal/setup"
 	"kedgr/internal/state"
 )
 
 const configPath = "/etc/kedgr/agent.json"
+
+// Container is an entry in the fake Docker daemon's inventory.
+type Container struct {
+	ID, Name, Status string
+	Labels           map[string]string
+}
 
 // Server is the old server a finished move left behind. Every field is guarded by its lock; a test changes one through
 // Locked.
@@ -34,6 +45,12 @@ type Server struct {
 	KeyIDOfKey                    string      // the key ID the key file holds
 	Active, Enabled               bool        // the agent service
 	Peers                         [][2]string // the state directory and key file of each other environment agent.json hosts
+
+	Containers    []Container
+	RefuseRemove  map[string]bool
+	StartOnRemove string // ID of a container that starts before Docker handles its removal
+	Dirs          map[string]bool
+	ProjectPeer   bool
 
 	// LoseAt makes the answer of the LoseAt-th mutation (from 1) fail as a lost SSH connection after the mutation ran.
 	LoseAt    int
@@ -61,6 +78,14 @@ func (s *Server) Run(_ context.Context, script string, stdin io.Reader) (setup.R
 	s.t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(script) > 16<<10 {
+		s.t.Fatalf("script is %d bytes, exceeds 16 KiB", len(script))
+	}
+	for _, c := range s.Containers {
+		if strings.Contains(script, c.ID) {
+			s.t.Fatal("script contains a container ID")
+		}
+	}
 	before := len(s.Mutations)
 	res, err := s.answer(script, stdin)
 	if s.LoseAt > 0 && before < s.LoseAt && len(s.Mutations) >= s.LoseAt {
@@ -71,6 +96,118 @@ func (s *Server) Run(_ context.Context, script string, stdin io.Reader) (setup.R
 }
 
 func (s *Server) mutate(name string) { s.Mutations = append(s.Mutations, name) }
+
+func (s *Server) listOneOffs() (setup.Result, error) {
+	// Ignore the filters so cleanup has to decide from the inspected labels.
+	var b strings.Builder
+	fmt.Fprintln(&b, len(s.Containers))
+	for _, c := range s.Containers {
+		fmt.Fprintln(&b, c.ID)
+	}
+	enc := json.NewEncoder(&b)
+	for _, c := range s.Containers {
+		label := func(key string) *string {
+			if value, ok := c.Labels[key]; ok {
+				return &value
+			}
+			return nil
+		}
+		if err := enc.Encode(map[string]any{
+			"id": c.ID, "name": c.Name, "status": c.Status,
+			"project": label(scope.LabelProject), "environment": label(scope.LabelEnvironment), "oneoff": label("kedgr.oneoff"),
+		}); err != nil {
+			return setup.Result{}, err
+		}
+	}
+	return out(b.String())
+}
+
+func (s *Server) removeOneOffs(script, input string) (setup.Result, error) {
+	ids, ok := strings.CutSuffix(input, "\nend\n")
+	if !ok {
+		return setup.Result{Code: 3}, nil
+	}
+	requested := strings.Split(ids, "\n")
+	_, command, ok := strings.Cut(script, " container rm")
+	if !ok {
+		s.t.Fatal("one-off removal did not run docker container rm")
+	}
+	args, _, _ := strings.Cut(command, "\n")
+	var force bool
+	for _, arg := range strings.Fields(args) {
+		flag, value, hasValue := strings.Cut(arg, "=")
+		if flag != "--force" && flag != "-f" {
+			continue
+		}
+		force = true
+		if hasValue {
+			var err error
+			if force, err = strconv.ParseBool(value); err != nil {
+				return setup.Result{Code: 1}, nil
+			}
+		}
+	}
+	for i, c := range s.Containers {
+		if c.ID == s.StartOnRemove && slices.Contains(requested, c.ID) {
+			s.Containers[i].Status = "running"
+			break
+		}
+	}
+	before := len(s.Containers)
+	code := 0
+	s.Containers = slices.DeleteFunc(s.Containers, func(c Container) bool {
+		if !slices.Contains(requested, c.ID) {
+			return false
+		}
+		if (c.Status == "running" && !force) || s.RefuseRemove[c.ID] {
+			code = 1
+			return false
+		}
+		return true
+	})
+	if len(s.Containers) != before {
+		s.mutate("containers")
+	}
+	return setup.Result{Code: code}, nil
+}
+
+func (s *Server) removeEnvironmentDirs(script string) (setup.Result, error) {
+	const root = "/var/lib/kedgr/environments"
+	_, loop, hasLoop := strings.Cut(script, "\nfor dir in ")
+	paths, _, hasBody := strings.Cut(loop, "; do\n")
+	if !hasLoop || !hasBody || paths == "" {
+		s.t.Fatal("directory cleanup script did not name its directories")
+	}
+	var output strings.Builder
+	changed := false
+	for _, quoted := range strings.Fields(paths) {
+		dir := strings.Trim(quoted, "'")
+		if !s.Dirs[dir] {
+			output.WriteString("absent\n")
+			continue
+		}
+		nonempty := s.StateID != "" || s.KeyID != ""
+		if path.Dir(dir) == root {
+			nonempty = s.ProjectPeer
+			for other, present := range s.Dirs {
+				if present && path.Dir(other) == dir {
+					nonempty = true
+				}
+			}
+		}
+		if nonempty {
+			output.WriteString("kept\n")
+			continue
+		}
+		delete(s.Dirs, dir)
+		changed = true
+		output.WriteString("removed\n")
+	}
+	if changed {
+		s.mutate("directories")
+	}
+	return out(output.String())
+}
 
 func digest(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 
@@ -162,6 +299,12 @@ func (s *Server) answer(script string, stdin io.Reader) (setup.Result, error) {
 		return out(s.StateID + "\n" + s.KeyID + "\nabsent\nabsent\n" + s.peerPaths() + "/\n")
 	case first == "# verify removal Docker service":
 		return setup.Result{}, nil
+	case first == "# list one-off containers":
+		return s.listOneOffs()
+	case first == "# remove one-off containers":
+		return s.removeOneOffs(script, string(input()))
+	case first == "# remove environment directories":
+		return s.removeEnvironmentDirs(script)
 	case first == "# write removal record":
 		s.RemovalRecord = input()
 		s.mutate("removal record")

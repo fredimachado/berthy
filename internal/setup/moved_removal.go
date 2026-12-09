@@ -9,21 +9,25 @@ import (
 	"kedgr/internal/state"
 )
 
-// MovedRemovalSteps is RemovalSteps(true) for the copy a finished move left behind, with its cli_config step replaced by
+// MovedRemovalSteps adds empty directory cleanup to RemovalSteps(true) for the copy a finished move left behind. It replaces cli_config with
 // finish, which only clears the removal record: the local CLI entry for the environment names the new server by then,
 // and cleanup must not touch it. It resumes from its own record through prepareRemoval (plan-39 slice 7). moved is what
 // the cleanup checked, which the record keeps (review S9-F1).
 func MovedRemovalSteps(moved MovedCopy) []Step {
-	steps := RemovalSteps(true)
-	for i, step := range steps {
+	var steps []Step
+	for _, step := range RemovalSteps(true) {
 		switch step.Name {
 		case "check":
-			steps[i].Run = func(ctx context.Context, s *Session) (string, string, error) {
+			step.Run = func(ctx context.Context, s *Session) (string, string, error) {
 				s.origin = cleanupRemoval{moved: moved}
 				return prepareRemoval(ctx, s, true)
 			}
 		case "cli_config":
-			steps[i] = Step{"finish", finishMovedRemoval}
+			step = Step{"finish", finishMovedRemoval}
+		}
+		steps = append(steps, step)
+		if step.Name == "state" {
+			steps = append(steps, Step{"directories", removeEnvironmentDirsStep})
 		}
 	}
 	return steps

@@ -458,7 +458,7 @@ func tokenStep(ctx context.Context, s *Session) (string, string, error) {
 
 // hostedPaths names the state and key of one hosted environment on the Linux server.
 func hostedPaths(project, env string) (string, string) {
-	base := dataDir + "/environments/" + project + "/" + env
+	base := projectDir(project) + "/" + env
 	return base + "/state", base + "/key"
 }
 

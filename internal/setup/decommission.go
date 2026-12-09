@@ -47,8 +47,8 @@ func (d decommission) purge() removal {
 }
 
 // DecommissionSteps retire the agent of a server whose last environment moved away: they record what they will remove,
-// stop and disable the agent, move agent.json aside, remove the state and keys, and delete the record. A re-run resumes
-// from the record, and every destructive step first checks that the recorded files are still the ones it recorded.
+// stop and disable the agent, move agent.json aside, remove the state, keys and empty directories, and delete the record.
+// A re-run resumes from the record. Steps that change recorded files first recheck their identities.
 //
 // moved is what the cleanup checked, which the record keeps (review S9-F2, S9-F4).
 func DecommissionSteps(moved MovedCopy) []Step {
@@ -58,6 +58,7 @@ func DecommissionSteps(moved MovedCopy) []Step {
 		{"service", decommissionServiceStep},
 		{"config", retireConfigStep},
 		{"state", decommissionStateStep},
+		{"directories", removeEnvironmentDirsStep},
 		{"finish", finishDecommission},
 	}
 }
@@ -300,7 +301,7 @@ sync -- ` + agentConfigDir + "\n"
 	return StatusChanged, "deleted the decommission record: kedgr no longer runs on this server", nil
 }
 
-// runCleanupScript runs a cleanup script and returns its one line of output. A transport failure is returned as it is;
+// runCleanupScript runs a cleanup script and returns its output with the final newline removed. A transport failure is returned as it is;
 // any other failure is an error with no server text.
 func runCleanupScript(ctx context.Context, r Runner, script string) (string, error) {
 	res, err := r.Run(ctx, script, nil)

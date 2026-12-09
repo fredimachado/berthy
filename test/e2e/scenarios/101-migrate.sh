@@ -1,7 +1,8 @@
 #!/bin/bash
 # Move an environment between two servers with kedgr migrate, through the real CLI against the real agents: a move that
 # fails before the fence restores the old server, a finished move carries the images by digest, the volumes, the secret
-# and the history, a second run finds the move done, and --cleanup removes the old copy. Then the environment moves back,
+# and the history, a second run finds the move done, and --cleanup removes the old copy, including A's stopped hook
+# container and the empty directories. Then the environment moves back,
 # that move is cut after the new server sealed it, the new server's key is rotated twice, and the retry finishes it.
 set -euo pipefail
 . "$(dirname "$0")/../lib.sh"
@@ -80,6 +81,9 @@ apps:
     image: $REG/e2e/web
     env:
       secret: [MOVE_SECRET]
+    hooks:
+      post_deploy:
+        - run: ["sh", "-c", "true"]
     roles:
       main:
         volumes: ["data:/usr/share/nginx/html"]
@@ -196,7 +200,6 @@ listing() {
 }
 history_of() { on "$1" history "$2" --json | jq -cS .; }
 stateful_line="a stateful Compose app's next deploy needs --allow-recreate from an admin, once: notes"
-env_dir="/var/lib/kedgr/environments/$PROJECT/$ENVN"
 
 # 1. Setup and both apps on A, with seeds in both volumes.
 setup_on "$server_a" "$ip_a"
@@ -206,6 +209,12 @@ printf '%s' "$app_secret" | cli secret set MOVE_SECRET
 printf '%s' "$app_secret" | sha256sum > "$private/expected-secret.sha256"
 cli deploy web --version "$WEB_V1_DIGEST" >/dev/null
 cli deploy notes >/dev/null
+hook_a=$(listing "$server_a" "web's post-deploy hook" ps -aq --no-trunc --filter label=kedgr.oneoff=post_hook --filter "label=kedgr.environment=$ENVN")
+[ -n "$hook_a" ] && [ "$(wc -l <<<"$hook_a")" -eq 1 ] || die "expected exactly one post-deploy hook container on A: $hook_a"
+hook_name=$(inside "$server_a" docker inspect --format '{{.Name}}' "$hook_a" </dev/null)
+hook_name=${hook_name#/}
+[ -n "$hook_name" ] || die "A's post-deploy hook container has no name"
+pass "A's two-label listing found one post-deploy hook: $hook_name ($hook_a)"
 printf 'web %s/%s\n\0\377\n' "$PROJECT" "$ENVN" > "$private/web-seed"
 printf 'notes %s/%s\n\377\0\n' "$PROJECT" "$ENVN" > "$private/notes-seed"
 cli exec web -i -- sh -c 'cat > /usr/share/nginx/html/seed.bin' < "$private/web-seed"
@@ -317,8 +326,8 @@ for app in web notes; do
   jq -e --argjson a "$before" '($a - .) == [] and ((. - $a) | length == 2 and all(.digest == ($a | max_by(.id) | .digest)))' <<<"$after" >/dev/null ||
     die "B's history of $app is not A's plus two starts of its release: before $before, after $after"
 done
-left=$(listing "$server_a" "the environment's containers" ps -aq --filter "label=kedgr.project=$PROJECT" --filter "label=kedgr.environment=$ENVN")
-[ -z "$left" ] || die "A still has the environment's containers: $left"
+left=$(listing "$server_a" "the environment's containers" ps -a --no-trunc --filter "label=kedgr.project=$PROJECT" --filter "label=kedgr.environment=$ENVN" --format '{{.ID}} {{.Label "kedgr.oneoff"}}')
+[ "$left" = "$hook_a post_hook" ] || die "expected only A's stopped hook after the move: $left"
 left=$(listing "$server_a" "notes' containers" ps -aq --filter "label=com.docker.compose.project=$NETWORK-notes")
 [ -z "$left" ] || die "A still has notes' containers: $left"
 left=$(listing "$server_a" "the environment's services" service ls -q --filter "label=kedgr.project=$PROJECT" --filter "label=kedgr.environment=$ENVN")
@@ -347,15 +356,24 @@ grep -Fq "finish the move with kedgr migrate, then remove this copy with kedgr m
 if grep -Fq destroy <<<"$out"; then die "setup --remove's refusal suggests destroy"; fi
 pass "setup --remove sends the moved copy to kedgr migrate --cleanup"
 
+# The cleanup dry run names A's hook and leaves it in place.
+migrate cleanup-dry --cleanup --host "ops@$server_a" --dry-run
+[ "$code" -eq 0 ] || die "the cleanup dry run exited $code"
+jq -e --arg n "$hook_name" 'any(.steps[]; .step == "containers" and .status == "would_change" and (.detail | contains($n)))' "$private/cleanup-dry.json" >/dev/null ||
+  die "the dry run does not name the hook container: $(step_detail cleanup-dry containers)"
+left=$(listing "$server_a" "the hook container" ps -aq --no-trunc --filter "id=$hook_a")
+[ "$left" = "$hook_a" ] || die "the dry run removed the hook container"
+
 # 8. --cleanup removes A's copy and retires its agent; a second cleanup finds nothing.
 migrate cleanup-a --cleanup --host "ops@$server_a"
 [ "$code" -eq 0 ] || die "the cleanup of A exited $code: $(jq -c '[.steps[] | select(.status == "failed")]' "$private/cleanup-a.json")"
 volumes=$(listing "$server_a" volumes volume ls -q)
 if grep -Fxq -e "$data_volume" -e "$store_volume" <<<"$volumes"; then die "A kept a moved volume"; fi
-# Like setup --remove --purge (scenario 57), cleanup removes the state and the key and leaves their directory.
-names=$(entries "$server_a" "$env_dir")
-if grep -Fxq state <<<"$names"; then die "A kept the state"; fi
-if grep -Fxq key <<<"$names"; then die "A kept the key"; fi
+left=$(listing "$server_a" "the environment's containers" ps -aq --no-trunc --filter "label=kedgr.environment=$ENVN")
+[ -z "$left" ] || die "A kept containers of the environment: $left"
+step_detail cleanup-a containers | grep -Fq -- "$hook_name" || die "cleanup does not name the removed hook: $(step_detail cleanup-a containers)"
+# Cleanup removes the state, the key and their now-empty directories.
+if has_entry "$server_a" /var/lib/kedgr/environments "$PROJECT"; then die "A kept the project's directory"; fi
 [ "$(inside "$server_a" systemctl is-active kedgr.service </dev/null || true)" = inactive ] || die "A's agent still runs"
 [ "$(inside "$server_a" systemctl is-enabled kedgr.service </dev/null || true)" = disabled ] || die "A's agent is still enabled"
 names=$(entries "$server_a" /etc/kedgr)
@@ -417,9 +435,9 @@ migrate cleanup-b --cleanup --host "ops@$server_b"
 [ "$code" -eq 0 ] || die "the cleanup of B exited $code: $(jq -c '[.steps[] | select(.status == "failed")]' "$private/cleanup-b.json")"
 volumes=$(listing "$server_b" volumes volume ls -q)
 if grep -Fxq -e "$data_volume" -e "$store_volume" <<<"$volumes"; then die "B kept a moved volume"; fi
-names=$(entries "$server_b" "$env_dir")
-if grep -Fxq state <<<"$names"; then die "B kept the state"; fi
-if grep -Fxq key <<<"$names"; then die "B kept the key"; fi
+[ "$(jq -r '.steps[] | select(.step == "containers") | .status + " " + .detail' "$private/cleanup-b.json")" = "ok no stopped one-off containers of $PROJECT/$ENVN" ] ||
+  die "B's cleanup did not report zero candidates: $(step_detail cleanup-b containers)"
+if has_entry "$server_b" /var/lib/kedgr/environments "$PROJECT"; then die "B kept the project's directory"; fi
 labels=$(volume_labels "$server_a" "$store_volume")
 [ "$(jq -r '."kedgr.handoff-attempt"' <<<"$labels")" = "$attempt2" ] || die "A's store is not labelled with the second attempt"
 pass "--cleanup on B removed the second move's copy"

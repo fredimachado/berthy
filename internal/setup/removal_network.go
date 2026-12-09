@@ -62,7 +62,11 @@ func removalDockerCommand(ctx context.Context, r Runner, socket, name string) (s
 	if !ready {
 		return "", fmt.Errorf("cannot establish the disposition of network %s because its Docker daemon could not be verified as running", name)
 	}
-	return "timeout 30 docker --host " + shellQuote("unix://"+socket) + " ", nil
+	return dockerCLI(socket, 30), nil
+}
+
+func dockerCLI(socket string, seconds int) string {
+	return fmt.Sprintf("timeout %d docker --host %s ", seconds, shellQuote("unix://"+socket))
 }
 
 func inspectRemovalNetwork(ctx context.Context, r Runner, docker, name string, expected *string) (removalNetwork, error) {
