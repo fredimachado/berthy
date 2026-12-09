@@ -62,7 +62,7 @@ func TestComposeServicesWithoutLogLimitNamesOnlyUnlimitedServices(t *testing.T) 
 		t.Fatalf("services %v: %v", got, err)
 	}
 	// The read changes nothing: one config call, no up or other run.
-	if len(runner.runs) != 1 || runner.runs[0].Args[0] != "config" {
+	if len(runner.runs) != 1 || runner.runs[0].Args()[0] != "config" {
 		t.Fatalf("runs %+v", runner.runs)
 	}
 	// With the daemon's max-size, the service that sets no options is limited too.

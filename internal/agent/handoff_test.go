@@ -216,7 +216,7 @@ func (pinnedWebDocker) InspectImage(_ context.Context, ref string) (engine.Image
 type configOnlyCompose struct{}
 
 func (configOnlyCompose) Run(_ context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
-	if r.Args[0] == "config" {
+	if r.Args()[0] == "config" {
 		return []byte(`{"services":{"web":{"image":"ghcr.io/acme/web:1"}}}`), nil, nil
 	}
 	return nil, nil, errors.New("compose exited with status 1")
@@ -866,7 +866,7 @@ type countingCompose struct {
 func (c *countingCompose) Run(_ context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.runs = append(c.runs, r.Args[0])
+	c.runs = append(c.runs, r.Args()[0])
 	return nil, nil, errors.New("compose exited with status 1")
 }
 

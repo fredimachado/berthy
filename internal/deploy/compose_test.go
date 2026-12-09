@@ -83,7 +83,7 @@ func (f *fakeCompose) psRuns() int {
 	defer f.mu.Unlock()
 	n := 0
 	for _, r := range f.runs {
-		if r.Args[0] == "ps" {
+		if r.Args()[0] == "ps" {
 			n++
 		}
 	}
@@ -91,7 +91,7 @@ func (f *fakeCompose) psRuns() int {
 }
 
 func (f *fakeCompose) Run(ctx context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
-	if r.Args[0] == "up" && f.upStarted != nil {
+	if r.Args()[0] == "up" && f.upStarted != nil {
 		// A test that holds the deploy at up: it says up began and waits to be let go.
 		f.upOnce.Do(func() { close(f.upStarted) })
 		<-f.upRelease
@@ -105,7 +105,7 @@ func (f *fakeCompose) Run(ctx context.Context, r engine.ComposeRun) ([]byte, []b
 			f.pinsFile = string(b)
 		}
 	}
-	switch r.Args[0] {
+	switch r.Args()[0] {
 	case "config":
 		if n := len(r.Files); n > 0 && filepath.Base(r.Files[n-1]) == "refs.yaml" {
 			ref := r.Files[n-1]
@@ -120,7 +120,7 @@ func (f *fakeCompose) Run(ctx context.Context, r engine.ComposeRun) ([]byte, []b
 			}
 			return []byte(f.refHashes), nil, f.refErr
 		}
-		if len(r.Args) > 1 && r.Args[1] == "--hash" {
+		if len(r.Args()) > 1 && r.Args()[1] == "--hash" {
 			return []byte(f.hashes), nil, nil
 		}
 		if f.configIn != nil {
@@ -131,7 +131,7 @@ func (f *fakeCompose) Run(ctx context.Context, r engine.ComposeRun) ([]byte, []b
 		b, _ := os.ReadFile(filepath.Join(r.Dir, "compose.yaml"))
 		f.upFile = string(b)
 		f.upAuth = r.DockerConfig
-		f.upArgs = append([]string(nil), r.Args...)
+		f.upArgs = append([]string(nil), r.Args()...)
 		_, err := os.Stat(filepath.Join(r.Dir, ".env"))
 		f.upEnvFound = err == nil
 		if r.DockerConfig != "" {
@@ -197,8 +197,8 @@ func TestComposeRegistryAuthExistsOnlyForUp(t *testing.T) {
 		t.Fatal("no ps poll ran, so none was checked for registry auth")
 	}
 	for _, r := range runner.runs {
-		if r.Args[0] != "up" && r.DockerConfig != "" {
-			t.Fatalf("%s received registry auth", r.Args[0])
+		if r.Args()[0] != "up" && r.DockerConfig != "" {
+			t.Fatalf("%s received registry auth", r.Args()[0])
 		}
 	}
 }
@@ -225,7 +225,7 @@ func (f *fakeCompose) upRuns() int {
 	defer f.mu.Unlock()
 	n := 0
 	for _, r := range f.runs {
-		if r.Args[0] == "up" {
+		if r.Args()[0] == "up" {
 			n++
 		}
 	}
@@ -725,7 +725,7 @@ func TestComposeRestartRunsRestartAndRefusesScale(t *testing.T) {
 	}
 	restarted := false
 	for _, r := range runner.runs {
-		if len(r.Args) == 1 && r.Args[0] == "restart" {
+		if len(r.Args()) == 1 && r.Args()[0] == "restart" {
 			restarted = true
 		}
 	}
@@ -1048,10 +1048,10 @@ func TestHostAccessDeployEndToEnd(t *testing.T) {
 	planRead := false
 	hashRead := false
 	for _, r := range runner.runs {
-		if len(r.Args) > 1 && r.Args[1] == "--format" && contains(r.Args, "--no-env-resolution") {
+		if len(r.Args()) > 1 && r.Args()[1] == "--format" && contains(r.Args(), "--no-env-resolution") {
 			planRead = true
 		}
-		if len(r.Args) > 1 && r.Args[1] == "--hash" && !contains(r.Args, "--no-env-resolution") {
+		if len(r.Args()) > 1 && r.Args()[1] == "--hash" && !contains(r.Args(), "--no-env-resolution") {
 			hashRead = true
 		}
 	}

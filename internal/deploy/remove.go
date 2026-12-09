@@ -792,11 +792,7 @@ func (c *Controller) composeDownWithTargets(ctx context.Context, project string,
 			return errRemoveJournal
 		}
 	}
-	args := []string{"down", "--remove-orphans"}
-	if volumes {
-		args = append(args, "--volumes")
-	}
-	run := engine.ComposeRun{Project: project, Dir: c.composeDir(project), Args: args}
+	run := engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposeDown{Volumes: volumes}}
 	if _, err := os.Stat(run.Dir); err != nil {
 		// The project's files are gone. Compose finds a project's containers, networks and volumes by label, so the name is
 		// enough; the directory is only a private working directory for the command.

@@ -142,7 +142,7 @@ func (c *Controller) readRefHashes(ctx context.Context, project, dir string, fil
 	if os.WriteFile(file, override, 0600) != nil {
 		return nil, false
 	}
-	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Files: append(slices.Clone(files), file), Args: []string{"config", "--hash", strings.Join(names, ",")}})
+	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Files: append(slices.Clone(files), file), Command: engine.ComposeHash{Services: names}})
 	if err != nil {
 		return nil, false
 	}

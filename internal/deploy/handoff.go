@@ -244,7 +244,7 @@ func (c *Controller) composePins(ctx context.Context, app, project string) (pins
 	if c.Compose == nil {
 		return nil, "", errComposeUnavailable
 	}
-	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Args: []string{"config", "--format", "json", "--no-env-resolution"}})
+	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposeConfig{}})
 	if err != nil {
 		return nil, "", errComposeConfig
 	}

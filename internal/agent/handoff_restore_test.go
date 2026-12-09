@@ -25,16 +25,16 @@ type restoreCompose struct{ generateComposeEngine }
 
 func (*restoreCompose) Run(_ context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
 	switch {
-	case r.Args[0] == "config" && slices.Contains(r.Args, "--hash"):
+	case r.Args()[0] == "config" && slices.Contains(r.Args(), "--hash"):
 		return []byte("postgres hash-postgres\n"), nil, nil
-	case r.Args[0] == "config":
+	case r.Args()[0] == "config":
 		return []byte(`{"services":{"postgres":{"image":"ghcr.io/acme/db:1"}}}`), nil, nil
-	case r.Args[0] == "up":
+	case r.Args()[0] == "up":
 		return nil, nil, nil
-	case r.Args[0] == "ps":
+	case r.Args()[0] == "ps":
 		return []byte(`{"ID":"postgres-1","ExitCode":0,"Service":"postgres","State":"running"}`), nil, nil
 	}
-	return nil, nil, fmt.Errorf("unexpected Compose arguments: %v", r.Args)
+	return nil, nil, fmt.Errorf("unexpected Compose arguments: %v", r.Args())
 }
 
 func (*restoreCompose) ComposeContainers(context.Context, string) ([]engine.ComposeContainer, error) {

@@ -627,7 +627,7 @@ func downRuns(r *fakeCompose) []engine.ComposeRun {
 	defer r.mu.Unlock()
 	var out []engine.ComposeRun
 	for _, run := range r.runs {
-		if run.Args[0] == "down" {
+		if run.Args()[0] == "down" {
 			out = append(out, run)
 		}
 	}
@@ -645,7 +645,7 @@ func TestRemoveComposeBringsTheProjectDownAndKeepsItsVolumes(t *testing.T) {
 		t.Fatalf("remove %s: %s", op.State, op.Err)
 	}
 	runs := downRuns(runner)
-	if len(runs) != 1 || !reflect.DeepEqual(runs[0].Args, []string{"down", "--remove-orphans"}) || runs[0].Dir != c.composeDir(project) || runs[0].NoFiles || runs[0].Project != project {
+	if len(runs) != 1 || !reflect.DeepEqual(runs[0].Args(), []string{"down", "--remove-orphans"}) || runs[0].Dir != c.composeDir(project) || runs[0].NoFiles || runs[0].Project != project {
 		t.Fatalf("down runs %+v", runs)
 	}
 	if _, err := os.Stat(c.composeDir(project)); !os.IsNotExist(err) {
@@ -669,7 +669,7 @@ func TestRemoveComposeWithVolumesAddsTheFlag(t *testing.T) {
 		t.Fatalf("remove %s: %s", op.State, op.Err)
 	}
 	runs := downRuns(runner)
-	if len(runs) != 1 || !reflect.DeepEqual(runs[0].Args, []string{"down", "--remove-orphans", "--volumes"}) {
+	if len(runs) != 1 || !reflect.DeepEqual(runs[0].Args(), []string{"down", "--remove-orphans", "--volumes"}) {
 		t.Fatalf("down runs %+v", runs)
 	}
 }
@@ -712,7 +712,7 @@ func TestRemoveComposeWithoutItsProjectFilesBringsTheProjectDownByName(t *testin
 		t.Fatalf("remove %s: %s", op.State, op.Err)
 	}
 	runs := downRuns(runner)
-	if len(runs) != 1 || !runs[0].NoFiles || runs[0].Project != "shop-test-db" || !reflect.DeepEqual(runs[0].Args, []string{"down", "--remove-orphans", "--volumes"}) {
+	if len(runs) != 1 || !runs[0].NoFiles || runs[0].Project != "shop-test-db" || !reflect.DeepEqual(runs[0].Args(), []string{"down", "--remove-orphans", "--volumes"}) {
 		t.Fatalf("down runs %+v", runs)
 	}
 	if _, err := os.Stat(runs[0].Dir); !os.IsNotExist(err) {

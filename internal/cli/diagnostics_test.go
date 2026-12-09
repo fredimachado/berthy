@@ -51,9 +51,9 @@ func (composeDiagnosticEngine) VolumeExists(context.Context, string) (bool, erro
 type failedDiagnosticCompose struct{ stderr string }
 
 func (f failedDiagnosticCompose) Run(_ context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
-	switch r.Args[0] {
+	switch r.Args()[0] {
 	case "config":
-		if r.Args[1] == "--hash" {
+		if r.Args()[1] == "--hash" {
 			return []byte("web hash-0000000000000001\n"), nil, nil
 		}
 		return []byte(`{"services":{"web":{"image":"alpine:3.20"}}}`), nil, nil

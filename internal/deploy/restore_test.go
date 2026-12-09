@@ -516,7 +516,7 @@ func TestComposeVolumeNamesResolvesKeysThroughTheStoredProject(t *testing.T) {
 	if fmt.Sprint(names) != fmt.Sprint(want) {
 		t.Fatalf("names %v", names)
 	}
-	if len(runner.runs) != 1 || runner.runs[0].Project != "shop" || runner.runs[0].Dir != c.composeDir("shop") || runner.runs[0].Args[0] != "config" {
+	if len(runner.runs) != 1 || runner.runs[0].Project != "shop" || runner.runs[0].Dir != c.composeDir("shop") || runner.runs[0].Args()[0] != "config" {
 		t.Fatalf("runs: %+v", runner.runs)
 	}
 	runner.config = `not json`

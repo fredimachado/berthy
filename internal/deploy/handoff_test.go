@@ -162,7 +162,7 @@ func newParkFixture(t *testing.T) *parkFixture {
 	}
 	d.docker.imu.Unlock()
 	d.runner.onDown = func(r engine.ComposeRun) {
-		f.downs = append(f.downs, r.Args)
+		f.downs = append(f.downs, r.Args())
 		d.docker.imu.Lock()
 		d.docker.project = nil
 		d.docker.imu.Unlock()

@@ -167,7 +167,7 @@ func TestInvalidComposeNameMessageIsPublicAndStrict(t *testing.T) {
 type interpolatedNetworkRunner struct{ *fakeCompose }
 
 func (r *interpolatedNetworkRunner) Run(ctx context.Context, call engine.ComposeRun) ([]byte, []byte, error) {
-	if len(call.Args) > 1 && call.Args[0] == "config" && call.Args[1] == "--format" {
+	if len(call.Args()) > 1 && call.Args()[0] == "config" && call.Args()[1] == "--format" {
 		env, err := os.ReadFile(filepath.Join(call.Dir, ".env"))
 		if err != nil {
 			return nil, nil, err
@@ -343,7 +343,7 @@ func TestRemoveNeverBringsDownAProjectOrDeletesAVolumeAnotherEnvironmentHolds(t 
 		t.Fatalf("volume delete: %v", err)
 	}
 	for _, call := range runner.runs {
-		if call.Args[0] == "down" {
+		if call.Args()[0] == "down" {
 			t.Fatal("compose down ran")
 		}
 	}
@@ -489,7 +489,7 @@ type namesByComposeDirectory struct {
 }
 
 func (f *namesByComposeDirectory) Run(ctx context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
-	if len(r.Args) > 1 && r.Args[0] == "config" && r.Args[1] != "--hash" {
+	if len(r.Args()) > 1 && r.Args()[0] == "config" && r.Args()[1] != "--hash" {
 		if f.firstDir == "" {
 			f.firstDir = r.Dir
 		}
@@ -1009,7 +1009,7 @@ func TestComposeDownReservesBeforeDockerChanges(t *testing.T) {
 		t.Fatalf("compose down: %v", err)
 	}
 	for _, run := range runner.runs {
-		if run.Args[0] == "down" {
+		if run.Args()[0] == "down" {
 			t.Fatal("down ran before reservation")
 		}
 	}

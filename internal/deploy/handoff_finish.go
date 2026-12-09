@@ -369,7 +369,7 @@ func (c *Controller) composeWorkloads(ctx context.Context, project string, pins 
 	if !ok || c.Compose == nil {
 		return errComposeUnavailable
 	}
-	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Args: []string{"config", "--format", "json", "--no-env-resolution"}})
+	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposeConfig{}})
 	if err != nil {
 		return errNotRunning
 	}
@@ -410,7 +410,7 @@ func (c *Controller) composeWorkloads(ctx context.Context, project string, pins 
 	if !ready {
 		return nil
 	}
-	ps, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Args: []string{"ps", "--all", "--no-trunc", "--format", "json"}})
+	ps, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposePS{}})
 	if err != nil {
 		return errNotRunning
 	}

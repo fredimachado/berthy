@@ -407,7 +407,7 @@ func (c *Controller) ComposeVolumeNames(ctx context.Context, project string) (ma
 	if c.Compose == nil || c.StateDir == "" {
 		return nil, errComposeUnavailable
 	}
-	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Args: []string{"config", "--format", "json", "--no-env-resolution"}})
+	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposeConfig{}})
 	if err != nil {
 		return nil, errComposeConfig
 	}

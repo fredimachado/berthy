@@ -89,7 +89,7 @@ func TestComposeServiceReferencesPlanKeepWhenUnchanged(t *testing.T) {
 				t.Fatalf("override left behind: %v", err)
 			}
 			last := runner.runs[len(runner.runs)-1]
-			if strings.Join(last.Args, " ") != "config --hash reader" || len(last.Files) != 1 {
+			if strings.Join(last.Args(), " ") != "config --hash reader" || len(last.Files) != 1 {
 				t.Fatalf("reference hash run %+v", last)
 			}
 		})

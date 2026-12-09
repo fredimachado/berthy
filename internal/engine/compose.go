@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,16 +36,97 @@ type Compose struct {
 	Host    string   // DOCKER_HOST, e.g. "unix:///var/run/docker.sock"
 }
 
+// ComposeCommand is one Compose command Kedgr runs: exactly one of the variants below. Its arguments are fixed per variant,
+// so a command can be sent to another server and checked there (4d).
+type ComposeCommand interface{ composeArgs() []string }
+
+// ComposeConfig is `config --format json --no-env-resolution`: the project as Compose reads it.
+type ComposeConfig struct{}
+
+// ComposeHash is `config --hash` of Services, comma-separated, or of every service ("*") when Services is empty.
+type ComposeHash struct{ Services []string }
+
+// ComposeUp is `up -d`, with the options of its Mode.
+type ComposeUp struct {
+	Mode     UpMode
+	Services []string // UpHandoff only: the services to start, after "--"
+}
+
+// ComposeRestart is `restart`.
+type ComposeRestart struct{}
+
+// ComposePS is `ps --all --no-trunc --format json`.
+type ComposePS struct{}
+
+// ComposeDown is `down --remove-orphans`, and `--volumes` with Volumes.
+type ComposeDown struct{ Volumes bool }
+
+// UpMode is how a ComposeUp treats what already runs.
+type UpMode int
+
+const (
+	UpReplace UpMode = iota + 1 // up -d --remove-orphans
+	UpGuarded                   // up -d --no-recreate --remove-orphans=false
+	UpHandoff                   // up -d --no-deps --pull never --remove-orphans=false --no-recreate -- <services> (#39)
+)
+
+func (ComposeConfig) composeArgs() []string {
+	return []string{"config", "--format", "json", "--no-env-resolution"}
+}
+
+func (h ComposeHash) composeArgs() []string {
+	services := "*"
+	if len(h.Services) > 0 {
+		services = strings.Join(h.Services, ",")
+	}
+	return []string{"config", "--hash", services}
+}
+
+func (u ComposeUp) composeArgs() []string {
+	switch u.Mode {
+	case UpReplace:
+		return []string{"up", "-d", "--remove-orphans"}
+	case UpGuarded:
+		// --no-recreate keeps every existing container whatever changed; =false also overrides COMPOSE_REMOVE_ORPHANS.
+		return []string{"up", "-d", "--no-recreate", "--remove-orphans=false"}
+	case UpHandoff:
+		// -- ends the options, so no service name is read as one (review S4-F4).
+		return append([]string{"up", "-d", "--no-deps", "--pull", "never", "--remove-orphans=false", "--no-recreate", "--"}, u.Services...)
+	}
+	return nil
+}
+
+func (ComposeRestart) composeArgs() []string { return []string{"restart"} }
+
+func (ComposePS) composeArgs() []string {
+	return []string{"ps", "--all", "--no-trunc", "--format", "json"}
+}
+
+func (d ComposeDown) composeArgs() []string {
+	if d.Volumes {
+		return []string{"down", "--remove-orphans", "--volumes"}
+	}
+	return []string{"down", "--remove-orphans"}
+}
+
 // ComposeRun is one Compose command for a project whose files are in Dir.
 type ComposeRun struct {
-	Project, Dir string   // Dir holds compose.yaml and .env, mode 0700
-	Files        []string // more Compose files by absolute path, after compose.yaml; each overrides what comes before it
-	Args         []string // after the global flags
-	DockerConfig string   // optional DOCKER_CONFIG dir with registry auths
+	Project, Dir string         // Dir holds compose.yaml and .env, mode 0700
+	Files        []string       // more Compose files by absolute path, after compose.yaml; each overrides what comes before it
+	Command      ComposeCommand // after the global flags
+	DockerConfig string         // optional DOCKER_CONFIG dir with registry auths
 	// NoFiles runs the command for the project name alone, with no Compose file or environment file. Compose finds the
 	// project's containers, networks and volumes by their labels, which is all that bringing a project down needs. Dir is
-	// then only the private working directory and home, and may be empty.
+	// then only the private working directory and home, and may be empty. It is valid only with ComposeDown.
 	NoFiles bool
+}
+
+// Args are the arguments r's command sends after the global flags, or none when r has no valid command.
+func (r ComposeRun) Args() []string {
+	if r.Command == nil {
+		return nil
+	}
+	return slices.Clone(r.Command.composeArgs())
 }
 
 // boundedBuffer keeps the first max bytes written to it and discards the rest. It never fails a write, so a chatty
@@ -71,7 +153,9 @@ func (c Compose) Run(ctx context.Context, r ComposeRun) (stdout, stderr []byte, 
 	if len(c.Command) == 0 || c.Command[0] == "" || c.Host == "" {
 		return nil, nil, errors.New("compose unavailable")
 	}
-	if !composeProject.MatchString(r.Project) || r.Dir == "" || len(r.Args) == 0 || r.NoFiles && len(r.Files) > 0 {
+	command := r.Args()
+	_, down := r.Command.(ComposeDown)
+	if !composeProject.MatchString(r.Project) || r.Dir == "" || len(command) == 0 || r.NoFiles && (len(r.Files) > 0 || !down) {
 		return nil, nil, errors.New("invalid compose command")
 	}
 	args := append([]string(nil), c.Command[1:]...)
@@ -83,7 +167,7 @@ func (c Compose) Run(ctx context.Context, r ComposeRun) (stdout, stderr []byte, 
 		}
 		args = append(args, "--env-file", filepath.Join(r.Dir, ".env"))
 	}
-	args = append(args, r.Args...)
+	args = append(args, command...)
 	cmd := exec.CommandContext(ctx, c.Command[0], args...)
 	prepareCommand(cmd)
 	cmd.Cancel = func() error { return killCommand(cmd) }

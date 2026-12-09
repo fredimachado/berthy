@@ -132,7 +132,7 @@ func TestComposeCancelKillsTheWholeProcessGroup(t *testing.T) {
 	done := make(chan error, 1)
 	t.Cleanup(func() { cancel(); <-done })
 	go func() {
-		_, _, err := c.Run(ctx, ComposeRun{Project: "shop-db", Dir: dir, Args: []string{"wait"}})
+		_, _, err := c.Run(ctx, ComposeRun{Project: "shop-db", Dir: dir, Command: rawCommand{"wait"}})
 		done <- err
 	}()
 	shell, grandchild := readPids(t, ready)
@@ -167,7 +167,7 @@ func TestParentDeathHelper(t *testing.T) {
 	}
 	pidFile := os.Args[at+1]
 	c := Compose{Command: []string{"sh", "-c", processScript, pidFile, filepath.Join(filepath.Dir(pidFile), "hold")}, Host: "unix:///run/docker.sock"}
-	_, _, _ = c.Run(context.Background(), ComposeRun{Project: "shop-db", Dir: filepath.Dir(pidFile), Args: []string{"wait"}})
+	_, _, _ = c.Run(context.Background(), ComposeRun{Project: "shop-db", Dir: filepath.Dir(pidFile), Command: rawCommand{"wait"}})
 	os.Exit(0)
 }
 

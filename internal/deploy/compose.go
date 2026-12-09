@@ -349,7 +349,7 @@ func (c *Controller) ComposeServicesWithoutLogLimit(ctx context.Context, project
 	if c.Compose == nil || c.StateDir == "" {
 		return nil, errComposeUnavailable
 	}
-	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Args: []string{"config", "--format", "json", "--no-env-resolution"}})
+	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposeConfig{}})
 	if err != nil {
 		return nil, errComposeConfig
 	}
@@ -708,7 +708,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	}
 	check = "compose configuration"
 	// --no-env-resolution keeps env_file in the output; config --hash still resolves env files, so a missing one fails here.
-	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Files: files, Args: []string{"config", "--format", "json", "--no-env-resolution"}})
+	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Files: files, Command: engine.ComposeConfig{}})
 	if err != nil {
 		return composeChecked{}, errComposeConfig
 	}
@@ -734,7 +734,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		}
 	}
 	check = "compose configuration hashes"
-	hashOut, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Files: files, Args: []string{"config", "--hash", "*"}})
+	hashOut, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Files: files, Command: engine.ComposeHash{}})
 	if err != nil {
 		return composeChecked{}, errComposeConfig
 	}
@@ -935,7 +935,7 @@ func (c *Controller) runComposeRestart(ctx context.Context, m manifest.Manifest,
 	project := m.ComposeProject(c.Environment, req.App)
 	rctx, cancel := context.WithTimeout(ctx, composeRestartLimit)
 	defer cancel()
-	if _, _, err := c.Compose.Run(rctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Args: []string{"restart"}}); err != nil {
+	if _, _, err := c.Compose.Run(rctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposeRestart{}}); err != nil {
 		return failedWith(errComposeRestart)
 	}
 	return state.Outcome{State: "succeeded"}
@@ -1122,22 +1122,20 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	deadline := upStarted.Add(budget)
 	upCtx, cancel := context.WithDeadline(ctx, deadline.Add(composeUpWindow))
 	defer cancel()
-	args := []string{"up", "-d", "--remove-orphans"}
+	up := engine.ComposeUp{Mode: engine.UpReplace}
 	if checked.Guarded {
 		// --no-recreate keeps every existing container whatever changed; =false also overrides COMPOSE_REMOVE_ORPHANS.
 		// A change that needed either shows in composeGuardHolds.
-		args = []string{"up", "-d", "--no-recreate", "--remove-orphans=false"}
+		up = engine.ComposeUp{Mode: engine.UpGuarded}
 	}
 	if handoff {
 		// Only the services that had a container at park, each alone, from the images it pinned: --no-deps leaves every
 		// other service as it is, --pull never overrides each pull_policy, and =false removes nothing park left (R6-1).
 		// --no-recreate keeps every container that survived, stateful or not: Compose would recreate one whose local tag
 		// names another image now, on that image and off its pin (review S4-F3).
-		args = []string{"up", "-d", "--no-deps", "--pull", "never", "--remove-orphans=false", "--no-recreate"}
-		// -- ends the options, so no service name is read as one (review S4-F4).
-		args = append(append(args, "--"), req.handoffServices...)
+		up = engine.ComposeUp{Mode: engine.UpHandoff, Services: req.handoffServices}
 	}
-	_, stderr, err := c.Compose.Run(upCtx, engine.ComposeRun{Project: project, Dir: dir, Files: files, Args: args, DockerConfig: auth})
+	_, stderr, err := c.Compose.Run(upCtx, engine.ComposeRun{Project: project, Dir: dir, Files: files, Command: up, DockerConfig: auth})
 	if err != nil {
 		c.recordComposeUpFailure(ctx, op.ID, req, stderr)
 		err = errComposeUp
@@ -1408,7 +1406,7 @@ func (c *Controller) waitComposeServices(ctx context.Context, project, dir strin
 		if !pollStarted.Before(deadline) || wctx.Err() != nil {
 			break
 		}
-		out, _, err := c.Compose.Run(wctx, engine.ComposeRun{Project: project, Dir: dir, Args: []string{"ps", "--all", "--no-trunc", "--format", "json"}})
+		out, _, err := c.Compose.Run(wctx, engine.ComposeRun{Project: project, Dir: dir, Command: engine.ComposePS{}})
 		if wctx.Err() != nil {
 			break
 		}
@@ -1563,7 +1561,7 @@ func (c *Controller) composeNamesAt(ctx context.Context, dir, project string, ma
 }
 
 func (c *Controller) composeNamesAtWithLabels(ctx context.Context, dir, project string, managedNetworksOnly bool) ([]state.Claim, map[state.Claim]string, error) {
-	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Args: []string{"config", "--format", "json", "--no-env-resolution"}})
+	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Command: engine.ComposeConfig{}})
 	if err != nil {
 		return nil, nil, errComposeConfig
 	}
