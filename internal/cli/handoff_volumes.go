@@ -32,14 +32,15 @@ func runHandoffVolumes(args []string, out, errout io.Writer) (code int) {
 		fmt.Fprintln(errout, handoffVolumesCommand, "runs on the server")
 		return 1
 	}
-	hosts := engine.New(args[0], "").Hosts()
-	docker, err := hosts.Host(hosts.AgentServer())
+	ctx, stop := commandContextFor(os.Interrupt, syscall.SIGTERM)
+	defer finishInterrupt(ctx, stop, &code)
+	// Only the server's own Docker: no remotes, and the agent's server is answered without a network call.
+	hosts := engine.New(args[0], "", nil).Hosts()
+	docker, err := hosts.Host(ctx, hosts.AgentServer())
 	if err != nil {
 		fmt.Fprintln(errout, handoffVolumesCommand+": could not read the volumes")
 		return 1
 	}
-	ctx, stop := commandContextFor(os.Interrupt, syscall.SIGTERM)
-	defer finishInterrupt(ctx, stop, &code)
 	return printHeldVolumes(ctx, docker, args[1:], out, errout)
 }
 
