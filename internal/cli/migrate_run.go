@@ -121,6 +121,8 @@ type migrateRun struct {
 	usage     *migrateUsageError // the destination the run needs cannot be resolved: a usage mistake, exit 2
 	// volumeReport is a dry run's volume section; nil when the run planned no move.
 	volumeReport *migrateVolumeReport
+	// parkedLeft is set once this run confirmed the selected server holds a parked copy of its move, and stays set.
+	parkedLeft bool
 }
 
 // migrateUsageError is a command-line mistake found only once the run knows it needs a destination: with no --host or
@@ -457,6 +459,7 @@ func (m *migrateRun) installCopy(ctx context.Context, attempt string) bool {
 	if err != nil || live.Phase != "parked" || live.Side != "target" || live.Attempt != attempt || live.From != m.c.From || live.To != m.c.To {
 		return m.fail("install", migrateTargetWrong)
 	}
+	m.parkedLeft = true
 	return true
 }
 
@@ -737,6 +740,7 @@ func (m *migrateRun) discardTarget(ctx context.Context, attempt string) {
 	if err != nil || live.Phase != "parked" || live.Side != "target" || live.Attempt != attempt {
 		return
 	}
+	m.parkedLeft = true
 	m.begin("discard")
 	if err := m.target.discard(ctx, attempt); err != nil {
 		m.report("discard", setup.StatusFailed, m.errText(err))
@@ -748,14 +752,15 @@ func (m *migrateRun) discardTarget(ctx context.Context, attempt string) {
 // runAbort is kedgr migrate --abort, which the configured agent's row decides alone (the abort table). The selected server
 // is reached only to discard, best effort, a copy it holds of a move from the configured agent.
 func (m *migrateRun) runAbort(ctx context.Context, step migrationStep) bool {
+	// The configured agent's answer, parsed once: the discard is tied to the move it names (R472-F2, R472-F6).
+	move, parsed := parseSourceMove(m.c)
 	switch step {
 	case migrateAbortDiscard:
 		m.begin("restore")
 		m.report("restore", setup.StatusOK, "no move to abort")
-		m.abortDiscard(ctx, "")
+		m.abortDiscardFor(ctx, move, parsed)
 		return true
 	case migrateResume, migrateRestore:
-		attempt := m.c.Attempt
 		var restored bool
 		if step == migrateResume {
 			restored = m.resumeAndRestore(ctx)
@@ -767,7 +772,7 @@ func (m *migrateRun) runAbort(ctx context.Context, step migrationStep) bool {
 			m.lines = append(m.lines, "stopped at: restore; "+migrateRestoreFailed)
 			return false
 		}
-		m.abortDiscard(ctx, attempt)
+		m.abortDiscardFor(ctx, move, parsed)
 		m.statefulLine()
 		return true
 	}
@@ -775,9 +780,21 @@ func (m *migrateRun) runAbort(ctx context.Context, step migrationStep) bool {
 	return m.fail("source", "no move to abort")
 }
 
-// abortDiscard discards, best effort, the selected server's parked copy of a move from the configured agent: of attempt,
-// or of any attempt when the configured agent holds no move. A failure is reported and does not fail the abort.
-func (m *migrateRun) abortDiscard(ctx context.Context, attempt string) {
+// abortDiscardFor discards, best effort, the selected server's copy of the move the configured agent's answer names, and
+// says the copy stays once it found one. An answer parseSourceMove refused names no move, so nothing is discarded.
+func (m *migrateRun) abortDiscardFor(ctx context.Context, move sourceMove, parsed bool) {
+	if !parsed {
+		m.begin("discard")
+		m.report("discard", setup.StatusSkipped, migrateAbortMoveUnconfirmed)
+		return
+	}
+	m.abortDiscard(ctx, move)
+	m.parkedLeftLine()
+}
+
+// abortDiscard discards, best effort, the selected server's parked copy of a move from the configured agent: of the
+// attempt the agent's row names, or of any attempt when it holds no row. A failure is reported and does not fail the abort.
+func (m *migrateRun) abortDiscard(ctx context.Context, move sourceMove) {
 	m.begin("discard")
 	keyFile, _, _ := m.keyCopy(m.c.KeyID) //nolint:errcheck // Without a key copy the probe runs without it; it only reads.
 	srv, err := m.server(m.c, keyFile)
@@ -795,11 +812,24 @@ func (m *migrateRun) abortDiscard(ctx context.Context, attempt string) {
 		m.report("discard", setup.StatusSkipped, "the selected server could not be read")
 		return
 	case !held.Hosted || !held.ServiceActive || !held.Probe.HasRow || h.Side != state.HandoffTarget || h.Phase != state.HandoffParked ||
-		m.srcAddr == "" || h.From != m.srcAddr || attempt != "" && h.Attempt != attempt || !api.ValidAgentAddr(selected):
+		m.srcAddr == "" || !api.ValidAgentAddr(selected):
 		m.report("discard", setup.StatusOK, "the selected server holds no copy of this move")
 		return
 	}
-	if err := m.dial(selected).discard(ctx, h.Attempt); err != nil {
+	// The SSH probe does not say where the copy came from: only the selected server's agent does.
+	a := m.dial(selected)
+	live, err := a.status(ctx, false)
+	switch {
+	case err != nil:
+		m.report("discard", setup.StatusSkipped, "the copy on the selected server could not be read: "+m.errText(err))
+		return
+	case live.Side != "target" || live.Phase != "parked" || live.From != m.srcAddr || live.Attempt != h.Attempt ||
+		move.row && live.Attempt != move.attempt:
+		m.report("discard", setup.StatusOK, "the selected server holds no copy of this move")
+		return
+	}
+	m.parkedLeft = true
+	if err := a.discard(ctx, live.Attempt); err != nil {
 		m.report("discard", setup.StatusSkipped, "the copy on the selected server was not discarded: "+m.errText(err))
 		return
 	}

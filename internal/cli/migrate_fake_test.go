@@ -2,10 +2,12 @@ package cli
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"kedgr/internal/agentclient"
 	"kedgr/internal/api"
@@ -57,6 +60,8 @@ type fakeMoveAgent struct {
 	foreign    map[string]bool   // a purge keeps these volumes, replaced after the move, and records them foreign
 	onPurge    func()            // runs, under the lock, when a purge clears the move
 	volumesAs  string            // GET handoff leaves "volumes" out when "absent", or answers it null when "null"
+	statusBody string            // GET handoff answers 200 with this raw body instead of the row
+	discardAs  int               // POST handoff/discard answers this status with a page and changes nothing
 	pullError  string
 	// downAfterDrop makes every request after the dropped one fail without an answer, as an agent that went away.
 	downAfterDrop, down bool
@@ -185,8 +190,15 @@ func (f *fakeMoveAgent) serve(w http.ResponseWriter, r *http.Request, key string
 	starting := f.row.Phase == "arrived" && f.row.Side == "target" || f.row.Phase == "restoring" && f.row.Side == "source"
 	parts := strings.Split(strings.TrimPrefix(key, r.Method+" "), "/")
 	switch {
+	case key == "GET handoff" && f.statusBody != "":
+		w.Write([]byte(f.statusBody)) //nolint:errcheck // The client reports a broken answer.
 	case key == "GET handoff":
 		out := f.row
+		if out.Phase != "" && out.Since == nil {
+			// The agent sends since with every row it holds.
+			since := time.Unix(1, 0).UTC()
+			out.Since = &since
+		}
 		out.Apps = append([]api.HandoffAppStatus{}, f.row.Apps...)
 		if r.URL.RawQuery == "running=1" && starting {
 			for i := range out.Apps {
@@ -419,12 +431,12 @@ func (f *fakeMoveAgent) moveRoute(w http.ResponseWriter, key, attempt, requestID
 		row.Phase, f.parkLock = "restoring", ""
 		w.WriteHeader(http.StatusNoContent)
 	case "POST handoff/discard":
-		if !parkedTarget || attempt != row.Attempt {
-			refuse(w, http.StatusConflict, "there is no copy of this move to discard")
+		if f.discardAs != 0 {
+			w.WriteHeader(f.discardAs)
+			w.Write([]byte("<html>accepted</html>")) //nolint:errcheck // The client reports a broken answer.
 			return true
 		}
-		f.row, f.absent = api.HandoffStatus{}, true
-		w.WriteHeader(http.StatusNoContent)
+		f.discard(w, attempt)
 	default:
 		return false
 	}
@@ -495,6 +507,36 @@ func (f *fakeMoveAgent) purge(w http.ResponseWriter, attempt string) {
 		if f.onPurge != nil {
 			f.onPurge()
 		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// discard is the target's discard, as the agent's handleDiscard: each claim of an importing or imported volume is cleared,
+// one whose name is foreign stays and makes the answer a 409 once the rest are cleared, and the row stays parked.
+func (f *fakeMoveAgent) discard(w http.ResponseWriter, attempt string) {
+	row := &f.row
+	switch {
+	case row.Phase != "parked" || row.Side != "target":
+		refuse(w, http.StatusConflict, "the environment is not waiting for a move on this server")
+		return
+	case attempt != row.Attempt:
+		refuse(w, http.StatusConflict, "the request is not for the move this server is waiting for")
+		return
+	}
+	foreign := false
+	for i := range row.Volumes {
+		v := &row.Volumes[i]
+		switch {
+		case v.Status != "importing" && v.Status != "done":
+		case f.foreign[v.Name]:
+			foreign = true
+		default:
+			v.Status = ""
+		}
+	}
+	if foreign {
+		refuse(w, http.StatusConflict, "a volume of that name exists that this move did not create: remove it by hand if it holds nothing you need")
+		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -593,4 +635,57 @@ func (f *fakeMoveAgent) copyVolume(volume, attempt string) error {
 		}
 	}
 	return &handoffRefusal{status: http.StatusConflict, text: "the volume is not part of this move"}
+}
+
+// The fake's discard is the agent's handleDiscard: on a parked target of the attempt it clears each importing or imported
+// claim, keeps a foreign volume's claim and then answers 409, and leaves the row parked (plan-472 slice 0).
+func TestFakeDiscardKeepsTheParkedRow(t *testing.T) {
+	const conflict = "agent returned HTTP 409: "
+	const foreignText = "a volume of that name exists that this move did not create: remove it by hand if it holds nothing you need"
+	parked := func() api.HandoffStatus {
+		return api.HandoffStatus{Phase: "parked", Side: "target", Attempt: moveAttempt, From: addrA, To: addrB,
+			Volumes: []api.HandoffVolumeStatus{{Name: "a", Movable: true, Status: "done"}, {Name: "b", Movable: true, Status: "importing"}}}
+	}
+	for _, tc := range []struct {
+		name    string
+		foreign map[string]bool
+		refusal string   // the 409's text; "" is a 204
+		status  []string // the volumes' statuses after the discard
+	}{
+		{"a foreign volume", map[string]bool{"b": true}, foreignText, []string{"", "importing"}},
+		{"no foreign volume", nil, "", []string{"", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeMoveAgent(t, parked())
+			f.foreign = tc.foreign
+			err := f.agent().discard(context.Background(), moveAttempt)
+			var refusal *handoffRefusal
+			switch {
+			case tc.refusal == "" && err != nil:
+				t.Fatalf("discard: %v", err)
+			case tc.refusal != "" && (!errors.As(err, &refusal) || refusal.status != http.StatusConflict || refusal.text != conflict+tc.refusal):
+				t.Fatalf("discard: %v, want 409 %q", err, tc.refusal)
+			}
+			f.locked(func() {
+				if r := f.row; r.Phase != "parked" || r.Side != "target" || r.Attempt != moveAttempt || f.absent {
+					t.Fatalf("row %+v, absent %v", r, f.absent)
+				}
+				for i, v := range f.row.Volumes {
+					if v.Status != tc.status[i] {
+						t.Fatalf("volumes %+v, want statuses %q", f.row.Volumes, tc.status)
+					}
+				}
+			})
+		})
+	}
+	t.Run("refusals", func(t *testing.T) {
+		f := newFakeMoveAgent(t, parked())
+		if err := f.agent().discard(context.Background(), otherAttempt); err == nil || err.Error() != conflict+"the request is not for the move this server is waiting for" {
+			t.Fatalf("discard of another attempt: %v", err)
+		}
+		f.locked(func() { f.row.Phase = "arrived" })
+		if err := f.agent().discard(context.Background(), moveAttempt); err == nil || err.Error() != conflict+"the environment is not waiting for a move on this server" {
+			t.Fatalf("discard of an arrived copy: %v", err)
+		}
+	})
 }

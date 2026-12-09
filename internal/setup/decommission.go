@@ -14,8 +14,9 @@ import (
 	"kedgr/internal/strictjson"
 )
 
-// decommission is the record of a server's agent being retired with the last environment it hosted, a copy a finished
-// move left behind (plan-39 slice 7, C39-15, N39-8, §10 A9-3). Root writes it once, at check, before anything changes.
+// decommission is the record of a server's agent being retired with the last environment it hosted, a copy a move left
+// behind (plan-39 slice 7, C39-15, N39-8, §10 A9-3): one a finished move cleared, or the stopped copy of a move given up.
+// Root writes it once, at check, before anything changes. rc.1 wrote it without Kind.
 type decommission struct {
 	ID                         scope.ID
 	ConfigSHA                  string // configDigest(agent.json) when the record was written
@@ -23,7 +24,8 @@ type decommission struct {
 	StateIdentity, KeyIdentity fileIdentity
 	NextIdentity, PrevIdentity *fileIdentity // nil: absent at check
 	KeyID                      string        // the state's key id, from the probe
-	Attempt                    string        // the cleared handoff's attempt
+	Kind                       CopyKind      // the copy this decommission removes (MovedCopy)
+	Attempt                    string        // the handoff's attempt
 	Listen                     string        // the agent's listen address from agent.json, normalised (MovedCopy)
 	Kept                       []string      // the volumes the purge kept (MovedCopy)
 	RetiredPath                string        // where the config step moves agent.json
@@ -36,7 +38,7 @@ func decommissionRecordPath(id scope.ID) string {
 
 // moved is what the cleanup that wrote the record checked.
 func (d decommission) moved() MovedCopy {
-	return MovedCopy{Attempt: d.Attempt, Listen: d.Listen, Kept: d.Kept}
+	return MovedCopy{Kind: d.Kind, Attempt: d.Attempt, Listen: d.Listen, Kept: d.Kept}
 }
 
 // purge is the removal the state step runs: the purge of the recorded state and keys, with the agent already stopped.
@@ -46,8 +48,9 @@ func (d decommission) purge() removal {
 		Origin: cleanupRemoval{moved: d.moved()}}
 }
 
-// DecommissionSteps retire the agent of a server whose last environment moved away: they record what they will remove,
-// stop and disable the agent, move agent.json aside, remove the state, keys and empty directories, and delete the record.
+// DecommissionSteps retire the agent of the server being cleaned, whose last environment is a copy a move left
+// there: they record what they will remove, stop and disable the agent, move agent.json aside, remove the state, keys and
+// empty directories, and delete the record.
 // A re-run resumes from the record. Steps that change recorded files first recheck their identities.
 //
 // moved is what the cleanup checked, which the record keeps (review S9-F2, S9-F4).
@@ -90,7 +93,7 @@ func checkDecommission(ctx context.Context, s *Session, moved MovedCopy) (string
 	if _, err := settledRemovalGuard(ctx, s.R); err != nil {
 		return "", "", err
 	}
-	p, err := s.clearedCopy(ctx, id, h.StateDir)
+	p, err := s.movedCopy(ctx, id, h.StateDir, moved.Kind)
 	if err != nil {
 		return "", "", err
 	}
@@ -99,7 +102,7 @@ func checkDecommission(ctx context.Context, s *Session, moved MovedCopy) (string
 	}
 	now := s.Opts.now()
 	rec := decommission{ID: id, ConfigSHA: configDigest(s.existingRaw), StateDir: h.StateDir, KeyFile: h.KeyFile,
-		KeyID: p.KeyID, Attempt: moved.Attempt, Listen: moved.Listen, Kept: append([]string{}, moved.Kept...), RetiredPath: configPath + ".retired-" + now.Format(removalTime), Created: now}
+		KeyID: p.KeyID, Kind: moved.Kind, Attempt: moved.Attempt, Listen: moved.Listen, Kept: append([]string{}, moved.Kept...), RetiredPath: configPath + ".retired-" + now.Format(removalTime), Created: now}
 	seen, err := inspectRemovalPaths(ctx, s.R, rec.purge(), *cfg)
 	if err != nil {
 		return "", "", err
@@ -113,6 +116,9 @@ func checkDecommission(ctx context.Context, s *Session, moved MovedCopy) (string
 	s.decommission = &rec
 	purge := rec.purge()
 	s.removal = &purge
+	if moved.Kind == ParkedTargetCopy {
+		return StatusOK, id.String() + " is a stopped copy of a move given up and is the last environment on this server", nil
+	}
 	return StatusOK, id.String() + " has moved and is the last environment on this server", nil
 }
 
@@ -124,7 +130,7 @@ func errDecommissionMismatch(id scope.ID) error {
 // recheckDecommission runs before each destructive step. Every recorded path that still exists must hold what the record
 // says: exactly one of agent.json and the retired copy exists, and it hashes to ConfigSHA; the state directory, key and
 // rotation files have their recorded identities, and a key or rotation file that was absent at check must still be
-// absent; a state.db is the cleared copy of the recorded attempt and key. A state, key or rotation path that is gone
+// absent; a state.db is the recorded kind of copy, of the recorded attempt and key. A state, key or rotation path that is gone
 // counts as done (plan-39 N39-8, R5-8, §10 A9-3).
 func (s *Session) recheckDecommission(ctx context.Context) error {
 	return s.recheckDecommissionAt(ctx, configPath)
@@ -201,7 +207,7 @@ digest() {
 		if err != nil {
 			return err
 		}
-		if !clearedSourceCopy(p) || p.Handoff.Attempt != d.Attempt || p.KeyID != d.KeyID {
+		if !d.Kind.holds(p) || p.Handoff.Attempt != d.Attempt || p.KeyID != d.KeyID {
 			return errDecommissionMismatch(d.ID)
 		}
 	}
@@ -336,7 +342,16 @@ func decodeDecommissionRecord(raw []byte) (decommission, error) {
 		return rec, invalid
 	}
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil || len(fields) != 14 {
+	var kind struct{ Kind *string }
+	if err := json.Unmarshal(raw, &fields); err != nil || json.Unmarshal(raw, &kind) != nil {
+		return rec, invalid
+	}
+	// rc.1 wrote 14 fields, without Kind, and only for a cleared copy (plan-472 D2).
+	switch {
+	case kind.Kind != nil && len(fields) == 15:
+	case kind.Kind == nil && len(fields) == 14:
+		rec.Kind = ClearedCopy
+	default:
 		return rec, invalid
 	}
 	for name, value := range fields {

@@ -211,6 +211,7 @@ func (m *migrateRun) actOnRecovery(ctx context.Context, step recoveryStep, c api
 	switch step {
 	case recoveryNothing:
 		m.lines = append(m.lines, migrateRestored)
+		m.parkedLeftLine()
 	case refuseRunAgain:
 		m.lines = append(m.lines, "stopped at: "+m.stoppedAt+"; "+migrateRunAgain)
 	case refuseNotThisRun:
@@ -222,12 +223,27 @@ func (m *migrateRun) actOnRecovery(ctx context.Context, step recoveryStep, c api
 	}
 }
 
+// migrateAbortMoveUnconfirmed is --abort's discard step when parseSourceMove refuses the configured agent's answer: the
+// discard is tied to the move that answer names, so with none it sends nothing (R472-F2, R472-F6).
+const migrateAbortMoveUnconfirmed = "the configured server's answer did not show which move it holds, so no copy on the selected server was discarded"
+
+// migrateParkedLeft follows a restore or an abort of a run that confirmed the selected server holds this move's stopped copy.
+const migrateParkedLeft = "the new server keeps this move's stopped copy and the environment's key for a retry; kedgr migrate --cleanup with the new server's --host or --server removes it"
+
 // restored says how the restore recoveryResume or recoveryRestoring ran ended.
 func (m *migrateRun) restored(ok bool) {
 	if ok {
 		m.lines = append(m.lines, migrateRestored)
+		m.parkedLeftLine()
 		m.statefulLine()
 	} else {
 		m.lines = append(m.lines, "stopped at: restore; "+migrateRestoreFailed)
+	}
+}
+
+// parkedLeftLine says the selected server keeps this move's stopped copy, once this run confirmed it holds one.
+func (m *migrateRun) parkedLeftLine() {
+	if m.parkedLeft {
+		m.lines = append(m.lines, migrateParkedLeft)
 	}
 }
