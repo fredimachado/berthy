@@ -22,15 +22,16 @@ const maxMovedState = 512 << 20
 
 // The fixed texts of kedgr migrate.
 const (
-	migrateAgentTooOld   = "the agent on the current server is too old to move environments: upgrade it with kedgr setup"
-	migrateNeedsAdmin    = "kedgr migrate needs the environment's admin token, not an agent token"
-	migrateNeedsIP       = "migrate needs the CLI entry to name its agent by IP address"
-	migrateNoKeyCopy     = "this machine has no saved copy of the environment's key: run kedgr migrate where kedgr setup saved it"
-	migrateBadSelected   = "the selected server's agent address cannot be used for a move"
-	migrateTargetWrong   = "the selected server does not hold this move's copy"
-	migrateStateKey      = "the state snapshot is not sealed with the environment's key"
-	migrateNextSteps     = "The environment runs on the new server. The old server keeps a stopped copy and its volumes; remove them with kedgr migrate --cleanup when you no longer need them."
-	migrateStatefulLine  = "a stateful Compose app's next deploy needs --allow-recreate from an admin, once: "
+	migrateAgentTooOld  = "the agent on the current server is too old to move environments: upgrade it with kedgr setup"
+	migrateNeedsAdmin   = "kedgr migrate needs the environment's admin token, not an agent token"
+	migrateNeedsIP      = "migrate needs the CLI entry to name its agent by IP address"
+	migrateNoKeyCopy    = "this machine has no saved copy of the environment's key: run kedgr migrate where kedgr setup saved it"
+	migrateBadSelected  = "the selected server's agent address cannot be used for a move"
+	migrateTargetWrong  = "the selected server does not hold this move's copy"
+	migrateStateKey     = "the state snapshot is not sealed with the environment's key"
+	migrateNextSteps    = "The environment runs on the new server. The old server keeps a stopped copy and its volumes; remove them with kedgr migrate --cleanup when you no longer need them."
+	migrateStatefulLine = "a stateful Compose app's next deploy needs --allow-recreate from an admin, once: "
+	// migrateRowZeroLine is row 0's line only: a new move cannot know whether an earlier move's source was told (A8-22 superseded by #470).
 	migrateRowZeroLine   = "the move finished on this server; the old server was not told, so its stopped copy stays there until you remove it by hand"
 	migrateRowZeroAgain  = "the earlier move is finished: run kedgr migrate again to start the new move"
 	migrateRestored      = "the move stopped; the environment runs on the old server again"
@@ -207,10 +208,6 @@ func (m *migrateRun) run(ctx context.Context) bool {
 	}
 	if step == migrateRefuse || reason != "" {
 		return m.fail("decide", reason)
-	}
-	if newMove && c.Phase != "" {
-		// A new move from a sealed arrival: the CLI cannot know whether the server it came from was told (A8-20, A8-22).
-		m.lines = append(m.lines, migrateRowZeroLine)
 	}
 	m.report("decide", setup.StatusOK, "next: "+string(step))
 	if m.dry {
