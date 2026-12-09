@@ -163,8 +163,9 @@ func (e *client) get(ctx context.Context, path string, out any) error {
 	if resp.StatusCode != 200 {
 		return &StatusError{Code: resp.StatusCode, NotKedgrs: e.token != nil && resp.StatusCode == http.StatusForbidden && scopeRefusal(resp.Body)}
 	}
-	var answer json.RawMessage
-	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
+	// The whole body is the answer: decodeAnswer refuses anything after its one value (r2 F8).
+	answer, err := io.ReadAll(resp.Body)
+	if err != nil {
 		return e.parseError(ctx, err)
 	}
 	if err := decodeAnswer(answer, out); err != nil {
@@ -176,8 +177,10 @@ func (e *client) get(ctx context.Context, path string, out any) error {
 // errNotAList is a Docker answer to a list request that is not a JSON array.
 var errNotAList = errors.New("Docker list answer is not an array") //nolint:staticcheck // Docker is a proper name.
 
-// decodeAnswer decodes a Docker answer into out. Every Docker list is read through it: when out is a slice, the answer
-// must be a JSON array. null would decode as an empty list and pass a malformed answer off as "nothing there" (r1 F6).
+// decodeAnswer decodes a Docker answer, the whole body, into out. Both decoders read every answer through it. The body
+// must be exactly one JSON value, with only whitespace around it, as json.Unmarshal requires: []null or [] followed by
+// anything else is malformed (r2 F8). When out is a slice, the value must be a JSON array. null would decode as an empty
+// list and pass a malformed answer off as "nothing there" (r1 F6).
 func decodeAnswer(b []byte, out any) error {
 	if t := reflect.TypeOf(out); t != nil && t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Slice && t.Elem().Elem().Kind() != reflect.Uint8 {
 		if trimmed := bytes.TrimLeft(b, " \t\r\n"); len(trimmed) == 0 || trimmed[0] != '[' {

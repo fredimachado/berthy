@@ -38,7 +38,8 @@ func TestADockerListAnswerMustBeAnArray(t *testing.T) {
 			return len(x), err
 		}},
 	}
-	for _, answer := range []string{"null", " null\n", "[]", " []\n"} {
+	// A body is one JSON value: []null and [] followed by anything else are malformed too (r2 F8).
+	for _, answer := range []string{"null", " null\n", "[]", " []\n", "[]null", "[] garbage"} {
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, answer) }))
 		e := testEngine(&http.Client{Transport: rewriteTransport{base: s.URL}})
 		for _, l := range lists {
