@@ -372,10 +372,13 @@ func restoresIntoCommand(intents []state.Intent) bool {
 	return false
 }
 
-// cleanRestore reports whether no partial volume of the operation is left.
+// cleanRestore reports whether no partial volume of the operation is left. A restore fills its volume on the server that
+// holds the backed-up volume, which the journal does not name, so every server is swept: this environment's restore helpers
+// are removed there and the new volume must be absent there. A server that cannot be looked up or does not answer leaves
+// the restore not clean. A server with no kedgr node is skipped, as no restore can have run there (4d).
 func (c *Controller) cleanRestore(ctx context.Context, intents []state.Intent) bool {
-	de, ok := c.agentHostOr().(restoreCleanupEngine)
-	if !ok {
+	hs := c.hosts()
+	if hs == nil {
 		return false
 	}
 	var into string
@@ -389,6 +392,34 @@ func (c *Controller) cleanRestore(ctx context.Context, intents []state.Intent) b
 	}
 	if into == "" {
 		return true // the restore had not begun, so it made no volume
+	}
+	servers, err := hs.Servers(ctx)
+	if err != nil || len(servers) == 0 {
+		return false
+	}
+	clean := true
+	for _, s := range servers {
+		// Every server is swept, even after one is found not clean, so each reachable one loses its helpers.
+		if !c.cleanRestoreOn(ctx, hs, s, into) {
+			clean = false
+		}
+	}
+	return clean
+}
+
+// cleanRestoreOn removes this environment's restore helpers on server and reports whether the volume into is absent there.
+func (c *Controller) cleanRestoreOn(ctx context.Context, hs Hosts, server, into string) bool {
+	h, err := hs.Host(ctx, server)
+	var fault *engine.ServerError
+	if errors.As(err, &fault) && fault.Fault == engine.ServerUnregistered {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	de, ok := h.(restoreCleanupEngine)
+	if !ok {
+		return false
 	}
 	containers, err := de.InventoryContainers(ctx)
 	if err != nil {

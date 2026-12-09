@@ -26,7 +26,6 @@ var agentHostCallers = map[string]int{
 	// agent's server: they serve only a move, whose every entry soleHost guards (TestEveryHandoffEntryRefusesSeveralServers),
 	// so the agent's server is the cluster's one server (plan section 2.7).
 	"Controller.GuardSecret":        3,
-	"Controller.cleanRestore":       1,
 	"Controller.composePins":        1,
 	"Controller.composeReady":       1,
 	"Controller.composeWorkloads":   2,

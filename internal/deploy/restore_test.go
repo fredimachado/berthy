@@ -305,20 +305,29 @@ func (d *restoreDocker) RemoveVolume(_ context.Context, name string) error {
 // interruptedRestore starts a restore that never ends, as an agent that dies leaves it, and recovers it with docker.
 func interruptedRestore(t *testing.T, docker *restoreDocker, label func(opID string) map[string]string) (*Controller, state.Operation) {
 	t.Helper()
+	return interruptedRestoreOn(t, docker, hostOf(docker), func(opID string) {
+		if labels := label(opID); labels != nil {
+			docker.volumes["restored-1"] = labels
+		}
+	})
+}
+
+// interruptedRestoreOn is interruptedRestore on a cluster of hosts, with docker as the agent's engine; prepare changes the
+// servers' Docker before the recovery.
+func interruptedRestoreOn(t *testing.T, docker *restoreDocker, hosts Hosts, prepare func(opID string)) (*Controller, state.Operation) {
+	t.Helper()
 	r := &fakeRestorer{block: make(chan struct{}), entered: make(chan struct{})}
 	// The worker stays blocked, as the worker of a dead agent does, until the test ends.
 	c := restoreControllerWithStore(r, openDurableStore(t))
 	c.Engine = docker
-	c.Hosts = hostOf(docker)
+	c.Hosts = hosts
 	op, _, err := admit(t, c, context.Background(), restoreAdmin, restoreRequest("r1"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	releaseAtEnd(t, r)
 	waitForRestore(t, r)
-	if labels := label(op.ID); labels != nil {
-		docker.volumes["restored-1"] = labels
-	}
+	prepare(op.ID)
 	if err = c.Recover(context.Background()); err != nil {
 		t.Fatalf("recover: %v", err)
 	}
