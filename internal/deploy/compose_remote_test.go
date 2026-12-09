@@ -483,3 +483,63 @@ func TestComposeRemoveRunsOnTheAppsServer(t *testing.T) {
 		})
 	}
 }
+
+// behindHost is b's Host when b's node speaks the protocol before the agent's: it answers what that protocol serves, and
+// refuses Compose, as engine's Host of such a node does.
+type behindHost struct{ readsHost }
+
+func (behindHost) ComposeRefusal() error {
+	return &engine.ServerError{Server: "b", Fault: engine.ServerBehind}
+}
+
+// A Compose app placed on a server whose node is one protocol behind is refused with that server's fixed text before
+// anything changes: the deploy, its dry run and the app's removal run no Compose command and read nothing on either
+// server. The text is public (4d).
+func TestComposeOnABehindNodeRefusesBeforeAnyChange(t *testing.T) {
+	const text = "server b runs an older kedgr node that cannot run Compose; upgrade it with kedgr setup"
+	if !PublicMessage(text) {
+		t.Fatalf("PublicMessage(%q) = false", text)
+	}
+	runner := &fakeCompose{config: configOne, hashes: hashOne}
+	c, calls, m := remoteComposeController(t, runner)
+	hs := c.Hosts.(networkHosts)
+	for _, server := range []string{"a", "b"} {
+		h := hs.by[server].(networkHost)
+		h.composeDocker = newComposeDocker()
+		hs.by[server] = readsHost{h, calls}
+	}
+	if got := admitAndDrain(t, c, composeReq("deploy", composeFileOne, m)); got.State != "succeeded" {
+		t.Fatalf("deploy while b is current: %s %q", got.State, got.Err)
+	}
+	hs.by["b"] = behindHost{hs.by["b"].(readsHost)}
+	calls.mu.Lock()
+	calls.runs, calls.reads = nil, nil
+	calls.mu.Unlock()
+	nothingRan := func(what string) {
+		t.Helper()
+		calls.mu.Lock()
+		defer calls.mu.Unlock()
+		if len(calls.runs) != 0 || len(calls.reads) != 0 {
+			t.Errorf("%s ran %q and read %q, want nothing", what, calls.runs, calls.reads)
+		}
+	}
+	if _, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, composeReq("plan", composeFileOne, m)); err == nil || err.Error() != text {
+		t.Errorf("dry run: %v, want %q", err, text)
+	}
+	nothingRan("the dry run")
+	if got := admitAndDrain(t, c, composeReq("redeploy", composeFileOne, m)); got.State != "failed" || got.Err != text {
+		t.Errorf("deploy: %s %q, want %q", got.State, got.Err, text)
+	}
+	nothingRan("the deploy")
+	op, _, err := admit(t, c, context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "remove", Kind: "remove", App: "db"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitOperation(t, c, op.ID); got.State != "failed" || got.Err != text {
+		t.Errorf("remove: %s %q, want %q", got.State, got.Err, text)
+	}
+	nothingRan("the removal")
+	if _, err := c.Store.Applied(context.Background(), "db"); err != nil {
+		t.Errorf("db must stay applied: %v", err)
+	}
+}

@@ -18,7 +18,7 @@ import (
 )
 
 // Protocol is the node protocol this build speaks. 3a sets 1; 4d sets 2. TestProtocolFingerprint pins every value.
-const Protocol = 1
+const Protocol = 2
 
 // Paths of the node's own endpoints. Everything else a node serves is a Docker API request from Routes.
 const (

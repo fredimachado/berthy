@@ -60,6 +60,12 @@ func (c *Controller) composeOn(ctx context.Context, m manifest.Manifest, app str
 		agent.server = server
 		return agent, nil
 	}
+	// A server whose node is one protocol behind serves no Compose: refuse with its text before any command runs there.
+	if behind, ok := found.(interface{ ComposeRefusal() error }); ok {
+		if err := behind.ComposeRefusal(); err != nil {
+			return composeSite{}, serverRefusal(err)
+		}
+	}
 	h, ok := found.(composeHost)
 	if !ok {
 		return composeSite{}, errComposeUnavailable

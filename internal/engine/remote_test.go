@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -137,23 +138,25 @@ func TestHostChecksTheHello(t *testing.T) {
 		status int // 0: nothing serves the node, so its listener never accepts
 		body   string
 		fault  ServerFault // 0: the remote host
+		behind bool        // the remote host of a node one protocol behind
 	}{
-		{"the token is refused", http.StatusUnauthorized, `{"fault":"token"}`, ServerRefused},
-		{"another node", http.StatusOK, hello(nodeproto.Protocol, "n3"), ServerMismatch},
-		{"protocol 0", http.StatusOK, hello(0, "n2"), ServerUnsupported},
-		{"a newer protocol", http.StatusOK, hello(nodeproto.Protocol+1, "n2"), ServerUnsupported},
-		{"an older protocol than the agent supports", http.StatusOK, hello(nodeproto.Protocol-2, "n2"), ServerUnsupported},
-		{"garbage", http.StatusOK, "not a hello", ServerUnreachable},
-		{"an unknown key", http.StatusOK, `{"protocol":1,"node_id":"n2","extra":1}`, ServerUnreachable},
-		{"a duplicate key", http.StatusOK, `{"protocol":1,"node_id":"n2","node_id":"n2"}`, ServerUnreachable},
-		{"another status", http.StatusInternalServerError, `{}`, ServerUnreachable},
-		{"no fields", http.StatusOK, `{}`, ServerUnreachable},
-		{"no node ID", http.StatusOK, `{"protocol":1}`, ServerUnreachable},
-		{"a null node ID", http.StatusOK, `{"protocol":1,"node_id":null}`, ServerUnreachable},
-		{"no protocol", http.StatusOK, `{"node_id":"n2"}`, ServerUnreachable},
-		{"a null protocol", http.StatusOK, `{"protocol":null,"node_id":"n2"}`, ServerUnreachable},
-		{"a closed port", 0, "", ServerUnreachable},
-		{"the node", http.StatusOK, hello(nodeproto.Protocol, "n2"), 0},
+		{"the token is refused", http.StatusUnauthorized, `{"fault":"token"}`, ServerRefused, false},
+		{"another node", http.StatusOK, hello(nodeproto.Protocol, "n3"), ServerMismatch, false},
+		{"protocol 0", http.StatusOK, hello(0, "n2"), ServerUnsupported, false},
+		{"a newer protocol", http.StatusOK, hello(nodeproto.Protocol+1, "n2"), ServerUnsupported, false},
+		{"an older protocol than the agent supports", http.StatusOK, hello(nodeproto.Protocol-2, "n2"), ServerUnsupported, false},
+		{"garbage", http.StatusOK, "not a hello", ServerUnreachable, false},
+		{"an unknown key", http.StatusOK, `{"protocol":1,"node_id":"n2","extra":1}`, ServerUnreachable, false},
+		{"a duplicate key", http.StatusOK, `{"protocol":1,"node_id":"n2","node_id":"n2"}`, ServerUnreachable, false},
+		{"another status", http.StatusInternalServerError, `{}`, ServerUnreachable, false},
+		{"no fields", http.StatusOK, `{}`, ServerUnreachable, false},
+		{"no node ID", http.StatusOK, `{"protocol":1}`, ServerUnreachable, false},
+		{"a null node ID", http.StatusOK, `{"protocol":1,"node_id":null}`, ServerUnreachable, false},
+		{"no protocol", http.StatusOK, `{"node_id":"n2"}`, ServerUnreachable, false},
+		{"a null protocol", http.StatusOK, `{"protocol":null,"node_id":"n2"}`, ServerUnreachable, false},
+		{"a closed port", 0, "", ServerUnreachable, false},
+		{"the node", http.StatusOK, hello(nodeproto.Protocol, "n2"), 0, false},
+		{"a node one protocol behind", http.StatusOK, hello(nodeproto.Protocol-1, "n2"), 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -176,8 +179,12 @@ func TestHostChecksTheHello(t *testing.T) {
 				started := time.Now()
 				h, err := hs.Host(t.Context(), "api2")
 				elapsed := time.Since(started)
+				want := Host(remote)
+				if tc.behind {
+					want = behindNode{daemon: remote, server: "api2"}
+				}
 				if tc.fault == 0 {
-					if err != nil || h != Host(remote) {
+					if err != nil || h != want {
 						t.Fatalf("Host(api2) = %v, %v, want the remote host", h, err)
 					}
 				} else {
@@ -203,4 +210,61 @@ func TestHostChecksTheHello(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A node one protocol behind serves every Docker route of its protocol, so its Host stays in use, but it has neither the
+// Compose endpoint nor LocalNetwork's route, which came with protocol 2. RunCompose and LocalNetwork refuse with the
+// node's fixed text and send nothing, so nothing changes on the server; any other call still reaches the node.
+func TestBehindNodeRefusesCompose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hs := nodesDocker().engine().Hosts()
+		l := newPipeListener()
+		var mu sync.Mutex
+		var asked []string
+		serveOn(t, l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			asked = append(asked, r.Method+" "+r.URL.Path)
+			mu.Unlock()
+			if r.URL.Path == nodeproto.HelloPath {
+				fmt.Fprintf(w, `{"protocol":%d,"node_id":"n2"}`, nodeproto.Protocol-1)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, `{"message":"no such volume"}`) //nolint:errcheck // The agent's decode determines the result.
+		}))
+		remote := newRemoteHost(Remote{NodeID: "n2", Token: []byte("node token")}, l.connect)
+		t.Cleanup(remote.http.CloseIdleConnections)
+		hs.remotes = map[string]*daemon{"n2": remote}
+		h, err := hs.Host(t.Context(), "api2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		const text = "server api2 runs an older kedgr node that cannot run Compose; upgrade it with kedgr setup"
+		refused := func(what string, err error) {
+			t.Helper()
+			var se *ServerError
+			if !errors.As(err, &se) || *se != (ServerError{Server: "api2", Fault: ServerBehind}) || err.Error() != text {
+				t.Errorf("%s: %v, want %q", what, err, text)
+			}
+		}
+		_, _, err = h.RunCompose(t.Context(), ComposeRun{Project: "shop-test-db", Dir: t.TempDir(), Command: ComposeDown{}, NoFiles: true})
+		refused("RunCompose", err)
+		_, err = h.LocalNetwork(t.Context(), "shop-test-db_default")
+		refused("LocalNetwork", err)
+		refused("ComposeRefusal", h.(interface{ ComposeRefusal() error }).ComposeRefusal())
+		mu.Lock()
+		before := slices.Clone(asked)
+		mu.Unlock()
+		if !slices.Equal(before, []string{"GET " + nodeproto.HelloPath}) {
+			t.Errorf("the node was asked %q, want the hello alone", before)
+		}
+		if exists, err := h.VolumeExists(t.Context(), "shop-test-db_data"); err != nil || exists {
+			t.Errorf("VolumeExists = %t, %v, want an answer from the node", exists, err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(asked) != 2 || asked[1] != "GET /v1.44/volumes/shop-test-db_data" {
+			t.Errorf("the node was asked %q, want the volume read after the hello", asked)
+		}
+	})
 }

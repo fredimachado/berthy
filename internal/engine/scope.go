@@ -9,6 +9,7 @@ import (
 	"kedgr/internal/api"
 	"kedgr/internal/logs"
 	"kedgr/internal/metrics"
+	"kedgr/internal/nodeproto"
 	"maps"
 	"sort"
 	"sync"
@@ -188,6 +189,9 @@ func (hs *Hosts) nodeHost(ctx context.Context, server string, names map[string]s
 	protocol, fault := hs.hello(ctx, nodeID, remote)
 	if fault != 0 {
 		return nil, 0, &ServerError{Server: server, Fault: fault}
+	}
+	if protocol < nodeproto.Protocol {
+		return behindNode{daemon: remote, server: server}, protocol, nil
 	}
 	return remote, protocol, nil
 }
