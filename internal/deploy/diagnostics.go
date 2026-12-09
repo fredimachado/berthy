@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -474,7 +477,21 @@ func (c *Controller) recordRolloutFailure(ctx context.Context, opID string, work
 	return failureReason(failed, fallback)
 }
 
-func (c *Controller) recordComposeUpFailure(ctx context.Context, opID string, req Request, stderr []byte) {
+// composeShipped is what a Compose up ran with: its site, the agent's directory and override files, whose bytes a remote
+// site's node received, and the configuration Compose printed for it.
+type composeShipped struct {
+	site  composeSite
+	dir   string
+	files []string
+	cfg   composeConfigFile
+}
+
+// recordComposeUpFailure stores the tail of a failed up's stderr, with every secret value the agent knows redacted: the
+// stored secrets, each sensitive variable as it is and as .env spells it, the registry auth, and, on another server,
+// every byte value the agent shipped there. A remote up whose configuration reads a file the agent did not ship, such as
+// a file secret only that server holds, may echo bytes the agent cannot redact, so its diagnostic is the fixed
+// errLogsUnavailable (4d review F1).
+func (c *Controller) recordComposeUpFailure(ctx context.Context, opID string, req Request, run composeShipped, stderr []byte) {
 	if len(stderr) == 0 {
 		return
 	}
@@ -483,12 +500,22 @@ func (c *Controller) recordComposeUpFailure(ctx context.Context, opID string, re
 	d := Diagnostic{Kind: "compose", Name: "up", Captured: time.Now().UTC()}
 	values, inventoryErr := c.redactionValues(capCtx)
 	vars, envErr := c.resolveEnv(capCtx, req.Manifest.Apps[req.App].Env)
-	if inventoryErr != nil || envErr != nil {
+	var shipped [][]byte
+	accounted := true
+	if run.site.remote {
+		shipped, accounted = shippedValues(run)
+	}
+	if inventoryErr != nil || envErr != nil || !accounted {
 		d.Error = errLogsUnavailable
 	} else {
+		values = append(values, shipped...)
 		for _, v := range vars {
 			if v.Sensitive {
 				values = append(values, []byte(v.Value))
+				// .env double-quotes a value with a single quote and escapes \, " and $ in it (composeEnvValue).
+				if escaped := composeEnvEscaper.Replace(v.Value); escaped != v.Value {
+					values = append(values, []byte(escaped))
+				}
 			}
 		}
 		// The registry auth up ran with is base64 of user:password, which the password alone does not match (R-S2).
@@ -502,6 +529,99 @@ func (c *Controller) recordComposeUpFailure(ctx context.Context, opID string, re
 		d.Logs, d.Truncated = composeDiagnosticTail(stderr, values, id)
 	}
 	c.storeDiagnostics(capCtx, opID, capDiagnostics([]Diagnostic{d}))
+}
+
+// shippedValues is the content of every file run shipped to its node: the regular files under run.dir and each override
+// file. It is false when run.cfg reads a file it did not ship, a secret's, a config's or an env_file, which only the node
+// holds, or when a shipped file cannot be read.
+func shippedValues(run composeShipped) ([][]byte, bool) {
+	var values [][]byte
+	names := map[string]bool{}
+	err := filepath.WalkDir(run.dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		rel, err := filepath.Rel(run.dir, p)
+		if err != nil {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		names[filepath.ToSlash(rel)] = true
+		values = append(values, b)
+		return nil
+	})
+	if err != nil {
+		return nil, false
+	}
+	for _, f := range run.files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return nil, false
+		}
+		values = append(values, b)
+	}
+	// The node resolves a path in the project against its stage or project directory.
+	isShipped := func(p string) bool {
+		for _, base := range []string{run.site.stage, run.site.dir} {
+			if rel, ok := strings.CutPrefix(p, base+"/"); ok && names[rel] {
+				return true
+			}
+		}
+		return false
+	}
+	for _, top := range []map[string]composeTopFile{run.cfg.Secrets, run.cfg.Configs} {
+		for _, f := range top {
+			if f.File != "" && !isShipped(f.File) {
+				return nil, false
+			}
+		}
+	}
+	for _, svc := range run.cfg.Services {
+		paths, ok := composeEnvFilePaths(svc.EnvFile)
+		if !ok {
+			return nil, false
+		}
+		for _, p := range paths {
+			if !isShipped(p) {
+				return nil, false
+			}
+		}
+	}
+	return values, true
+}
+
+// composeEnvFilePaths reads the paths of a service's env_file as config prints it: a path, a list of paths, or a list of
+// objects with a path. Any other shape is false.
+func composeEnvFilePaths(raw json.RawMessage) ([]string, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, true
+	}
+	var one string
+	if json.Unmarshal(raw, &one) == nil {
+		return []string{one}, true
+	}
+	var list []json.RawMessage
+	if json.Unmarshal(raw, &list) != nil {
+		return nil, false
+	}
+	var paths []string
+	for _, item := range list {
+		var entry struct {
+			Path string `json:"path"`
+		}
+		switch {
+		case json.Unmarshal(item, &one) == nil:
+			paths = append(paths, one)
+		case json.Unmarshal(item, &entry) == nil && entry.Path != "":
+			paths = append(paths, entry.Path)
+		default:
+			return nil, false
+		}
+	}
+	return paths, true
 }
 
 func composeDiagnosticTail(stderr []byte, secrets [][]byte, id scope.ID) (logs string, truncated bool) {

@@ -1155,7 +1155,7 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	}
 	_, stderr, err := checked.Site.RunCompose(upCtx, engine.ComposeRun{Project: project, Dir: dir, Files: files, Command: up, DockerConfig: auth})
 	if err != nil {
-		c.recordComposeUpFailure(ctx, op.ID, req, stderr)
+		c.recordComposeUpFailure(ctx, op.ID, req, composeShipped{site: checked.Site, dir: dir, files: files, cfg: checked.Config}, stderr)
 		err = checked.Site.failure(err, errComposeUp)
 	} else if checked.Guarded {
 		// Read the expectations again: up may have pulled a newer image for the same reference.
