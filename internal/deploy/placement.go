@@ -371,7 +371,11 @@ func (pc placementView) volumeStays(ctx context.Context, app, name string, where
 		}
 		exists, err := v.VolumeExists(ctx, name)
 		var status *engine.StatusError
+		var fault *engine.VolumeError
 		switch {
+		case errors.As(err, &fault) && fault.Fault == engine.VolumeCancelled:
+			// A cancelled check is cancelled, even when a scope refusal arrived before it ended.
+			return volumeFailure(ctx, s, err)
 		case errors.As(err, &status) && status.NotKedgrs && s == to.Server:
 			return Refusal("app " + app + ": volume " + name + " on server " + s + " was not created by Kedgr and may hold data; Kedgr will not mount it" + unlabelledHint)
 		case errors.As(err, &status) && status.NotKedgrs:

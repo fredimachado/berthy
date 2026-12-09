@@ -344,16 +344,13 @@ func (e *daemon) VolumeExists(ctx context.Context, name string) (bool, error) {
 	case resp.StatusCode == http.StatusNotFound:
 		return false, nil
 	}
-	status, fault := &StatusError{Code: resp.StatusCode}, VolumeOther
+	status := &StatusError{Code: resp.StatusCode}
 	if e.token != nil && resp.StatusCode == http.StatusForbidden {
 		// A kedgr node refuses a volume that is not Kedgr's with its scope fault: the volume exists, and it is not absent.
-		scope, err := readScopeRefusal(resp.Body)
-		status.NotKedgrs = scope
-		if err != nil {
-			fault = answeredFault(ctx)
-		}
+		status.NotKedgrs = scopeRefusal(resp.Body)
 	}
-	return false, &VolumeError{Fault: fault, err: &RequestError{cause: status, deadline: deadline}}
+	// The fault is read once the status and body are processed: a check cancelled meanwhile is cancelled, whatever came.
+	return false, &VolumeError{Fault: answeredFault(ctx), err: &RequestError{cause: status, deadline: deadline}}
 }
 
 // canonicalName is Compose's getCanonicalContainerName: the name without its leading slash among a container's names

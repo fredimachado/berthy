@@ -162,9 +162,9 @@ func TestAFailureAfterTheHeadersKeepsItsText(t *testing.T) {
 					if err != nil {
 						return
 					}
-					defer conn.Close()                                                                   //nolint:errcheck // The client's read determines the result.
+					// Closed at once: a reset hook that never arms then fails the check as a short body rather than holding the bubble.
 					io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n"+resetMarker+"abc") //nolint:errcheck // The client's read determines the result.
-					io.Copy(io.Discard, conn)                                                            //nolint:errcheck // The client closing its end ends the answer.
+					conn.Close()                                                                         //nolint:errcheck // The client's read determines the result.
 				}
 			}))
 			h := newRemoteHost(Remote{NodeID: "n2", Token: nodeToken}, func(ctx context.Context) (net.Conn, error) {

@@ -179,19 +179,9 @@ const maxRefusal = 256
 
 // scopeRefusal reports whether body is a kedgr node's refusal with the scope fault.
 func scopeRefusal(body io.Reader) bool {
-	scope, err := readScopeRefusal(body)
-	return err == nil && scope
-}
-
-// readScopeRefusal reads a kedgr node's bounded refusal body and reports whether it holds the scope fault. The error is
-// the read's: a body that is too long or not a refusal is no scope fault.
-func readScopeRefusal(body io.Reader) (bool, error) {
 	b, err := io.ReadAll(io.LimitReader(body, maxRefusal+1))
-	if err != nil {
-		return false, err
-	}
 	var refusal nodeproto.ErrorBody
-	return len(b) <= maxRefusal && strictjson.Unmarshal(b, &refusal) == nil && refusal.Fault == nodeproto.FaultScope, nil
+	return err == nil && len(b) <= maxRefusal && strictjson.Unmarshal(b, &refusal) == nil && refusal.Fault == nodeproto.FaultScope
 }
 
 // shows reports whether a reader of this client lists a container with labels. The agent's own daemon shows every

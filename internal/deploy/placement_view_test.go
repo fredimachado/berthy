@@ -73,7 +73,8 @@ func newFakeNode(t *testing.T) *fakeNode {
 // nodeAnswer is a node's HTTP answer: its status and body. A dropping answer first calls before, if set, then closes the
 // connection with no answer at all. A raw answer writes raw on the connection, then closes it, or with hold keeps it open
 // until the agent closes it or teardown releases it. bodyRead, if set, runs on the agent's side when it starts to read the
-// body of a raw answer whose headers end with bodyMarker; an error it returns is what that read fails with.
+// body of a raw answer whose headers end with bodyMarker; an error it returns is what that read fails with. arrived, if
+// set, runs on the agent's side right after the read that returns bodyMarker, before the agent sees those bytes.
 type nodeAnswer struct {
 	status   int
 	body     string
@@ -82,22 +83,25 @@ type nodeAnswer struct {
 	raw      string
 	hold     bool
 	bodyRead func() error
+	arrived  func()
 }
 
 // bodyMarker ends the headers of a raw answer whose body read bodyRead marks.
 const bodyMarker = "X-Test-Body: next\r\n\r\n"
 
-// bodyReadConn is the agent's connection to a fake node: once the bytes it has returned contain bodyMarker, its next
-// read, the agent's first read of the body, first runs onBody, and fails with onBody's error, if any.
+// bodyReadConn is the agent's connection to a fake node. The read that first returns bodyMarker runs arrived, if set,
+// before it returns; the next read, the agent's first read of the body, first runs onBody, if set, and fails with its
+// error, if any.
 type bodyReadConn struct {
 	net.Conn
-	tail   []byte
-	armed  bool
-	onBody func() error
+	tail    []byte
+	armed   bool
+	onBody  func() error
+	arrived func()
 }
 
 func (c *bodyReadConn) Read(p []byte) (int, error) {
-	if c.armed {
+	if c.armed && c.onBody != nil {
 		c.armed = false
 		if err := c.onBody(); err != nil {
 			c.Close() //nolint:errcheck // The agent reads the error onBody gave.
@@ -108,6 +112,10 @@ func (c *bodyReadConn) Read(p []byte) (int, error) {
 	c.tail = append(c.tail, p[:n]...)
 	if bytes.Contains(c.tail, []byte(bodyMarker)) {
 		c.armed, c.tail = true, nil
+		if c.arrived != nil {
+			c.arrived()
+			c.arrived = nil
+		}
 	}
 	return n, err
 }
@@ -266,11 +274,15 @@ func registeredNodes(t *testing.T, cluster *countedCluster, pipes bool, volumes 
 		node.down = cluster.down[n.ID]
 		nodes[n.ID] = node
 		var onBody func() error
+		var arrived func()
 		for _, v := range volumes {
 			node.volumes = v[n.ID]
 			for _, a := range v[n.ID] {
 				if a.bodyRead != nil {
 					onBody = a.bodyRead
+				}
+				if a.arrived != nil {
+					arrived = a.arrived
 				}
 			}
 		}
@@ -281,7 +293,7 @@ func registeredNodes(t *testing.T, cluster *countedCluster, pipes bool, volumes 
 		} else {
 			addr = node.serve(t, n.ID)
 		}
-		if onBody != nil {
+		if onBody != nil || arrived != nil {
 			if dial == nil {
 				dial = func(ctx context.Context) (net.Conn, error) {
 					return (&net.Dialer{}).DialContext(ctx, "tcp", addr.String())
@@ -293,7 +305,7 @@ func registeredNodes(t *testing.T, cluster *countedCluster, pipes bool, volumes 
 				if err != nil {
 					return nil, err
 				}
-				return &bodyReadConn{Conn: conn, onBody: onBody}, nil
+				return &bodyReadConn{Conn: conn, onBody: onBody, arrived: arrived}, nil
 			}
 		}
 		hs.RegisterForTest(engine.Remote{NodeID: n.ID, Address: addr, Token: []byte("node-token")}, dial)
@@ -433,6 +445,14 @@ func TestVolumeRequestLostAfterHello(t *testing.T) {
 			return nodeAnswer{raw: "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: 17\r\n" + bodyMarker, hold: true,
 				bodyRead: func() error { cancel(); return next() }}
 		}, cancelled, true},
+		{"the check is cancelled as a complete refusal arrives", func(cancel context.CancelFunc, _ func(error) func() error) nodeAnswer {
+			return nodeAnswer{raw: "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: 17\r\n" + bodyMarker + `{"fault":"scope"}`,
+				arrived: cancel}
+		}, cancelled, false},
+		{"the check is cancelled as a failure arrives", func(cancel context.CancelFunc, _ func(error) func() error) nodeAnswer {
+			return nodeAnswer{raw: "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: 2\r\n" + bodyMarker + `{}`,
+				arrived: cancel}
+		}, cancelled, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
