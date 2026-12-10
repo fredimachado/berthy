@@ -341,9 +341,10 @@ func (p *Placement) resolve() Where {
 }
 
 // RoleWhere resolves the placement of one role: the role's own, else the app's, else Anywhere. A Compose app resolves its
-// app placement; it never has role placement. For the connector app of a Connector manifest it returns ConnectorWhere.
+// app placement; it never has role placement. For the connector app of a Connector manifest that carries a managed
+// ingress.cloudflare block, it returns ConnectorWhere.
 func (m *Manifest) RoleWhere(app, role string) Where {
-	if m.Connector && app == ConnectorAppName {
+	if m.Connector && app == ConnectorAppName && m.Ingress != nil && m.Ingress.Cloudflare != nil {
 		return m.ConnectorWhere()
 	}
 	a := m.Apps[app]

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -856,4 +857,108 @@ func TestRestartGlobalServiceThroughOperationEntry(t *testing.T) {
 	if updated.Mode.Global == nil || updated.Mode.Replicated != nil || updated.TaskTemplate.ForceUpdate != 5 {
 		t.Fatalf("updated spec mode=%+v forceUpdate=%d, want Global (no Replicated) and ForceUpdate=5", updated.Mode, updated.TaskTemplate.ForceUpdate)
 	}
+}
+
+// A user-defined image app named "ingress" (with no managed ingress block) keeps its server pin across release diff
+// and rollback even though rollbackRequest and releaseSide mark m.Connector from the app name (F1).
+func TestUserIngressAppKeepsPinOnRollbackAndDiff(t *testing.T) {
+	ctx := context.Background()
+	f := newIngressFixture(t)
+	e := &twoNodeLoggedEngine{loggedEngine: f.docker}
+	f.ctrl.Engine = e
+	f.ctrl.Hosts = globalDeployHosts{host: f.docker}
+
+	userIngressManifest := func(server string) manifest.Manifest {
+		t.Helper()
+		raw := `{"project":"demo","network":"overlay","servers":{"a":{"ssh":"ops@10.0.0.1"},"b":{"ssh":"ops@10.0.0.2"}},"apps":{"ingress":{"kind":"image","image":"ghcr.io/acme/proxy","placement":{"server":"` + server + `"},"roles":{"web":{"replicas":1,"health":{"test":["CMD","true"]}}}}}}`
+		m, err := manifest.DecodeJSON([]byte(raw))
+		if err != nil {
+			t.Fatalf("decode user ingress manifest (%s): %v", server, err)
+		}
+		return *m
+	}
+
+	m1 := userIngressManifest("a")
+	m2 := userIngressManifest("b")
+	img1 := "ghcr.io/acme/proxy@sha256:" + strings.Repeat("1", 64)
+	img2 := "ghcr.io/acme/proxy@sha256:" + strings.Repeat("2", 64)
+
+	if op := f.deploy("dep-1", "ingress", img1, m1); op.State != "succeeded" {
+		t.Fatalf("dep-1 state=%s err=%q", op.State, op.Err)
+	}
+	if op := f.deploy("dep-2", "ingress", img2, m2); op.State != "succeeded" {
+		t.Fatalf("dep-2 state=%s err=%q", op.State, op.Err)
+	}
+
+	history, err := f.store.History(ctx, "ingress")
+	if err != nil || len(history) != 2 {
+		t.Fatalf("History(ingress) = %d, %v", len(history), err)
+	}
+	r2, r1 := history[0], history[1]
+
+	// 1. Release side, release diff, and drift must keep the user app's server pin.
+	side1, err := releaseSide(r1)
+	if err != nil {
+		t.Fatalf("releaseSide(r1): %v", err)
+	}
+	if got, want := side1.Manifest.RoleWhere("ingress", "web"), (manifest.OnServer{Server: "a"}); !manifest.SameWhere(got, want) {
+		t.Fatalf("releaseSide(r1) RoleWhere = %#v, want %#v", got, want)
+	}
+	diff, err := f.ctrl.DiffReleases(ctx, "ingress", r2.ID, r1.ID)
+	if err != nil {
+		t.Fatalf("DiffReleases(ingress, r2, r1): %v", err)
+	}
+	foundPlacement := false
+	for _, ch := range diff.Changes {
+		if ch.Area == "web" && strings.Contains(ch.Change, "placement") && strings.Contains(ch.Change, "server a -> server b") {
+			foundPlacement = true
+		}
+	}
+	if !foundPlacement {
+		t.Fatalf("DiffReleases(ingress) missed server pin change; got changes=%+v", diff.Changes)
+	}
+	drift, err := f.ctrl.Drift(ctx, "ingress")
+	if err != nil {
+		t.Fatalf("Drift(ingress): %v", err)
+	}
+	if len(drift.Lines) != 0 {
+		t.Fatalf("Drift(ingress) after deploy to b = %v, want no drift", drift.Lines)
+	}
+
+	// 2. Rollback to r1 must keep the server pin in rollbackRequest and in the emitted Swarm service spec.
+	resolved, err := f.ctrl.rollbackRequest(ctx, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "ingress", TargetRelease: r1.ID}})
+	if err != nil {
+		t.Fatalf("rollbackRequest(ingress): %v", err)
+	}
+	if got, want := resolved.Manifest.RoleWhere("ingress", "web"), (manifest.OnServer{Server: "a"}); !manifest.SameWhere(got, want) {
+		t.Fatalf("rollback RoleWhere(ingress, web) = %#v, want %#v", got, want)
+	}
+
+	if op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "rb-1", Kind: "rollback", App: "ingress", TargetRelease: r1.ID}}); op.State != "succeeded" {
+		t.Fatalf("rollback state=%s err=%q", op.State, op.Err)
+	}
+	live, err := e.InspectService(ctx, m1.ServiceName(ingressEnv, "ingress", "web"))
+	if err != nil {
+		t.Fatalf("InspectService after rollback: %v", err)
+	}
+	var spec struct {
+		TaskTemplate struct {
+			Placement struct{ Constraints []string }
+		}
+	}
+	if err := json.Unmarshal(live.Spec, &spec); err != nil {
+		t.Fatalf("unmarshal live spec: %v", err)
+	}
+	if !slices.Contains(spec.TaskTemplate.Placement.Constraints, "node.labels.kedgr.server==a") {
+		t.Fatalf("rollback constraints = %v, want node.labels.kedgr.server==a", spec.TaskTemplate.Placement.Constraints)
+	}
+}
+
+type twoNodeLoggedEngine struct{ *loggedEngine }
+
+func (twoNodeLoggedEngine) Nodes(context.Context) ([]engine.Node, error) {
+	return []engine.Node{
+		{ID: "n1", Labels: map[string]string{"kedgr.server": "a"}, State: "ready", Availability: "active"},
+		{ID: "n2", Labels: map[string]string{"kedgr.server": "b"}, State: "ready", Availability: "active"},
+	}, nil
 }

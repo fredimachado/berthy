@@ -492,3 +492,16 @@ func TestConnectorRoleWhereAndStoredRelease(t *testing.T) {
 		})
 	}
 }
+
+// A user-defined image app named "ingress" (valid when the manifest has no managed ingress block) keeps its own
+// placement even when Connector is set from the app name during rollback, diff, or drift (F1).
+func TestUserIngressAppKeepsPlacementWithoutIngressBlock(t *testing.T) {
+	raw := `{"project":"demo","network":"demo","servers":{"edge":{"ssh":"ops@10.0.0.1"}},"apps":{"ingress":{"kind":"image","image":"ghcr.io/acme/ingress","placement":{"server":"edge"},"roles":{"web":{"replicas":1}}}}}`
+	m, err := DecodeRelease([]byte(raw), true)
+	if err != nil {
+		t.Fatalf("DecodeRelease(user ingress app): %v", err)
+	}
+	if got, want := m.RoleWhere(ConnectorAppName, "web"), (OnServer{Server: "edge"}); !SameWhere(got, want) {
+		t.Fatalf("RoleWhere(user ingress app) = %#v, want %#v", got, want)
+	}
+}
