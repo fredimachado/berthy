@@ -106,6 +106,8 @@ var (
 	errServiceUpdateUncertain     = errors.New("service update outcome is uncertain")
 	errPreviousUpdateUnsettled    = errors.New("deploy deadline exceeded before the previous service update settled")
 	errNativeUpdateIncomplete     = errors.New("native update did not complete")
+	errNoEligibleGlobalNodes      = errors.New("no ready, active server matches the global service")
+	errNodesUnavailable           = errors.New("cluster nodes unavailable")
 )
 
 func applyIntent(ctx context.Context, j journal, e serviceMutator, op string, i state.Intent, auth *engine.RegistryAuth) error {
@@ -262,21 +264,103 @@ func withRolloutCutoff(ctx context.Context, cutoff time.Time) (context.Context, 
 	return ctx, func() {}
 }
 
+type desiredReader interface {
+	DesiredTasks(ctx context.Context, spec json.RawMessage) (int, error)
+}
+
+// rolloutTarget describes the desired task count and readiness keying for a rollout wait or health check.
+// For a replicated service, global is false and replicas is fixed. For a global service, global is true and
+// desired re-reads the current eligible matching node count on every poll (plan R-C3); a desired count of 0
+// fails with errNoEligibleGlobalNodes and never counts as rolled out.
+type rolloutTarget struct {
+	global   bool
+	replicas int
+	desired  func(context.Context) (int, error)
+}
+
+func replicatedTarget(replicas int) rolloutTarget {
+	return rolloutTarget{replicas: replicas}
+}
+
+func targetForSpec(e healthReader, spec json.RawMessage, replicas int) rolloutTarget {
+	if !isGlobalSpec(spec) {
+		return replicatedTarget(replicas)
+	}
+	return rolloutTarget{
+		global: true,
+		desired: func(ctx context.Context) (int, error) {
+			if dr, ok := e.(desiredReader); ok {
+				return dr.DesiredTasks(ctx, spec)
+			}
+			lister, ok := e.(nodeLister)
+			if !ok {
+				return 0, errNodesUnavailable
+			}
+			nodes, err := lister.Nodes(ctx)
+			if err != nil {
+				return 0, err
+			}
+			return desiredTasks(ctx, spec, nodes)
+		},
+	}
+}
+
+func (t rolloutTarget) count(ctx context.Context) (int, error) {
+	if !t.global {
+		return t.replicas, nil
+	}
+	n, err := t.desired(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if n <= 0 {
+		return 0, errNoEligibleGlobalNodes
+	}
+	return n, nil
+}
+
 func healthyOnce(ctx context.Context, e healthReader, id, generation string, replicas int, uptime time.Duration) error {
+	return healthyOnceTarget(ctx, e, id, generation, replicatedTarget(replicas), uptime)
+}
+
+func healthyOnceTarget(ctx context.Context, e healthReader, id, generation string, target rolloutTarget, uptime time.Duration) error {
+	want, err := target.count(ctx)
+	if err != nil {
+		return err
+	}
 	tasks, err := e.ServiceTasks(ctx, id)
 	if err != nil || ctx.Err() != nil {
 		return errors.New("task inspection failed")
 	}
-	_, err = healthyIn(ctx, e, tasks, id, generation, replicas, uptime, time.Now())
-	return err
+	ready, _ := readyTasks(ctx, e, tasks, taskMatch{serviceID: id, generation: generation}, target.global, uptime, time.Now())
+	if ready < want || ctx.Err() != nil {
+		return errors.New("service generation is not healthy")
+	}
+	return nil
 }
 
-func healthyIn(ctx context.Context, e healthReader, tasks []engine.ServiceTask, id, generation string, replicas int, uptime time.Duration, now time.Time) (next time.Time, err error) {
-	slots, next := readySlots(ctx, e, tasks, taskMatch{serviceID: id, generation: generation}, uptime, now)
-	if !slotsCover(slots, replicas) || ctx.Err() != nil {
-		return next, errors.New("service generation is not healthy")
+func readyTasks(ctx context.Context, e healthReader, tasks []engine.ServiceTask, match taskMatch, global bool, uptime time.Duration, now time.Time) (int, time.Time) {
+	if !global {
+		slots, next := readySlots(ctx, e, tasks, match, uptime, now)
+		return len(slots), next
 	}
-	return time.Time{}, nil
+	nodes := make(map[string]bool)
+	var next time.Time
+	for _, t := range tasks {
+		if !match.matches(t) {
+			continue
+		}
+		ready, eligible := taskReady(ctx, e, t, true, uptime, now)
+		if ctx.Err() != nil {
+			break
+		}
+		if ready {
+			nodes[t.NodeID] = true
+		} else if !eligible.IsZero() && (next.IsZero() || eligible.Before(next)) {
+			next = eligible
+		}
+	}
+	return len(nodes), next
 }
 
 func readySlots(ctx context.Context, e healthReader, tasks []engine.ServiceTask, match taskMatch, uptime time.Duration, now time.Time) (map[uint64]bool, time.Time) {
@@ -286,7 +370,7 @@ func readySlots(ctx context.Context, e healthReader, tasks []engine.ServiceTask,
 		if !match.matches(t) {
 			continue
 		}
-		ready, eligible := taskReady(ctx, e, t, uptime, now)
+		ready, eligible := taskReady(ctx, e, t, false, uptime, now)
 		if ctx.Err() != nil {
 			break
 		}
@@ -299,8 +383,15 @@ func readySlots(ctx context.Context, e healthReader, tasks []engine.ServiceTask,
 	return slots, next
 }
 
-func taskReady(ctx context.Context, e healthReader, t engine.ServiceTask, uptime time.Duration, now time.Time) (ready bool, next time.Time) {
-	if t.DesiredState != "running" || t.State != "running" || t.Slot == 0 || t.ContainerID == "" {
+func taskReady(ctx context.Context, e healthReader, t engine.ServiceTask, global bool, uptime time.Duration, now time.Time) (ready bool, next time.Time) {
+	if t.DesiredState != "running" || t.State != "running" || t.ContainerID == "" {
+		return false, time.Time{}
+	}
+	if global {
+		if t.NodeID == "" {
+			return false, time.Time{}
+		}
+	} else if t.Slot == 0 {
 		return false, time.Time{}
 	}
 	if uptime == 0 {
@@ -343,9 +434,15 @@ func waitHealthy(ctx context.Context, e healthReader, id, generation string, rep
 	return waitHealthyTasks(ctx, e, taskMatch{serviceID: id, generation: generation}, replicas, budget, timing)
 }
 
-// waitHealthyTasks renews startup time on a new high count of healthy slots. The hold ends only after a fresh healthy
-// poll begun at or after its boundary. Losing coverage returns the wait to the last startup cutoff.
 func waitHealthyTasks(ctx context.Context, e healthReader, match taskMatch, replicas int, budget startBudget, timing rolloutTiming) (time.Time, error) {
+	return waitHealthyTarget(ctx, e, match, replicatedTarget(replicas), budget, timing)
+}
+
+// waitHealthyTarget renews startup time on a new high count of healthy tasks (slots for replicated, nodes for global).
+// For a global service the desired count is re-read on every poll (plan R-C3) and 0 eligible matching nodes fails
+// immediately with errNoEligibleGlobalNodes. The hold ends only after a fresh healthy poll begun at or after its
+// boundary. Losing coverage returns the wait to the last startup cutoff.
+func waitHealthyTarget(ctx context.Context, e healthReader, match taskMatch, target rolloutTarget, budget startBudget, timing rolloutTiming) (time.Time, error) {
 	pace := newPacer(e, serviceEvents(match.serviceID))
 	defer pace.close()
 	readCutoff := timing.cutoff
@@ -390,25 +487,36 @@ func waitHealthyTasks(ctx context.Context, e healthReader, match taskMatch, repl
 			if readCtx.Err() != nil {
 				return time.Time{}, expired
 			}
-			slots, eligible := readySlots(readCtx, e, tasks, match, budget.uptime, pollStarted)
+			want, derr := target.count(readCtx)
 			if readCtx.Err() != nil {
 				return time.Time{}, expired
 			}
-			if timing.window > 0 && len(slots) > best {
-				best = len(slots)
-				timing.cutoff = time.Now().Add(timing.window)
+			if errors.Is(derr, errNoEligibleGlobalNodes) || errors.Is(derr, errNodesUnavailable) || errors.Is(derr, errUnsupportedServiceMode) {
+				return time.Time{}, derr
 			}
-			if slotsCover(slots, replicas) {
-				if healthySince.IsZero() {
-					healthySince = time.Now()
-				}
-				if timing.hold == 0 || !pollStarted.Before(healthySince.Add(timing.hold)) {
-					deadline, _ := readCtx.Deadline()
-					return deadline, nil
-				}
-			} else {
+			if derr != nil {
 				healthySince = time.Time{}
-				next = eligible
+			} else {
+				ready, eligible := readyTasks(readCtx, e, tasks, match, target.global, budget.uptime, pollStarted)
+				if readCtx.Err() != nil {
+					return time.Time{}, expired
+				}
+				if timing.window > 0 && ready > best {
+					best = ready
+					timing.cutoff = time.Now().Add(timing.window)
+				}
+				if ready >= want {
+					if healthySince.IsZero() {
+						healthySince = time.Now()
+					}
+					if timing.hold == 0 || !pollStarted.Before(healthySince.Add(timing.hold)) {
+						deadline, _ := readCtx.Deadline()
+						return deadline, nil
+					}
+				} else {
+					healthySince = time.Time{}
+					next = eligible
+				}
 			}
 		} else {
 			healthySince = time.Time{}
@@ -516,7 +624,7 @@ func createRole(ctx context.Context, j journal, e rolloutEngine, op string, i st
 		return "", err
 	}
 	stopStartup()
-	deadline, err := waitHealthy(ctx, e, live.ID, i.Generation, replicas, budget, timing)
+	deadline, err := waitHealthyTarget(ctx, e, taskMatch{serviceID: live.ID, generation: i.Generation}, targetForSpec(e, i.Desired, replicas), budget, timing)
 	if err != nil {
 		return "", withRole(err, i.Role)
 	}
@@ -569,7 +677,7 @@ func updateRole(ctx context.Context, j journal, e rolloutEngine, op string, i st
 		return err
 	}
 	stopStartup()
-	if _, err = waitHealthy(ctx, e, live.ID, i.Generation, replicas, budget, timing); err != nil {
+	if _, err = waitHealthyTarget(ctx, e, taskMatch{serviceID: live.ID, generation: i.Generation}, targetForSpec(e, i.Desired, replicas), budget, timing); err != nil {
 		return withRole(err, i.Role)
 	}
 	// Add each duration separately so a long configured drain cannot overflow when the grace is added.
@@ -720,30 +828,57 @@ func updateHasTasks(before json.RawMessage) bool {
 }
 
 func healthyImageOnce(ctx context.Context, e healthReader, id, image string, replicas int) error {
+	return healthyImageOnceTarget(ctx, e, id, image, replicatedTarget(replicas))
+}
+
+func healthyImageOnceTarget(ctx context.Context, e healthReader, id, image string, target rolloutTarget) error {
+	want, err := target.count(ctx)
+	if err != nil {
+		return err
+	}
 	tasks, err := e.ServiceTasks(ctx, id)
 	if err != nil {
 		return errors.New("task inspection failed")
 	}
-	slots := map[uint64]bool{}
-	for _, t := range tasks {
-		if t.ServiceID == id && t.DesiredState == "running" && t.State == "running" && t.Image == image && t.ContainerID != "" && t.Slot > 0 {
-			h, e := e.TaskHealth(ctx, t)
-			if e == nil && h == "healthy" {
-				slots[t.Slot] = true
+	now := time.Now()
+	ready := 0
+	if target.global {
+		nodes := map[string]bool{}
+		for _, t := range tasks {
+			if t.ServiceID == id && t.Image == image {
+				if ok, _ := taskReady(ctx, e, t, true, 0, now); ok {
+					nodes[t.NodeID] = true
+				}
 			}
 		}
+		ready = len(nodes)
+	} else {
+		slots := map[uint64]bool{}
+		for _, t := range tasks {
+			if t.ServiceID == id && t.Image == image {
+				if ok, _ := taskReady(ctx, e, t, false, 0, now); ok {
+					slots[t.Slot] = true
+				}
+			}
+		}
+		ready = len(slots)
 	}
-	if !slotsCover(slots, replicas) {
+	if ready < want {
 		return errors.New("predecessor image is not healthy")
 	}
 	return nil
 }
-func waitImageHealthy(ctx context.Context, e healthReader, id, image string, replicas int) error {
+
+func waitImageHealthyTarget(ctx context.Context, e healthReader, id, image string, target rolloutTarget) error {
 	pace := newPacer(e, serviceEvents(id))
 	defer pace.close()
 	for {
-		if healthyImageOnce(ctx, e, id, image, replicas) == nil {
+		err := healthyImageOnceTarget(ctx, e, id, image, target)
+		if err == nil {
 			return nil
+		}
+		if errors.Is(err, errNoEligibleGlobalNodes) || errors.Is(err, errNodesUnavailable) || errors.Is(err, errUnsupportedServiceMode) {
+			return err
 		}
 		if !pace.wait(ctx) {
 			return errors.New("predecessor health deadline exceeded")

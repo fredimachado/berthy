@@ -253,7 +253,7 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 					d.outcome.Err = "prior image is not pinned"
 					return false
 				}
-				if healthyImageOnce(ctx, c.rollout(), live.ID, previous.TaskTemplate.ContainerSpec.Image, priorDesired) != nil {
+				if healthyImageOnceTarget(ctx, c.rollout(), live.ID, previous.TaskTemplate.ContainerSpec.Image, targetForSpec(c.rollout(), live.Spec, priorDesired)) != nil {
 					d.outcome.Err = "prior service health cannot be verified"
 					return false
 				}

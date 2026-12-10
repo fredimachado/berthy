@@ -447,7 +447,7 @@ func (c *Controller) Wait(ctx context.Context, app, role string) error {
 		if err != nil {
 			return err
 		}
-		if desired == 0 {
+		if !isGlobalSpec(live.Spec) && desired == 0 {
 			// A role stopped by scale --replicas 0 has no replicas to wait for; it is ready at once.
 			continue
 		}
@@ -458,7 +458,7 @@ func (c *Controller) Wait(ctx context.Context, app, role string) error {
 		if err != nil {
 			return err
 		}
-		if _, err = waitHealthyTasks(ctx, c.rollout(), match, desired, startBudget{uptime: uptime}, rolloutTiming{}); err != nil {
+		if _, err = waitHealthyTarget(ctx, c.rollout(), match, targetForSpec(c.rollout(), live.Spec, desired), startBudget{uptime: uptime}, rolloutTiming{}); err != nil {
 			return err
 		}
 	}
@@ -875,7 +875,7 @@ func (c *Controller) execTarget(ctx context.Context, req Request) (execTarget, e
 			match.generation != "" && container.Labels["kedgr.operation"] != match.generation {
 			continue
 		}
-		if ready, _ := taskReady(ctx, c.rollout(), task, uptime, now); ready {
+		if ready, _ := taskReady(ctx, c.rollout(), task, isGlobalSpec(live.Spec), uptime, now); ready {
 			return execTarget{container: task.ContainerID, name: b.Name, host: h}, nil
 		}
 	}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"kedgr/internal/api"
 	"kedgr/internal/cloudflare"
@@ -848,6 +849,7 @@ func (c *Controller) serviceReplicas(ctx context.Context, b state.Binding) (int,
 			ContainerSpec struct{ Labels map[string]string }
 		}
 	}
+	global := isGlobalSpec(live.Spec)
 	desired, err := c.serviceDesiredTasks(ctx, live.Spec)
 	if json.Unmarshal(live.Spec, &spec) != nil || err != nil {
 		return 0, 0, errors.New("invalid bound service")
@@ -857,16 +859,8 @@ func (c *Controller) serviceReplicas(ctx context.Context, b state.Binding) (int,
 	if err != nil {
 		return 0, 0, errors.New("task inspection failed")
 	}
-	slots := map[uint64]bool{}
-	for _, t := range tasks {
-		if t.ServiceID != live.ID || t.DesiredState != "running" || t.State != "running" || t.Labels["kedgr.operation"] != generation || t.Slot == 0 || t.ContainerID == "" {
-			continue
-		}
-		if health, err := c.taskHealth(ctx, t); err == nil && health == "healthy" {
-			slots[t.Slot] = true
-		}
-	}
-	return len(slots), desired, nil
+	running, _ := readyTasks(ctx, c.rollout(), tasks, taskMatch{serviceID: live.ID, generation: generation}, global, 0, time.Now())
+	return running, desired, nil
 }
 
 // TunnelHealth reports whether managed ingress is configured and, if it is, the tunnel's status as Cloudflare reports

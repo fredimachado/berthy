@@ -355,8 +355,12 @@ func (c *Controller) imageWorkloads(ctx context.Context, name string, app manife
 		if json.Unmarshal(live.Spec, &v) != nil || err != nil {
 			return errNotRunning
 		}
-		if replicas == 0 {
+		global := isGlobalSpec(live.Spec)
+		if !global && replicas == 0 {
 			continue
+		}
+		if global && replicas == 0 {
+			return errNotRunning
 		}
 		uptime, err := appliedRoleUptime(app, b.Role, live.Spec)
 		if err != nil {
@@ -370,7 +374,7 @@ func (c *Controller) imageWorkloads(ctx context.Context, name string, app manife
 		if err != nil {
 			return errNotRunning
 		}
-		if slots, _ := readySlots(ctx, c.rollout(), tasks, match, uptime, time.Now()); !slotsCover(slots, replicas) {
+		if ready, _ := readyTasks(ctx, c.rollout(), tasks, match, global, uptime, time.Now()); ready < replicas {
 			return errNotRunning
 		}
 	}

@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -674,12 +675,31 @@ func (c *Controller) taskHealth(ctx context.Context, t engine.ServiceTask) (stri
 	return c.rollout().TaskHealth(ctx, t)
 }
 
-// rollout is what a rollout wait reads: the cluster's services and tasks, and each task's health on its own server.
-func (c *Controller) rollout() rolloutView { return rolloutView{Engine: c.engine(), hosts: c.hosts()} }
+// rollout is what a rollout wait reads: the cluster's services and tasks, each task's health on its own server, and
+// fresh global desired counts.
+func (c *Controller) rollout() rolloutView {
+	return rolloutView{Engine: c.engine(), hosts: c.hosts(), desired: c.serviceDesiredTasks}
+}
 
 type rolloutView struct {
 	Engine
-	hosts Hosts
+	hosts   Hosts
+	desired func(context.Context, json.RawMessage) (int, error)
+}
+
+func (v rolloutView) DesiredTasks(ctx context.Context, spec json.RawMessage) (int, error) {
+	if v.desired != nil {
+		return v.desired(ctx, spec)
+	}
+	lister, ok := v.Engine.(nodeLister)
+	if !ok {
+		return 0, errNodesUnavailable
+	}
+	nodes, err := lister.Nodes(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return desiredTasks(ctx, spec, nodes)
 }
 
 func (v rolloutView) TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error) {

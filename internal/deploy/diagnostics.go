@@ -327,22 +327,32 @@ func (c *Controller) captureRole(ctx context.Context, opID string, intent state.
 		return unavailable("tasks unavailable"), false
 	}
 	var mine []engine.ServiceTask
-	ready := make(map[uint64]bool)
+	global := isGlobalSpec(intent.Desired)
+	readySlots := make(map[uint64]bool)
+	readyNodes := make(map[string]bool)
 	now := time.Now()
 	for _, t := range tasks {
 		if t.ServiceID != serviceID || t.Labels["kedgr.operation"] != opID {
 			continue
 		}
 		if uptime > 0 {
-			if qualifies, _ := taskReady(ctx, c.rollout(), t, uptime, now); qualifies {
-				ready[t.Slot] = true
+			if qualifies, _ := taskReady(ctx, c.rollout(), t, global, uptime, now); qualifies {
+				if global {
+					readyNodes[t.NodeID] = true
+				} else {
+					readySlots[t.Slot] = true
+				}
 				continue
 			}
 		}
 		mine = append(mine, t)
 	}
+	readyCount := len(readySlots)
+	if global {
+		readyCount = len(readyNodes)
+	}
 	desired, err := c.serviceDesiredTasks(callCtx, intent.Desired)
-	covered := len(ready) > 0 && err == nil && desired > 0 && slotsCover(ready, desired)
+	covered := readyCount > 0 && err == nil && desired > 0 && readyCount >= desired
 	sort.SliceStable(mine, func(i, j int) bool {
 		if !mine[i].Timestamp.Equal(mine[j].Timestamp) {
 			return mine[i].Timestamp.After(mine[j].Timestamp)
@@ -719,7 +729,7 @@ func rolloutFallback(cause error) string {
 	if errors.As(cause, &gaveUp) {
 		return fmt.Sprintf("role %s: gave up after %d failed starts", printable(gaveUp.Role, 64), gaveUp.Limit)
 	}
-	for _, known := range []error{errServiceInspectBeforeUpdate, errServiceChangedBeforeUpdate, errPreviousUpdateUnsettled, errServiceUpdateUncertain} {
+	for _, known := range []error{errServiceInspectBeforeUpdate, errServiceChangedBeforeUpdate, errPreviousUpdateUnsettled, errServiceUpdateUncertain, errNoEligibleGlobalNodes} {
 		if errors.Is(cause, known) {
 			return known.Error()
 		}

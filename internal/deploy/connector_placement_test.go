@@ -4,11 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 func placedIngressManifest(t *testing.T, serversJSON, cloudflareExtra string) manifest.Manifest {
@@ -322,5 +327,245 @@ func TestDesiredTasksCountsEligibleMatchingNodes(t *testing.T) {
 		if _, err := desiredTasks(ctx, json.RawMessage(bad), nodes); err == nil || err.Error() != "unsupported service mode" {
 			t.Errorf("spec %s: err = %v, want unsupported service mode", bad, err)
 		}
+	}
+}
+
+type globalRolloutFake struct {
+	*eventedHealth
+	mu    sync.Mutex
+	spec  json.RawMessage
+	nodes []engine.Node
+	tasks []engine.ServiceTask
+}
+
+func (f *globalRolloutFake) InspectService(_ context.Context, name string) (engine.ServiceSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.spec == nil {
+		return engine.ServiceSnapshot{}, &engine.StatusError{Code: 404}
+	}
+	return engine.ServiceSnapshot{ID: "svc-global", Version: 1, Spec: append(json.RawMessage(nil), f.spec...)}, nil
+}
+
+func (f *globalRolloutFake) CreateService(_ context.Context, spec json.RawMessage, _ *engine.RegistryAuth) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.spec = append(json.RawMessage(nil), spec...)
+	return "svc-global", nil
+}
+
+func (f *globalRolloutFake) UpdateService(_ context.Context, _ string, _ uint64, spec json.RawMessage, _ *engine.RegistryAuth) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.spec = append(json.RawMessage(nil), spec...)
+	return nil
+}
+
+func (f *globalRolloutFake) DeleteService(context.Context, string) error { return nil }
+
+func (f *globalRolloutFake) ServiceTasks(context.Context, string) ([]engine.ServiceTask, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.polls.Add(1)
+	return append([]engine.ServiceTask(nil), f.tasks...), nil
+}
+
+func (f *globalRolloutFake) TaskHealth(context.Context, engine.ServiceTask) (string, error) {
+	return "healthy", nil
+}
+
+func (f *globalRolloutFake) Nodes(context.Context) ([]engine.Node, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]engine.Node(nil), f.nodes...), nil
+}
+
+func globalTask(id, nodeID, generation string) engine.ServiceTask {
+	return engine.ServiceTask{
+		ID:           id,
+		ServiceID:    "svc-global",
+		NodeID:       nodeID,
+		ContainerID:  "c-" + id,
+		State:        "running",
+		DesiredState: "running",
+		Slot:         0,
+		Labels:       map[string]string{"kedgr.operation": generation},
+	}
+}
+
+// A global service rollout counts healthy Slot==0 tasks per NodeID against the live eligible matching node count read
+// on every poll: one healthy node waits for the second, two healthy tasks on the same node count once, a newly joined
+// matching node raises the target before rollout finishes, and zero eligible matching nodes fails immediately instead
+// of reporting rolled out.
+func TestRolloutOfAGlobalServiceWaitsForEachNode(t *testing.T) {
+	globalSpec := json.RawMessage(`{"Name":"demo-test-ingress-connector","Mode":{"Global":{}},"TaskTemplate":{"ContainerSpec":{"Image":"cloudflare/cloudflared@sha256:` + strings.Repeat("c", 64) + `"},"Placement":{"Constraints":["node.labels.tier==edge"]}}}`)
+
+	t.Run("waits per node and re-reads nodes", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := &globalRolloutFake{
+				eventedHealth: newEventedHealth(),
+				nodes: []engine.Node{
+					{ID: "n1", State: "ready", Availability: "active", Labels: map[string]string{"tier": "edge"}},
+					{ID: "n2", State: "ready", Availability: "active", Labels: map[string]string{"tier": "edge"}},
+				},
+				tasks: []engine.ServiceTask{globalTask("t1", "n1", "op")},
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := goWait(t, ctx, func(ctx context.Context) error {
+				_, err := createRole(ctx, &journalFake{}, f, "op", state.Intent{Kind: "create", Role: "connector", Name: "demo-test-ingress-connector", Generation: "op", Desired: globalSpec}, nil, 1, startBudget{limit: 3}, rolloutTiming{})
+				return err
+			})
+			synctest.Wait()
+			select {
+			case err := <-done:
+				t.Fatalf("finished with only 1 of 2 nodes healthy: %v", err)
+			default:
+			}
+
+			// A second healthy task on the same node n1 still counts as 1 node.
+			f.mu.Lock()
+			f.tasks = append(f.tasks, globalTask("t1b", "n1", "op"))
+			f.mu.Unlock()
+			f.send(healthStatus("svc-global"))
+			synctest.Wait()
+			select {
+			case err := <-done:
+				t.Fatalf("two healthy tasks on the same node satisfied 2-node rollout: %v", err)
+			default:
+			}
+
+			// A third eligible matching node joins before n2 becomes healthy: desired rises to 3 (R-C3).
+			f.mu.Lock()
+			f.nodes = append(f.nodes, engine.Node{ID: "n3", State: "ready", Availability: "active", Labels: map[string]string{"tier": "edge"}})
+			f.tasks = append(f.tasks, globalTask("t2", "n2", "op"))
+			f.mu.Unlock()
+			f.send(healthStatus("svc-global"))
+			synctest.Wait()
+			select {
+			case err := <-done:
+				t.Fatalf("finished at 2 healthy nodes after 3rd node joined: %v", err)
+			default:
+			}
+
+			// Once n3 is also healthy, all 3 nodes are covered and the rollout succeeds.
+			f.mu.Lock()
+			f.tasks = append(f.tasks, globalTask("t3", "n3", "op"))
+			f.mu.Unlock()
+			f.send(healthStatus("svc-global"))
+			synctest.Wait()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("rollout failed once all nodes healthy: %v", err)
+				}
+			case <-time.After(testWait):
+				t.Fatal("rollout did not finish once all nodes were healthy")
+			}
+		})
+	})
+
+	t.Run("zero matching nodes fails closed", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := &globalRolloutFake{
+				eventedHealth: newEventedHealth(),
+				nodes: []engine.Node{
+					{ID: "n1", State: "ready", Availability: "active", Labels: map[string]string{"tier": "edge"}},
+				},
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := goWait(t, ctx, func(ctx context.Context) error {
+				_, err := createRole(ctx, &journalFake{}, f, "op", state.Intent{Kind: "create", Role: "connector", Name: "demo-test-ingress-connector", Generation: "op", Desired: globalSpec}, nil, 1, startBudget{limit: 3}, rolloutTiming{})
+				return err
+			})
+			synctest.Wait()
+			select {
+			case err := <-done:
+				t.Fatalf("ended before node drained: %v", err)
+			default:
+			}
+
+			// Drain the only matching node mid-rollout: desired drops to 0 and rollout must fail, never succeed.
+			f.mu.Lock()
+			f.nodes[0].Availability = "drain"
+			f.mu.Unlock()
+			f.send(healthStatus("svc-global"))
+			synctest.Wait()
+			select {
+			case err := <-done:
+				if err == nil || !errors.Is(err, errNoEligibleGlobalNodes) {
+					t.Fatalf("zero-node rollout err = %v, want %v", err, errNoEligibleGlobalNodes)
+				}
+			case <-time.After(testWait):
+				t.Fatal("zero-node global rollout did not fail")
+			}
+		})
+	})
+}
+
+type globalStatusEngine struct {
+	Engine
+	spec  json.RawMessage
+	nodes []engine.Node
+	tasks []engine.ServiceTask
+}
+
+func (e *globalStatusEngine) InspectService(_ context.Context, name string) (engine.ServiceSnapshot, error) {
+	return engine.ServiceSnapshot{ID: "conn-global-id", Version: 1, Spec: e.spec}, nil
+}
+
+func (e *globalStatusEngine) ServiceTasks(context.Context, string) ([]engine.ServiceTask, error) {
+	return append([]engine.ServiceTask(nil), e.tasks...), nil
+}
+
+func (e *globalStatusEngine) Nodes(context.Context) ([]engine.Node, error) {
+	return append([]engine.Node(nil), e.nodes...), nil
+}
+
+// IngressStatus reports Running 2 of 2 for a global connector running healthy Slot==0 tasks on two nodes, and counts
+// duplicate healthy tasks on the same node only once.
+func TestIngressStatusOfAGlobalConnector(t *testing.T) {
+	f := newIngressFixture(t)
+	ctx := context.Background()
+	seedDeployed(t, f.store, "api", apiBinding())
+	f.applyIngress("apply-1", ingressManifest(t, ""))
+
+	binding := state.Binding{App: manifest.ConnectorAppName, Role: "connector", Name: "demo-test-ingress-connector", ServiceID: "conn-global-id"}
+	seedDeployed(t, f.store, manifest.ConnectorAppName, binding)
+
+	gen := "op-global"
+	spec := json.RawMessage(`{"Name":"demo-test-ingress-connector","Mode":{"Global":{}},"TaskTemplate":{"ContainerSpec":{"Labels":{"kedgr.operation":"` + gen + `"}},"Placement":{"Constraints":["node.labels.tier==edge"]}}}`)
+	eng := &globalStatusEngine{
+		Engine: f.docker,
+		spec:   spec,
+		nodes: []engine.Node{
+			{ID: "n1", State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": "a", "tier": "edge"}},
+			{ID: "n2", State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": "b", "tier": "edge"}},
+		},
+		tasks: []engine.ServiceTask{
+			{ID: "t1", ServiceID: "conn-global-id", NodeID: "n1", ContainerID: "c1", State: "running", DesiredState: "running", Slot: 0, Labels: map[string]string{"kedgr.operation": gen}},
+			{ID: "t2", ServiceID: "conn-global-id", NodeID: "n2", ContainerID: "c2", State: "running", DesiredState: "running", Slot: 0, Labels: map[string]string{"kedgr.operation": gen}},
+		},
+	}
+	hosts := twoServers{a: &serverHost{name: "a", health: "healthy"}, b: &serverHost{name: "b", health: "healthy"}}
+	f.ctrl.Engine, f.ctrl.Hosts = eng, hosts
+
+	status, err := f.ctrl.IngressStatus(ctx)
+	if err != nil || len(status.Connector) != 1 || status.Connector[0].Running != 2 || status.Connector[0].Desired != 2 {
+		t.Fatalf("connector = %+v, err = %v; want Running 2 of 2", status.Connector, err)
+	}
+	if hosts.a.callList() == "" || hosts.b.callList() == "" {
+		t.Fatalf("expected health checks on both servers, got a=%q b=%q", hosts.a.callList(), hosts.b.callList())
+	}
+
+	// Two healthy tasks on the same node count once (1 of 2).
+	eng.tasks = []engine.ServiceTask{
+		{ID: "t1", ServiceID: "conn-global-id", NodeID: "n1", ContainerID: "c1", State: "running", DesiredState: "running", Slot: 0, Labels: map[string]string{"kedgr.operation": gen}},
+		{ID: "t1b", ServiceID: "conn-global-id", NodeID: "n1", ContainerID: "c1b", State: "running", DesiredState: "running", Slot: 0, Labels: map[string]string{"kedgr.operation": gen}},
+	}
+	status, err = f.ctrl.IngressStatus(ctx)
+	if err != nil || len(status.Connector) != 1 || status.Connector[0].Running != 1 || status.Connector[0].Desired != 2 {
+		t.Fatalf("duplicate-node connector = %+v, err = %v; want Running 1 of 2", status.Connector, err)
 	}
 }

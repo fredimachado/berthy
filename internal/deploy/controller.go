@@ -1049,7 +1049,10 @@ func (c *Controller) verifyRollout(ctx context.Context, intents []state.Intent, 
 		if err != nil {
 			return err
 		}
-		if err = healthyOnce(ctx, c.rollout(), live.ID, i.Generation, desired, uptime); err != nil {
+		if err = healthyOnceTarget(ctx, c.rollout(), live.ID, i.Generation, targetForSpec(c.rollout(), live.Spec, desired), uptime); err != nil {
+			if errors.Is(err, errNoEligibleGlobalNodes) {
+				return finalRolloutFailure(err.Error())
+			}
 			return finalRolloutFailure("final health verification failed")
 		}
 		if err = waitDrain(ctx, c.rollout(), live.ID, i.Generation); err != nil {
