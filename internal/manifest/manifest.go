@@ -73,8 +73,11 @@ type Manifest struct {
 }
 
 type Server struct {
-	SSH     string `json:"ssh" yaml:"ssh"`
-	Address string `json:"address,omitempty" yaml:"address,omitempty"` // optional: the server's private or VPN IP
+	SSH     string            `json:"ssh" yaml:"ssh"`
+	Address string            `json:"address,omitempty" yaml:"address,omitempty"` // optional with one server, required with several: the server's private or VPN IP
+	Agent   bool              `json:"agent,omitempty" yaml:"agent,omitempty"`
+	Manager bool              `json:"manager,omitempty" yaml:"manager,omitempty"`
+	Labels  map[string]string `json:"labels,omitempty" yaml:"labels,omitempty"`
 }
 
 type Ingress struct {

@@ -469,8 +469,8 @@ func setupSettings(dir, env, project, network string, protected bool, m *manifes
 	return setupFrom{project: project, network: network, protected: protected}, nil
 }
 
-// setupDestination picks the server entry from the manifest's servers, and its key: the one named by --server, or the only
-// one. m is nil when the directory has no manifest.
+// setupDestination picks the server entry from the manifest's servers, and its key: the one named by --server, the only
+// one, or the agent: true entry when several are listed. m is nil when the directory has no manifest.
 func setupDestination(m *manifest.Manifest, env, name string, named bool) (string, manifest.Server, error) {
 	var servers map[string]manifest.Server
 	if m != nil {
@@ -493,6 +493,19 @@ func setupDestination(m *manifest.Manifest, env, name string, named bool) (strin
 		return "", manifest.Server{}, fmt.Errorf("setup needs --host USER@SERVER, a server in the manifest, or --local")
 	case 1:
 		return names[0], servers[names[0]], nil
+	}
+	var agentName string
+	for _, n := range names {
+		if servers[n].Agent {
+			if agentName != "" {
+				agentName = ""
+				break
+			}
+			agentName = n
+		}
+	}
+	if agentName != "" {
+		return agentName, servers[agentName], nil
 	}
 	return "", manifest.Server{}, fmt.Errorf("the manifest of %s lists servers %s: pass --server NAME", env, joined)
 }

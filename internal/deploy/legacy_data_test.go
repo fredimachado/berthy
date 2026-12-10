@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,7 +49,8 @@ func TestARollbackReturnsToAReleaseFromBeforeTheDataRules(t *testing.T) {
 	admin := Actor{ID: "admin", Admin: true}
 	const appData = "an app with data must name its server when the manifest lists several servers"
 	deploy := Request{DeployRequest: api.DeployRequest{App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: legacyDataManifest()}}
-	if _, err := c.Plan(ctx, admin, deploy); err == nil || !strings.Contains(err.Error(), appData) {
+	var ps manifest.Problems
+	if _, err := c.Plan(ctx, admin, deploy); !errors.As(err, &ps) || !slices.ContainsFunc(ps, func(p manifest.Problem) bool { return strings.Contains(p.Message, appData) }) {
 		t.Fatalf("deploy plan: %v, want the data problem", err)
 	}
 	if _, err := c.Plan(ctx, admin, Request{DeployRequest: api.DeployRequest{App: "web", Kind: "rollback"}}); err != nil {

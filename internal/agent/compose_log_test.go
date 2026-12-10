@@ -115,7 +115,7 @@ func placedStackManifest() manifest.Manifest {
 	app := m.Apps["stack"]
 	app.Placement = &manifest.Placement{Server: &b}
 	m.Apps["stack"] = app
-	m.Servers = map[string]manifest.Server{"a": {SSH: "ops@a"}, "b": {SSH: "ops@b"}}
+	m.Servers = map[string]manifest.Server{"a": {SSH: "ops@a", Address: "10.0.0.5", Agent: true}, "b": {SSH: "ops@b", Address: "10.0.0.6"}}
 	return m
 }
 

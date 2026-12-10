@@ -13,8 +13,11 @@ network: demo
 servers:
   a:
     ssh: ops@10.0.0.5
+    address: 10.0.0.5
+    agent: true
   b:
     ssh: ops@10.0.0.6
+    address: 10.0.0.6
 `
 
 // decodePlacement decodes placementBase followed by body, which holds apps and, when it needs one, ingress.

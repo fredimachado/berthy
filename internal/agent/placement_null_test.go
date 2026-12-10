@@ -8,7 +8,7 @@ func TestAdmissionRefusesANullPlacementSelector(t *testing.T) {
 	const invalid = `{"code":"bad_request","message":"invalid request"}` + "\n"
 	body := func(placement string, dryRun bool) string {
 		return `{"request_id":"req-1","app":"api","version":"` + apDigest + `","dry_run":` + map[bool]string{true: "true", false: "false"}[dryRun] +
-			`,"manifest":{"project":"demo","network":"overlay","servers":{"test":{"ssh":"ops@10.0.0.5"},"b":{"ssh":"ops@10.0.0.6"}},` +
+			`,"manifest":{"project":"demo","network":"overlay","servers":{"test":{"ssh":"ops@10.0.0.5","address":"10.0.0.5","agent":true},"b":{"ssh":"ops@10.0.0.6","address":"10.0.0.6"}},` +
 			`"apps":{"api":{"kind":"image","image":"ghcr.io/acme/api","placement":` + placement + `,"roles":{"web":{}}}}}}`
 	}
 	for name, placement := range map[string]string{

@@ -146,7 +146,7 @@ func composedOn(ctrl *deploy.Controller) []string {
 
 // placedBackupManifest is backupManifest with servers a and b, the Compose app files and api's web role placed on b.
 func placedBackupManifest(endpoint string) string {
-	m := strings.Replace(backupManifest(endpoint), `"project":"demo",`, `"project":"demo","servers":{"a":{"ssh":"ops@a"},"b":{"ssh":"ops@b"}},`, 1)
+	m := strings.Replace(backupManifest(endpoint), `"project":"demo",`, `"project":"demo","servers":{"a":{"ssh":"ops@a","address":"10.0.0.5","agent":true},"b":{"ssh":"ops@b","address":"10.0.0.6"}},`, 1)
 	m = strings.Replace(m, `"roles":{"web":{"volumes":["uploads:/data","cache:/cache:ro"]}}`, `"roles":{"web":{"placement":{"server":"b"},"volumes":["uploads:/data","cache:/cache:ro"]}}`, 1)
 	return strings.Replace(m, `"files":{"kind":"compose","file":"files/compose.yaml"}`, `"files":{"kind":"compose","file":"files/compose.yaml","placement":{"server":"b"}}`, 1)
 }

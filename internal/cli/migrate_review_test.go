@@ -78,9 +78,12 @@ func manifestWithServers(t *testing.T, servers ...string) string {
 	t.Helper()
 	dir := projectDir(t)
 	text := ""
-	for _, s := range servers {
+	for i, s := range servers {
 		f := strings.Fields(s)
 		text += "  " + f[0] + ":\n    ssh: " + f[1] + "\n    address: " + f[2] + "\n"
+		if len(servers) > 1 && i == 0 {
+			text += "    agent: true\n"
+		}
 	}
 	if text != "" {
 		data, err := os.ReadFile(filepath.Join(dir, "kedgr.yml"))

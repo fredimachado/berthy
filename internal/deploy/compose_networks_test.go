@@ -134,7 +134,7 @@ func TestComposeNetworksAreReadOnTheAppsServer(t *testing.T) {
 	app := m.Apps["db"]
 	app.Placement = onServer("b")
 	m.Apps["db"] = app
-	m.Servers = map[string]manifest.Server{"a": {SSH: "ops@a"}, "b": {SSH: "ops@b"}}
+	m.Servers = map[string]manifest.Server{"a": {SSH: "ops@a", Address: "10.0.0.5", Agent: true}, "b": {SSH: "ops@b", Address: "10.0.0.6"}}
 	if _, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, composeReq("net", composeFileOne, m)); err != nil {
 		t.Fatalf("plan: %v", err)
 	}

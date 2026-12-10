@@ -152,6 +152,9 @@ servers:
   pg:
     ssh: ops@deploy.example.com
     address: 10.0.0.5
+    agent: true
+    labels:
+      tier: db
 min_version: 0.9.0
 timezone: Europe/Lisbon
 registries:
@@ -344,9 +347,11 @@ aliases:
   weblogs: logs web
 `
 
-// everyServerManifest is fullManifest with the connector on every matching server, which a manifest cannot set together
-// with replicas or with placement.server. Between them, the two set every key.
-var everyServerManifest = strings.Replace(fullManifest, `    replicas: 1
+// everyServerManifest is fullManifest with the keys that conflict with another key of fullManifest (connector
+// every_server with replicas or placement.server, and server manager with agent). Between them, the two set every key.
+var everyServerManifest = strings.Replace(
+	strings.Replace(fullManifest, "    agent: true\n", "    manager: true\n", 1),
+	`    replicas: 1
     placement:
       server: pg
 `, `    placement:

@@ -147,7 +147,7 @@ func remoteComposeController(t *testing.T, runner *fakeCompose) (*Controller, *c
 	app := m.Apps["db"]
 	app.Placement = onServer("b")
 	m.Apps["db"] = app
-	m.Servers = map[string]manifest.Server{"a": {SSH: "ops@a"}, "b": {SSH: "ops@b"}}
+	m.Servers = map[string]manifest.Server{"a": {SSH: "ops@a", Address: "10.0.0.5", Agent: true}, "b": {SSH: "ops@b", Address: "10.0.0.6"}}
 	return c, calls, m
 }
 

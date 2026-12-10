@@ -13,8 +13,11 @@ network: demo
 servers:
   a:
     ssh: ops@10.0.0.5
+    address: 10.0.0.5
+    agent: true
   b:
     ssh: ops@10.0.0.6
+    address: 10.0.0.6
 apps:
   api:
     kind: image
@@ -31,7 +34,7 @@ apps:
 func TestConfigValidatePlacement(t *testing.T) {
 	var out, errs bytes.Buffer
 	code := Run([]string{"config", "validate", "-e", "dev", "--manifest-dir", writeAliasDir(t, placementManifest(""))}, &out, &errs)
-	want := "kedgr.yml:13:7: apps.api.roles.web.placement: an app with data must name its server when the manifest lists several servers"
+	want := "kedgr.yml:16:7: apps.api.roles.web.placement: an app with data must name its server when the manifest lists several servers"
 	if code != 1 || out.Len() != 0 || !strings.Contains(errs.String(), want) {
 		t.Errorf("exit %d, stdout %q, stderr %q; want exit 1 and %q", code, out.String(), errs.String(), want)
 	}

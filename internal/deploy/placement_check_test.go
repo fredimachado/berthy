@@ -144,8 +144,8 @@ func placedManifest(place *manifest.Placement, servers bool, volumes ...string) 
 	m.Apps["web"] = web
 	if servers {
 		m.Servers = map[string]manifest.Server{}
-		for _, s := range []string{"a", "b", "c", "d", "e"} {
-			m.Servers[s] = manifest.Server{SSH: "ops@" + s}
+		for i, s := range []string{"a", "b", "c", "d", "e"} {
+			m.Servers[s] = manifest.Server{SSH: "ops@" + s, Address: "10.0.0." + string(rune('1'+i)), Agent: i == 0}
 		}
 	}
 	app := m.Apps["web"]

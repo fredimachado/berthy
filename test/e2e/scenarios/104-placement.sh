@@ -106,6 +106,7 @@ servers:
   s1:
     ssh: ops@$s1
     address: $ip1
+    agent: true
   db:
     ssh: ops@$s2
     address: $ip2
