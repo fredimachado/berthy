@@ -631,3 +631,22 @@ func TestScaleRefusesEveryServer(t *testing.T) {
 		t.Fatalf("Plan scale on replicated connector unexpectedly failed: %v", err)
 	}
 }
+
+// clusterNodes fails closed when the engine cannot list nodes instead of inventing a fake single agent node.
+func TestClusterNodesFailsClosedWithoutNodeLister(t *testing.T) {
+	ctx := context.Background()
+	f := &boundFake{}
+	c := &Controller{Engine: f, Hosts: hostOf(f)}
+	globalSpec := json.RawMessage(`{"Mode":{"Global":{}}}`)
+	if n, err := c.serviceDesiredTasks(ctx, globalSpec); !errors.Is(err, errNodesUnavailable) {
+		t.Fatalf("serviceDesiredTasks(global) without nodeLister = (%d, %v), want %v", n, err, errNodesUnavailable)
+	}
+	replicatedSpec := json.RawMessage(`{"Mode":{"Replicated":{"Replicas":2}}}`)
+	if n, err := c.serviceDesiredTasks(ctx, replicatedSpec); err != nil || n != 2 {
+		t.Fatalf("serviceDesiredTasks(replicated) without nodeLister = (%d, %v), want (2, nil)", n, err)
+	}
+	withNodes := &Controller{Engine: soleNode(f), Hosts: hostOf(f)}
+	if n, err := withNodes.serviceDesiredTasks(ctx, globalSpec); err != nil || n != 1 {
+		t.Fatalf("serviceDesiredTasks(global) with nodeLister = (%d, %v), want (1, nil)", n, err)
+	}
+}

@@ -596,17 +596,17 @@ func isGlobalSpec(spec json.RawMessage) bool {
 }
 
 // clusterNodes reads a fresh node list from the Swarm manager so global task counts reflect joins and leaves without
-// caching across waits. For test engines without a node list, it returns the single ready, active agent node, matching
-// viewPlacement.
+// caching across waits. Production engines always implement nodeLister; an engine that cannot list nodes fails closed.
 func (c *Controller) clusterNodes(ctx context.Context) ([]engine.Node, error) {
-	if lister, ok := c.engine().(nodeLister); ok {
-		return lister.Nodes(ctx)
+	e := c.engine()
+	if e == nil {
+		return nil, errHostsUnavailable
 	}
-	if hs := c.hosts(); hs != nil {
-		agent := hs.AgentServer()
-		return []engine.Node{{ID: fallbackNodeID, State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": agent}}}, nil
+	lister, ok := e.(nodeLister)
+	if !ok {
+		return nil, errNodesUnavailable
 	}
-	return nil, errHostsUnavailable
+	return lister.Nodes(ctx)
 }
 
 // serviceDesiredTasks resolves desiredTasks for spec, reading fresh cluster nodes only when spec is Global.
