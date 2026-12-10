@@ -44,19 +44,24 @@ func runtimeSpec(raw json.RawMessage, b state.Binding, project, environment, ope
 	}
 	mode, ok := spec["Mode"].(map[string]any)
 	if !ok {
-		return nil, 0, errors.New("service is not replicated")
+		return nil, 0, errors.New("unsupported service mode")
 	}
-	replicated, ok := mode["Replicated"].(map[string]any)
-	if !ok {
-		return nil, 0, errors.New("service is not replicated")
+	replicated, hasReplicated := mode["Replicated"].(map[string]any)
+	_, hasGlobal := mode["Global"].(map[string]any)
+	if hasReplicated == hasGlobal {
+		return nil, 0, errors.New("unsupported service mode")
 	}
-	num, ok := replicated["Replicas"].(json.Number)
-	if !ok {
-		return nil, 0, errors.New("invalid replica count")
-	}
-	n, err := strconv.Atoi(string(num))
-	if err != nil || n < 0 || n > 1000 {
-		return nil, 0, errors.New("invalid replica count")
+	var n int
+	var err error
+	if hasReplicated {
+		num, ok := replicated["Replicas"].(json.Number)
+		if !ok {
+			return nil, 0, errors.New("invalid replica count")
+		}
+		n, err = strconv.Atoi(string(num))
+		if err != nil || n < 0 || n > 1000 {
+			return nil, 0, errors.New("invalid replica count")
+		}
 	}
 	for _, target := range []map[string]any{spec, container} {
 		labels, ok := target["Labels"].(map[string]any)
@@ -77,7 +82,7 @@ func runtimeSpec(raw json.RawMessage, b state.Binding, project, environment, ope
 	}
 	switch kind {
 	case "restart":
-		if n == 0 {
+		if hasReplicated && n == 0 {
 			return nil, 0, errors.New("role is stopped")
 		}
 		var current uint64
@@ -93,6 +98,9 @@ func runtimeSpec(raw json.RawMessage, b state.Binding, project, environment, ope
 		}
 		task["ForceUpdate"] = current + 1
 	case "scale":
+		if !hasReplicated {
+			return nil, 0, errors.New("service is not replicated")
+		}
 		if count == nil || *count < 0 || *count > 1000 {
 			return nil, 0, errors.New("invalid replica count")
 		}
@@ -146,7 +154,19 @@ func (c *Controller) inspectOperation(ctx context.Context, req Request, operatio
 		return b, live, nil, 0, err
 	}
 	desired, n, err := runtimeSpec(live.Spec, b, m.Project, c.Environment, operation, req.Kind, req.Replicas)
-	return b, live, desired, n, err
+	if err != nil {
+		return b, live, nil, 0, err
+	}
+	if isGlobalSpec(live.Spec) {
+		n, err = snapshotDesiredTasks(live)
+		if err != nil {
+			return b, live, nil, 0, err
+		}
+		if n == 0 {
+			return b, live, nil, 0, errNoEligibleGlobalNodes
+		}
+	}
+	return b, live, desired, n, nil
 }
 
 // errScaleEveryServer refuses scaling a managed connector that runs in Swarm global mode on every matching server.
@@ -342,14 +362,15 @@ func (c *Controller) runOperation(ctx context.Context, op state.Operation, actor
 		}
 		return c.runtimeRecovery(ctx, "update", "service update requires recovery", err)
 	}
-	if _, err = waitHealthy(ctx, c.rollout(), b.ServiceID, op.ID, n, startBudget{uptime: i.Uptime}, rolloutTiming{}); err != nil {
+	if _, err = waitHealthyTarget(ctx, c.rollout(), taskMatch{serviceID: b.ServiceID, generation: op.ID}, targetForSpec(c.rollout(), b.Name, desired, n), startBudget{uptime: i.Uptime}, rolloutTiming{}); err != nil {
 		return c.runtimeRecovery(ctx, "health", "service health requires recovery", err)
 	}
 	if err = waitDrain(ctx, c.rollout(), b.ServiceID, op.ID); err != nil {
 		return c.runtimeRecovery(ctx, "drain", "service drain requires recovery", err)
 	}
 	// Scaling to or from zero leaves Swarm with no tasks to replace and no update status to wait for.
-	if n > 0 && updateHasTasks(i.Before) {
+	// Global updates finish on per-node health and old-task drain, never waiting for UpdateStatus "completed" (F3).
+	if !isGlobalSpec(desired) && n > 0 && updateHasTasks(i.Before) {
 		if err = waitUpdate(ctx, c.engine(), b.Name, b.ServiceID); err != nil {
 			return c.runtimeRecovery(ctx, "completion", "service update requires recovery", err)
 		}

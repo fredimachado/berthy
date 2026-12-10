@@ -329,7 +329,11 @@ func healthyOnceTarget(ctx context.Context, e healthReader, id, generation strin
 		return errors.New("task inspection failed")
 	}
 	ready, _ := readyTasks(ctx, e, tasks, taskMatch{serviceID: id, generation: generation}, target.global, uptime, time.Now())
-	if ready < want || ctx.Err() != nil {
+	covered := ready >= want
+	if target.global {
+		covered = ready == want
+	}
+	if !covered || ctx.Err() != nil {
 		return errors.New("service generation is not healthy")
 	}
 	return nil
@@ -501,7 +505,11 @@ func waitHealthyTarget(ctx context.Context, e healthReader, match taskMatch, tar
 					best = ready
 					timing.cutoff = time.Now().Add(timing.window)
 				}
-				if ready >= want {
+				covered := ready >= want
+				if target.global {
+					covered = ready == want
+				}
+				if covered {
 					if healthySince.IsZero() {
 						healthySince = time.Now()
 					}
@@ -679,7 +687,7 @@ func updateRole(ctx context.Context, j journal, e rolloutEngine, op string, i st
 	// Add each duration separately so a long configured drain cannot overflow when the grace is added.
 	drainCtx, stopDrain := context.WithDeadline(ctx, time.Now().Add(timing.drain).Add(rolloutVerificationGrace))
 	defer stopDrain()
-	if updateHasTasks(i.Before) {
+	if !isGlobalSpec(i.Desired) && updateHasTasks(i.Before) {
 		if err = waitUpdate(drainCtx, e, i.Name, i.ServiceID); err != nil {
 			return err
 		}

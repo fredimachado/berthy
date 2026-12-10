@@ -1068,7 +1068,7 @@ func (c *Controller) verifyRollout(ctx context.Context, intents []state.Intent, 
 		if err = waitDrain(ctx, c.rollout(), live.ID, i.Generation); err != nil {
 			return finalRolloutFailure("final drain verification failed")
 		}
-		if i.Kind == "update" && updateHasTasks(i.Before) && live.UpdateStatus.State != "completed" {
+		if i.Kind == "update" && !isGlobalSpec(live.Spec) && updateHasTasks(i.Before) && live.UpdateStatus.State != "completed" {
 			return finalRolloutFailure("service update did not complete")
 		}
 	}

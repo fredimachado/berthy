@@ -721,3 +721,139 @@ func TestMissingServiceStatusFailsClosed(t *testing.T) {
 		}
 	}
 }
+
+// A global rollout moving from node {a} to disjoint node {b} finishes once b's new task is healthy (equal to
+// DesiredTasks > 0) and a's old task is gone, even when Swarm never sets UpdateStatus.State to "completed" (F3).
+func TestGlobalRolloutDisjointMoveWithoutUpdateCompleted(t *testing.T) {
+	beforeSpec := json.RawMessage(`{"Name":"demo-test-ingress-connector","Mode":{"Global":{}},"TaskTemplate":{"ContainerSpec":{"Image":"cloudflare/cloudflared@sha256:` + strings.Repeat("b", 64) + `","Labels":{"kedgr.operation":"op-old"}},"Placement":{"Constraints":["node.labels.tier==blue"]}}}`)
+	desiredSpec := json.RawMessage(`{"Name":"demo-test-ingress-connector","Mode":{"Global":{}},"TaskTemplate":{"ContainerSpec":{"Image":"cloudflare/cloudflared@sha256:` + strings.Repeat("c", 64) + `","Labels":{"kedgr.operation":"op-new"}},"Placement":{"Constraints":["node.labels.tier==green"]}}}`)
+
+	synctest.Test(t, func(t *testing.T) {
+		f := &globalRolloutFake{
+			eventedHealth: newEventedHealth(),
+			spec:          beforeSpec,
+			status:        &engine.ServiceStatus{DesiredTasks: 1},
+			tasks:         []engine.ServiceTask{globalTask("t-old", "a", "op-old")},
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		intent := state.Intent{
+			Kind:       "update",
+			Role:       "connector",
+			Name:       "demo-test-ingress-connector",
+			ServiceID:  "svc-global",
+			Generation: "op-new",
+			Before:     beforeSpec,
+			Desired:    desiredSpec,
+		}
+		done := goWait(t, ctx, func(ctx context.Context) error {
+			return updateRole(ctx, &journalFake{}, f, "op-new", intent, nil, 1, startBudget{limit: 3}, rolloutTiming{drain: 30 * time.Second})
+		})
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("finished before b's task started: %v", err)
+		default:
+		}
+
+		// b's new task becomes healthy while a's old task is still running: must wait for a's task to drain.
+		f.mu.Lock()
+		f.tasks = append(f.tasks, globalTask("t-new", "b", "op-new"))
+		f.mu.Unlock()
+		f.send(healthStatus("svc-global"))
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("finished while old task on node a was still running: %v", err)
+		default:
+		}
+
+		// Once a's old task is gone (shutdown), rollout completes even though UpdateStatus was never "completed".
+		f.mu.Lock()
+		f.tasks[0].State = "shutdown"
+		f.tasks[0].DesiredState = "shutdown"
+		f.mu.Unlock()
+		f.send(healthStatus("svc-global"))
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("disjoint global move failed without UpdateStatus completed: %v", err)
+			}
+		case <-time.After(testWait):
+			t.Fatal("disjoint global move did not finish after b healthy and a gone")
+		}
+	})
+}
+
+// kedgr restart on a global every_server connector works through the operation entry point: it increments ForceUpdate,
+// keeps Mode.Global with no Replicated, waits for per-node health and old-task drain, and does not wait for
+// UpdateStatus "completed" (F4).
+func TestRestartGlobalServiceThroughOperationEntry(t *testing.T) {
+	f := newIngressFixture(t)
+	ctx := context.Background()
+	admin := Actor{ID: "admin", Admin: true}
+
+	m := placedIngressManifest(t, "", `,"placement":{"every_server":true}`)
+	creq, err := connectorRequest(m, Request{}, ingressEnv, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawManifest, err := json.Marshal(creq.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveSpec := json.RawMessage(`{"Name":"demo-test-ingress-connector","Labels":{"kedgr.environment":"test","kedgr.project":"demo","kedgr.app":"ingress","kedgr.role":"connector","kedgr.operation":"op-old"},"Mode":{"Global":{}},"TaskTemplate":{"ForceUpdate":4,"ContainerSpec":{"Image":"cloudflare/cloudflared@sha256:` + strings.Repeat("c", 64) + `","Labels":{"kedgr.environment":"test","kedgr.project":"demo","kedgr.app":"ingress","kedgr.role":"connector","kedgr.operation":"op-old"}}}}`)
+
+	binding := state.Binding{App: manifest.ConnectorAppName, Role: "connector", Name: "demo-test-ingress-connector", ServiceID: "conn-global-id"}
+	seedOp, _, err := f.store.Admit(ctx, state.Admission{RequestID: "seed-global-restart", ActorID: "admin", Kind: "deploy", App: manifest.ConnectorAppName, PublicRequest: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.Finish(ctx, seedOp.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: manifest.ConnectorAppName, Digest: "cloudflare/cloudflared@sha256:" + strings.Repeat("c", 64), Manifest: rawManifest, Bindings: []state.Binding{binding}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := &globalDeployEngine{
+		loggedEngine: f.docker,
+		live: engine.ServiceSnapshot{
+			ID:            "conn-global-id",
+			Version:       5,
+			Spec:          liveSpec,
+			UpdateStatus:  engine.UpdateStatus{}, // never reports "completed"
+			ServiceStatus: &engine.ServiceStatus{RunningTasks: 2, DesiredTasks: 2},
+		},
+		tasks: []engine.ServiceTask{
+			{ID: "old-1", ServiceID: "conn-global-id", NodeID: "n1", ContainerID: "c-old-1", State: "running", DesiredState: "running", Slot: 0, Labels: map[string]string{"kedgr.operation": "op-old"}},
+			{ID: "old-2", ServiceID: "conn-global-id", NodeID: "n2", ContainerID: "c-old-2", State: "running", DesiredState: "running", Slot: 0, Labels: map[string]string{"kedgr.operation": "op-old"}},
+		},
+	}
+	f.ctrl.Engine, f.ctrl.Hosts = eng, globalDeployHosts{host: f.docker}
+
+	if _, err := f.ctrl.Plan(ctx, admin, Request{DeployRequest: api.DeployRequest{Kind: "restart", App: manifest.ConnectorAppName, DryRun: true}}); err != nil {
+		t.Fatalf("Plan restart global connector: %v", err)
+	}
+
+	done := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "restart-global", Kind: "restart", App: manifest.ConnectorAppName}})
+	if done.State != "succeeded" {
+		t.Fatalf("restart global connector state=%s err=%q", done.State, done.Err)
+	}
+	if eng.updates != 1 {
+		t.Fatalf("updates = %d, want 1", eng.updates)
+	}
+	var updated struct {
+		Mode struct {
+			Global     *struct{}
+			Replicated *struct{ Replicas int }
+		}
+		TaskTemplate struct {
+			ForceUpdate uint64
+		}
+	}
+	if err := json.Unmarshal(eng.live.Spec, &updated); err != nil {
+		t.Fatalf("unmarshal updated spec: %v", err)
+	}
+	if updated.Mode.Global == nil || updated.Mode.Replicated != nil || updated.TaskTemplate.ForceUpdate != 5 {
+		t.Fatalf("updated spec mode=%+v forceUpdate=%d, want Global (no Replicated) and ForceUpdate=5", updated.Mode, updated.TaskTemplate.ForceUpdate)
+	}
+}
