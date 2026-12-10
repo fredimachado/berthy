@@ -540,7 +540,7 @@ func labelMatches(n engine.Node, key, value string) bool {
 
 var (
 	errUnsupportedServiceMode   = errors.New("unsupported service mode")
-	errServiceStatusUnavailable = errors.New("service status unavailable")
+	errServiceStatusUnavailable = engine.ErrServiceStatusUnavailable
 )
 
 type serviceModeSpec struct {

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -108,5 +109,49 @@ func TestSwarmAppsReadsGlobalDesiredFromServiceStatus(t *testing.T) {
 	role := apps[0].Roles[0]
 	if role.Running != 2 || role.Desired == nil || *role.Desired != 2 {
 		t.Fatalf("global role = Running:%d Desired:%v, want 2/2", role.Running, role.Desired)
+	}
+}
+
+// Docker's /services?filters={"id":[...]} matches by ID prefix. InspectService must require
+// exactly one entry whose ID equals the requested service ID and return a fixed error otherwise.
+func TestInspectServiceRequiresExactSingleStatusMatch(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name     string
+		listBody string
+	}{
+		{
+			name:     "prefix collision",
+			listBody: `[{"ID":"global-1","ServiceStatus":{"RunningTasks":2,"DesiredTasks":2}},{"ID":"global-10","ServiceStatus":{"RunningTasks":5,"DesiredTasks":5}}]`,
+		},
+		{
+			name:     "wrong id",
+			listBody: `[{"ID":"global-10","ServiceStatus":{"RunningTasks":5,"DesiredTasks":5}}]`,
+		},
+		{
+			name:     "empty list",
+			listBody: `[]`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1.44/services/global-1":
+					_, _ = w.Write([]byte(`{"ID":"global-1","Version":{"Index":7},"Spec":{"Name":"demo-test-ingress-connector","Mode":{"Global":{}}}}`))
+				case "/v1.44/services":
+					_, _ = w.Write([]byte(tc.listBody))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			e := testEngine(&http.Client{Transport: rewriteTransport{base: srv.URL}})
+			_, err := e.Cluster().InspectService(ctx, "global-1")
+			if !errors.Is(err, ErrServiceStatusUnavailable) || err.Error() != "service status unavailable" {
+				t.Fatalf("InspectService(%s) err = %v, want %v", tc.name, err, ErrServiceStatusUnavailable)
+			}
+		})
 	}
 }

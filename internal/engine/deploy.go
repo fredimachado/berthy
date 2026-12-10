@@ -26,6 +26,9 @@ const maxCommandOutput = 1 << 20
 // ErrServiceVersionConflict means Docker refused the update before writing the service.
 var ErrServiceVersionConflict = errors.New("service update out of sequence")
 
+// ErrServiceStatusUnavailable means Docker did not return an unambiguous ServiceStatus for a global service.
+var ErrServiceStatusUnavailable = errors.New("service status unavailable")
+
 type RegistryAuth struct {
 	Username      string `json:"username"`
 	Password      string `json:"password"`
@@ -304,12 +307,10 @@ func (e *manager) serviceStatus(ctx context.Context, id string) (*ServiceStatus,
 	if err := e.jsonRequest(ctx, "GET", "/services?status=true&filters="+url.QueryEscape(string(filters)), nil, nil, &list); err != nil {
 		return nil, err
 	}
-	for _, s := range list {
-		if s.ID == id {
-			return s.ServiceStatus, nil
-		}
+	if len(list) != 1 || list[0].ID != id {
+		return nil, ErrServiceStatusUnavailable
 	}
-	return nil, nil
+	return list[0].ServiceStatus, nil
 }
 func validSpec(s json.RawMessage) bool {
 	return len(s) > 0 && len(s) <= maxDockerResponse && json.Valid(s) && s[0] == '{'
