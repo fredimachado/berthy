@@ -27,8 +27,25 @@ type ConnectorPlacement struct {
 // composeOnOneServer is the refusal of a Compose app's labels or role placement: Compose runs the app on one server.
 const composeOnOneServer = "a Compose app runs on one server; use placement.server"
 
-// dataOnSeveralServers is the refusal of data that a manifest with several servers does not pin to one of them.
-const dataOnSeveralServers = "an app with data must name its server when the manifest lists several servers"
+// dataOnSeveralServers is the refusal of data that a manifest declaring a cluster of several servers does not pin to one of them.
+const dataOnSeveralServers = "an app with data must name its server when the manifest declares a cluster of several servers"
+
+// agentCount returns how many entries in Servers set agent: true.
+func (m *Manifest) agentCount() int {
+	n := 0
+	for _, srv := range m.Servers {
+		if srv.Agent {
+			n++
+		}
+	}
+	return n
+}
+
+// multiServerCluster reports whether the manifest declares a cluster of two or more servers (at least two entries and
+// one setting agent: true). Several servers with no agent: true are candidate servers, not a cluster.
+func (m *Manifest) multiServerCluster() bool {
+	return len(m.Servers) >= 2 && m.agentCount() == 1
+}
 
 // checkAppPlacement checks the placement of app a at path, which a Compose app gives only as a server.
 func (m *Manifest) checkAppPlacement(p *Problems, path string, a App) {
@@ -48,12 +65,12 @@ func (m *Manifest) checkRolePlacement(p *Problems, path string, a App, r Role) {
 	m.checkPlacement(p, path, r.Placement)
 }
 
-// checkDataServers checks that, with several servers, data is pinned to one: a Compose app, whose data stays where it
-// runs, and an image role that mounts a volume must resolve to one server, from the role's own placement or else the
-// app's. A placement that is itself wrong is reported where it is written, not again for its data. Only a submitted
+// checkDataServers checks that, in a cluster of several servers, data is pinned to one: a Compose app, whose data stays
+// where it runs, and an image role that mounts a volume must resolve to one server, from the role's own placement or else
+// the app's. A placement that is itself wrong is reported where it is written, not again for its data. Only a submitted
 // manifest is checked (see check).
 func (m *Manifest) checkDataServers(p *Problems) {
-	if len(m.Servers) < 2 {
+	if !m.multiServerCluster() {
 		return
 	}
 	for _, app := range sortedKeys(m.Apps) {
@@ -83,10 +100,10 @@ func (m *Manifest) checkDataServers(p *Problems) {
 // checkVolumeServers checks that every image role that mounts a volume runs on the volume's one server: the first role in
 // sorted order that mounts it decides, and a later role placed elsewhere is reported once, at its placement, however many
 // of its volumes conflict; it still decides the volumes it mounts first. Only roles pinned to one server are compared:
-// with several servers checkDataServers reports any other, and with one server every role runs on it. A role whose
-// placement is wrong is reported where it is written, not here. Only a submitted manifest is checked (see check).
+// in a cluster of several servers checkDataServers reports any other, and with one server every role runs on it. A role
+// whose placement is wrong is reported where it is written, not here. Only a submitted manifest is checked (see check).
 func (m *Manifest) checkVolumeServers(p *Problems) {
-	if len(m.Servers) < 2 {
+	if !m.multiServerCluster() {
 		return
 	}
 	type mount struct {

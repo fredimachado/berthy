@@ -13,8 +13,8 @@ import (
 
 func TestServerKeysValidate(t *testing.T) {
 	const (
-		oneAgent = "exactly one server sets agent: true when several are listed"
-		needAddr = "required when several servers are listed"
+		oneAgent = "only one server can set agent: true"
+		needAddr = "required in a cluster of several servers"
 		agentMgr = "the agent's server is always a manager"
 		reserved = "label keys starting with kedgr. are reserved"
 		badKey   = "invalid label key"
@@ -65,15 +65,12 @@ func TestServerKeysValidate(t *testing.T) {
 `,
 		},
 		{
-			name: "several servers with no agent",
+			name: "several candidate servers with no agent and no address",
 			servers: `  a:
     ssh: ops@10.0.0.5
-    address: 10.0.0.5
   b:
     ssh: ops@10.0.0.6
-    address: 10.0.0.6
 `,
-			want: []Problem{{Path: "servers", Message: "servers: " + oneAgent}},
 		},
 		{
 			name: "several servers with two agents",
@@ -239,11 +236,12 @@ func TestServerKeysValidate(t *testing.T) {
 		})
 	}
 
-	// Stored releases (DecodeRelease and ValidateStored) stay readable for manifests written before these rules
-	// (such as v2.1.0, which accepted several servers with no agent and no address), while submitted manifests
-	// (DecodeJSON and Load, which config validate uses) refuse them.
+	// Stored releases (DecodeRelease and ValidateStored) skip the submitted-only multi-server cluster rules
+	// (address required on every server and data placement rules), while submitted manifests (DecodeJSON and
+	// Load, which config validate uses) refuse them.
 	t.Run("stored release exempt from multi-server rules", func(t *testing.T) {
-		legacyYAML := manifestOf("  a:\n    ssh: ops@10.0.0.5\n  b:\n    ssh: ops@10.0.0.6\n")
+		legacyYAML := "project: demo\nnetwork: demo\nservers:\n  a:\n    ssh: ops@10.0.0.5\n    agent: true\n  b:\n    ssh: ops@10.0.0.6\n" +
+			"apps:\n  db:\n    kind: compose\n    file: db.yml\n"
 		legacyJSON, err := json.Marshal(yamlDoc(t, legacyYAML))
 		if err != nil {
 			t.Fatal(err)
@@ -251,7 +249,7 @@ func TestServerKeysValidate(t *testing.T) {
 		want := []Problem{
 			{Path: "servers.a.address", Message: "servers.a.address: " + needAddr},
 			{Path: "servers.b.address", Message: "servers.b.address: " + needAddr},
-			{Path: "servers", Message: "servers: " + oneAgent},
+			{Path: "apps.db.placement", Message: "apps.db.placement: an app with data must name its server when the manifest declares a cluster of several servers"},
 		}
 		_, err = DecodeJSON(legacyJSON)
 		var ps Problems
@@ -274,10 +272,59 @@ func TestServerKeysValidate(t *testing.T) {
 		}
 		m, err := DecodeRelease(legacyJSON, false)
 		if err != nil {
-			t.Fatalf("DecodeRelease refused a legacy release: %v", err)
+			t.Fatalf("DecodeRelease refused a stored release: %v", err)
 		}
 		if err := m.ValidateStored(); err != nil {
-			t.Fatalf("ValidateStored refused a legacy release: %v", err)
+			t.Fatalf("ValidateStored refused a stored release: %v", err)
 		}
 	})
+}
+
+// A v2.1.0-shaped manifest lists several candidate servers without agent: true or address, plus apps with
+// data and no placement. It does not declare a cluster, so config validate (Load) and deploy admission
+// (DecodeJSON) both accept it without applying the cluster address or offline data rules.
+func TestCandidateServersWithoutAgentStayValid(t *testing.T) {
+	v210 := `project: demo
+network: demo
+servers:
+  a:
+    ssh: ops@10.0.0.5
+  b:
+    ssh: ops@10.0.0.6
+apps:
+  db:
+    kind: compose
+    file: db.yml
+  api:
+    kind: image
+    image: ghcr.io/acme/api
+    roles:
+      web:
+        command: ["serve"]
+        volumes: ["data:/data"]
+        placement:
+          server: a
+      worker:
+        command: ["work"]
+        volumes: ["data:/data"]
+        placement:
+          server: b
+  plain:
+    kind: image
+    image: ghcr.io/acme/plain
+    roles:
+      main:
+        command: ["run"]
+        volumes: ["uploads:/uploads"]
+`
+	if _, err := decodeDoc(yamlDoc(t, v210)); err != nil {
+		t.Fatalf("DecodeJSON refused a v2.1.0 candidate-servers manifest: %v", err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(v210), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(dir, "prod"); err != nil {
+		t.Fatalf("Load refused a v2.1.0 candidate-servers manifest: %v", err)
+	}
 }

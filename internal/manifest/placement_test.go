@@ -305,7 +305,7 @@ func TestComposePlacementTakesAServer(t *testing.T) {
 // With several servers, data is pinned: a Compose app, and an image role that mounts a volume, must resolve to one server.
 // With one server there is nowhere else for it to be.
 func TestDataNamesOneServer(t *testing.T) {
-	const appData = "an app with data must name its server when the manifest lists several servers"
+	const appData = "an app with data must name its server when the manifest declares a cluster of several servers"
 	volume := "volumes: [\"data:/data\"]"
 	checkShapes(t, []placementShape{
 		{name: "compose on a server", body: composeApp("placement:\n  server: a")},
@@ -348,7 +348,7 @@ func TestOneVolumeOneServer(t *testing.T) {
 		{name: "other volumes", body: "apps:\n" + app("api", role("a-web", "a", "data"), role("b-worker", "b", "cache"))},
 		{"two roles of one app", "apps:\n" + app("api", role("a-web", "a", "data"), role("b-worker", "b", "data")), "apps.api.roles.b-worker.placement", elsewhere},
 		{"two apps", "apps:\n" + app("api", role("a-web", "a", "data")) + app("jobs", role("run", "b", "data")), "apps.jobs.roles.run.placement", elsewhere},
-		{"a role anywhere is reported for its data only", "apps:\n" + app("api", role("a-web", "a", "data"), role("b-worker", "", "data")), "apps.api.roles.b-worker.placement", "an app with data must name its server when the manifest lists several servers"},
+		{"a role anywhere is reported for its data only", "apps:\n" + app("api", role("a-web", "a", "data"), role("b-worker", "", "data")), "apps.api.roles.b-worker.placement", "an app with data must name its server when the manifest declares a cluster of several servers"},
 		{"three roles, two elsewhere", "apps:\n" + app("api", role("a-web", "a", "data"), role("b-worker", "a", "data"), role("c-cron", "b", "data")), "apps.api.roles.c-cron.placement", elsewhere},
 	})
 	// A role is reported once, however many of its volumes conflict, and still decides where its other volumes are:

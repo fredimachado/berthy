@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -34,7 +36,7 @@ apps:
 func TestConfigValidatePlacement(t *testing.T) {
 	var out, errs bytes.Buffer
 	code := Run([]string{"config", "validate", "-e", "dev", "--manifest-dir", writeAliasDir(t, placementManifest(""))}, &out, &errs)
-	want := "kedgr.yml:16:7: apps.api.roles.web.placement: an app with data must name its server when the manifest lists several servers"
+	want := "kedgr.yml:16:7: apps.api.roles.web.placement: an app with data must name its server when the manifest declares a cluster of several servers"
 	if code != 1 || out.Len() != 0 || !strings.Contains(errs.String(), want) {
 		t.Errorf("exit %d, stdout %q, stderr %q; want exit 1 and %q", code, out.String(), errs.String(), want)
 	}
@@ -43,5 +45,31 @@ func TestConfigValidatePlacement(t *testing.T) {
 	pinned := placementManifest("        placement:\n          server: a\n")
 	if code := Run([]string{"config", "validate", "-e", "dev", "--manifest-dir", writeAliasDir(t, pinned)}, &out, &errs); code != 0 || out.String() != "manifest valid\n" {
 		t.Errorf("pinned: exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
+	}
+}
+
+// A v2.1.0-shaped manifest lists several candidate servers without agent: true or address, plus a Compose app with
+// data and no placement. kedgr config validate accepts it because no server declares a cluster.
+func TestConfigValidateAcceptsV210CandidateServers(t *testing.T) {
+	v210 := `project: demo
+network: demo
+servers:
+  a:
+    ssh: ops@10.0.0.5
+  b:
+    ssh: ops@10.0.0.6
+apps:
+  db:
+    kind: compose
+    file: db.yml
+`
+	dir := writeAliasDir(t, v210)
+	dbYML := "services:\n  db:\n    image: postgres:16\n    networks: [env]\nvolumes:\n  data: {}\nnetworks:\n  env:\n    external: true\n    name: ${KEDGR_NETWORK}\n"
+	if err := os.WriteFile(filepath.Join(dir, "db.yml"), []byte(dbYML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errs bytes.Buffer
+	if code := Run([]string{"config", "validate", "-e", "dev", "--manifest-dir", dir}, &out, &errs); code != 0 || out.String() != "manifest valid\n" || errs.Len() != 0 {
+		t.Fatalf("v2.1.0 manifest: exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
 	}
 }

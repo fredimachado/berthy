@@ -356,7 +356,14 @@ func TestSetupResolvesTheHostFromTheEnvironmentManifest(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(multi, "kedgr.yml"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(multi, "kedgr.p5.yml"), []byte("servers:\n  pg:\n    address: 172.31.250.10\n    agent: true\n  api1:\n    ssh: ops@api1\n    address: 172.31.250.10\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(multi, "kedgr.p5.yml"), []byte("servers:\n  api1:\n    ssh: ops@api1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cluster := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cluster, "kedgr.yml"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cluster, "kedgr.p5.yml"), []byte("servers:\n  pg:\n    address: 172.31.250.10\n    agent: true\n  api1:\n    ssh: ops@api1\n    address: 172.31.250.10\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for file, contents := range map[string]string{
@@ -387,7 +394,8 @@ func TestSetupResolvesTheHostFromTheEnvironmentManifest(t *testing.T) {
 		{name: "explicitly empty host", args: []string{"--host="}, problem: "invalid --host"},
 		{name: "cleared", args: []string{"-e", "cleared"}, problem: "a server in the manifest, or --local"},
 		{name: "invalid", args: []string{"-e", "invalid"}, problem: "servers.pg.ssh", exit: 1},
-		{name: "multiple", args: []string{"--manifest-dir", multi}, host: "ops@base", server: "pg"},
+		{name: "multiple", args: []string{"--manifest-dir", multi}, problem: "lists servers api1, pg: pass --server NAME"},
+		{name: "cluster agent", args: []string{"--manifest-dir", cluster}, host: "ops@base", server: "pg"},
 		{name: "named", args: []string{"--manifest-dir", multi, "--server", "api1"}, host: "ops@api1", server: "api1"},
 		{name: "named base", args: []string{"--manifest-dir", multi, "--server", "pg"}, host: "ops@base", server: "pg"},
 		{name: "unknown name", args: []string{"--manifest-dir", multi, "--server", "db"}, problem: "has no server \"db\": use one of api1, pg"},

@@ -50,7 +50,8 @@ func (m *Manifest) check(submitted bool) Problems {
 	if m.Network != "" && !identifier.MatchString(m.Network) {
 		p.add("network", "invalid project or network")
 	}
-	agents := 0
+	agents := m.agentCount()
+	cluster := len(m.Servers) >= 2 && agents == 1
 	for _, name := range sortedKeys(m.Servers) {
 		path := join("servers", name)
 		if !ValidServerName(name) {
@@ -65,19 +66,16 @@ func (m *Manifest) check(submitted bool) Problems {
 			if err != nil || addr.Zone() != "" || addr.Unmap().IsUnspecified() {
 				p.add(path+".address", "%s.address: use one IP address of the server, such as 10.0.0.5", path)
 			}
-		} else if submitted && len(m.Servers) >= 2 {
-			p.add(path+".address", "%s.address: required when several servers are listed", path)
-		}
-		if srv.Agent {
-			agents++
+		} else if submitted && cluster {
+			p.add(path+".address", "%s.address: required in a cluster of several servers", path)
 		}
 		if srv.Agent && srv.Manager {
 			p.add(path+".manager", "%s.manager: the agent's server is always a manager", path)
 		}
 		checkLabels(&p, path+".labels", srv.Labels)
 	}
-	if submitted && len(m.Servers) >= 2 && agents != 1 {
-		p.add("servers", "servers: exactly one server sets agent: true when several are listed")
+	if agents > 1 {
+		p.add("servers", "servers: only one server can set agent: true")
 	}
 	if len(m.Apps) == 0 {
 		p.add("apps", "at least one app is required")
