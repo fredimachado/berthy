@@ -364,8 +364,11 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (plan Plan, 
 				}
 			}
 		}
-		desiredCount, e := c.serviceDesiredTasks(ctx, live.Spec)
-		if json.Unmarshal(live.Spec, &spec) != nil || spec.Name != r.Service || isGlobalSpec(live.Spec) || e != nil || desiredCount < 1 {
+		if json.Unmarshal(live.Spec, &spec) != nil || spec.Name != r.Service || isGlobalSpec(live.Spec) {
+			return Plan{}, nil, errors.New("incompatible adoption service")
+		}
+		desiredCount, e := snapshotDesiredTasks(live)
+		if e != nil || desiredCount < 1 {
 			return Plan{}, nil, errors.New("incompatible adoption service")
 		}
 		check = "adoption running image"

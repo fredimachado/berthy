@@ -161,10 +161,13 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 		}
 		return false
 	}
-	replicas, e := c.serviceDesiredTasks(ctx, spec)
-	if e != nil {
-		d.outcome.Err = "role preflight failed"
-		return false
+	replicas := 1
+	if !isGlobalSpec(spec) {
+		replicas, e = replicatedDesiredTasks(spec)
+		if e != nil {
+			d.outcome.Err = "role preflight failed"
+			return false
+		}
 	}
 	name := req.Manifest.ServiceName(c.Environment, req.App, role)
 	intent := state.Intent{Ordinal: ordinal, Kind: "create", Role: role, Name: name, Generation: d.opID, Desired: spec}
@@ -219,7 +222,7 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 					}
 				}
 			}
-			priorDesired, err := c.serviceDesiredTasks(ctx, live.Spec)
+			priorDesired, err := snapshotDesiredTasks(live)
 			if json.Unmarshal(live.Spec, &previous) != nil || err != nil {
 				d.outcome.Err = "prior service health cannot be verified"
 				return false
@@ -234,7 +237,11 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 					priorApp := applied.Apps[req.App]
 					d.predecessor = &priorApp
 				}
-				startup, err := replacementBudget(*d.predecessor, replicas, priorDesired, previous.parallelism())
+				fromBudget := replicas
+				if isGlobalSpec(spec) {
+					fromBudget = priorDesired
+				}
+				startup, err := replacementBudget(*d.predecessor, fromBudget, priorDesired, previous.parallelism())
 				if err != nil {
 					return false
 				}
@@ -253,7 +260,7 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 					d.outcome.Err = "prior image is not pinned"
 					return false
 				}
-				if healthyImageOnceTarget(ctx, c.rollout(), live.ID, previous.TaskTemplate.ContainerSpec.Image, targetForSpec(c.rollout(), live.Spec, priorDesired)) != nil {
+				if healthyImageOnceTarget(ctx, c.rollout(), live.ID, previous.TaskTemplate.ContainerSpec.Image, targetForSpec(c.rollout(), name, live.Spec, priorDesired)) != nil {
 					d.outcome.Err = "prior service health cannot be verified"
 					return false
 				}

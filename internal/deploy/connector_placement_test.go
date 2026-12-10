@@ -277,67 +277,12 @@ func TestConnectorEveryServerIsGlobal(t *testing.T) {
 	}
 }
 
-// desiredTasks returns Replicas for a replicated service, the count of eligible (ready, active) nodes matching every
-// constraint for a global service, and "unsupported service mode" for anything else.
-func TestDesiredTasksCountsEligibleMatchingNodes(t *testing.T) {
-	ctx := context.Background()
-	nodes := []engine.Node{
-		{ID: "n1", State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": "edge1", "tier": "edge"}},
-		{ID: "n2", State: "ready", Availability: "drain", Labels: map[string]string{"kedgr.server": "edge2", "tier": "edge"}},
-		{ID: "n3", State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": "db1", "tier": "db"}},
-	}
-
-	globalLabelled := json.RawMessage(`{"Mode":{"Global":{}},"TaskTemplate":{"Placement":{"Constraints":["node.labels.tier==edge"]}}}`)
-	got, err := desiredTasks(ctx, globalLabelled, nodes)
-	if err != nil || got != 1 {
-		t.Fatalf("global labelled desiredTasks = (%d, %v), want (1, nil)", got, err)
-	}
-
-	// A down node is not eligible even when active and labelled.
-	withDown := append(append([]engine.Node(nil), nodes...), engine.Node{ID: "n4", State: "down", Availability: "active", Labels: map[string]string{"tier": "edge"}})
-	if got, err := desiredTasks(ctx, globalLabelled, withDown); err != nil || got != 1 {
-		t.Fatalf("global with down node = (%d, %v), want (1, nil)", got, err)
-	}
-
-	// Unconstrained global counts every eligible node.
-	globalAll := json.RawMessage(`{"Mode":{"Global":{}}}`)
-	if got, err := desiredTasks(ctx, globalAll, nodes); err != nil || got != 2 {
-		t.Fatalf("global unconstrained = (%d, %v), want (2, nil)", got, err)
-	}
-
-	// Replicated returns Replicas (including 0) and rejects missing or negative counts.
-	for _, tc := range []struct {
-		name string
-		spec string
-		want int
-	}{
-		{"three replicas", `{"Mode":{"Replicated":{"Replicas":3}}}`, 3},
-		{"zero replicas", `{"Mode":{"Replicated":{"Replicas":0}}}`, 0},
-	} {
-		if got, err := desiredTasks(ctx, json.RawMessage(tc.spec), nil); err != nil || got != tc.want {
-			t.Errorf("%s: (%d, %v), want (%d, nil)", tc.name, got, err, tc.want)
-		}
-	}
-	for _, bad := range []string{`{"Mode":{"Replicated":{}}}`, `{"Mode":{"Replicated":{"Replicas":-1}}}`} {
-		if _, err := desiredTasks(ctx, json.RawMessage(bad), nil); err == nil {
-			t.Errorf("accepted invalid replicated spec %s", bad)
-		}
-	}
-
-	// Neither mode, or both modes, is "unsupported service mode".
-	for _, bad := range []string{`{"Mode":{}}`, `{"Name":"x"}`, `{"Mode":{"Replicated":{"Replicas":1},"Global":{}}}`} {
-		if _, err := desiredTasks(ctx, json.RawMessage(bad), nodes); err == nil || err.Error() != "unsupported service mode" {
-			t.Errorf("spec %s: err = %v, want unsupported service mode", bad, err)
-		}
-	}
-}
-
 type globalRolloutFake struct {
 	*eventedHealth
-	mu    sync.Mutex
-	spec  json.RawMessage
-	nodes []engine.Node
-	tasks []engine.ServiceTask
+	mu     sync.Mutex
+	spec   json.RawMessage
+	status *engine.ServiceStatus
+	tasks  []engine.ServiceTask
 }
 
 func (f *globalRolloutFake) InspectService(_ context.Context, name string) (engine.ServiceSnapshot, error) {
@@ -346,7 +291,12 @@ func (f *globalRolloutFake) InspectService(_ context.Context, name string) (engi
 	if f.spec == nil {
 		return engine.ServiceSnapshot{}, &engine.StatusError{Code: 404}
 	}
-	return engine.ServiceSnapshot{ID: "svc-global", Version: 1, Spec: append(json.RawMessage(nil), f.spec...)}, nil
+	var st *engine.ServiceStatus
+	if f.status != nil {
+		cp := *f.status
+		st = &cp
+	}
+	return engine.ServiceSnapshot{ID: "svc-global", Version: 1, Spec: append(json.RawMessage(nil), f.spec...), ServiceStatus: st}, nil
 }
 
 func (f *globalRolloutFake) CreateService(_ context.Context, spec json.RawMessage, _ *engine.RegistryAuth) (string, error) {
@@ -376,12 +326,6 @@ func (f *globalRolloutFake) TaskHealth(context.Context, engine.ServiceTask) (str
 	return "healthy", nil
 }
 
-func (f *globalRolloutFake) Nodes(context.Context) ([]engine.Node, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]engine.Node(nil), f.nodes...), nil
-}
-
 func globalTask(id, nodeID, generation string) engine.ServiceTask {
 	return engine.ServiceTask{
 		ID:           id,
@@ -395,22 +339,19 @@ func globalTask(id, nodeID, generation string) engine.ServiceTask {
 	}
 }
 
-// A global service rollout counts healthy Slot==0 tasks per NodeID against the live eligible matching node count read
-// on every poll: one healthy node waits for the second, two healthy tasks on the same node count once, a newly joined
-// matching node raises the target before rollout finishes, and zero eligible matching nodes fails immediately instead
-// of reporting rolled out.
+// A global service rollout counts healthy Slot==0 tasks per NodeID against Docker's fresh ServiceStatus.DesiredTasks
+// read on every poll: one healthy node waits for the second, two healthy tasks on the same node count once, a newly
+// joined matching node raises DesiredTasks before rollout finishes, zero DesiredTasks fails closed, and a missing
+// ServiceStatus fails with errServiceStatusUnavailable.
 func TestRolloutOfAGlobalServiceWaitsForEachNode(t *testing.T) {
 	globalSpec := json.RawMessage(`{"Name":"demo-test-ingress-connector","Mode":{"Global":{}},"TaskTemplate":{"ContainerSpec":{"Image":"cloudflare/cloudflared@sha256:` + strings.Repeat("c", 64) + `"},"Placement":{"Constraints":["node.labels.tier==edge"]}}}`)
 
-	t.Run("waits per node and re-reads nodes", func(t *testing.T) {
+	t.Run("waits per node and re-reads ServiceStatus", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			f := &globalRolloutFake{
 				eventedHealth: newEventedHealth(),
-				nodes: []engine.Node{
-					{ID: "n1", State: "ready", Availability: "active", Labels: map[string]string{"tier": "edge"}},
-					{ID: "n2", State: "ready", Availability: "active", Labels: map[string]string{"tier": "edge"}},
-				},
-				tasks: []engine.ServiceTask{globalTask("t1", "n1", "op")},
+				status:        &engine.ServiceStatus{DesiredTasks: 2},
+				tasks:         []engine.ServiceTask{globalTask("t1", "n1", "op")},
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -437,16 +378,16 @@ func TestRolloutOfAGlobalServiceWaitsForEachNode(t *testing.T) {
 			default:
 			}
 
-			// A third eligible matching node joins before n2 becomes healthy: desired rises to 3 (R-C3).
+			// A third eligible matching node joins before n2 becomes healthy: DesiredTasks rises to 3 (R-C3).
 			f.mu.Lock()
-			f.nodes = append(f.nodes, engine.Node{ID: "n3", State: "ready", Availability: "active", Labels: map[string]string{"tier": "edge"}})
+			f.status = &engine.ServiceStatus{DesiredTasks: 3}
 			f.tasks = append(f.tasks, globalTask("t2", "n2", "op"))
 			f.mu.Unlock()
 			f.send(healthStatus("svc-global"))
 			synctest.Wait()
 			select {
 			case err := <-done:
-				t.Fatalf("finished at 2 healthy nodes after 3rd node joined: %v", err)
+				t.Fatalf("finished at 2 healthy nodes after DesiredTasks rose to 3: %v", err)
 			default:
 			}
 
@@ -467,13 +408,11 @@ func TestRolloutOfAGlobalServiceWaitsForEachNode(t *testing.T) {
 		})
 	})
 
-	t.Run("zero matching nodes fails closed", func(t *testing.T) {
+	t.Run("zero DesiredTasks fails closed", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			f := &globalRolloutFake{
 				eventedHealth: newEventedHealth(),
-				nodes: []engine.Node{
-					{ID: "n1", State: "ready", Availability: "active", Labels: map[string]string{"tier": "edge"}},
-				},
+				status:        &engine.ServiceStatus{DesiredTasks: 1},
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -484,13 +423,13 @@ func TestRolloutOfAGlobalServiceWaitsForEachNode(t *testing.T) {
 			synctest.Wait()
 			select {
 			case err := <-done:
-				t.Fatalf("ended before node drained: %v", err)
+				t.Fatalf("ended before DesiredTasks dropped to 0: %v", err)
 			default:
 			}
 
-			// Drain the only matching node mid-rollout: desired drops to 0 and rollout must fail, never succeed.
+			// Drain the only matching node mid-rollout: DesiredTasks drops to 0 and rollout must fail, never succeed.
 			f.mu.Lock()
-			f.nodes[0].Availability = "drain"
+			f.status = &engine.ServiceStatus{DesiredTasks: 0}
 			f.mu.Unlock()
 			f.send(healthStatus("svc-global"))
 			synctest.Wait()
@@ -504,25 +443,34 @@ func TestRolloutOfAGlobalServiceWaitsForEachNode(t *testing.T) {
 			}
 		})
 	})
+
+	t.Run("missing ServiceStatus fails closed", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := &globalRolloutFake{
+				eventedHealth: newEventedHealth(),
+				status:        nil,
+			}
+			_, err := createRole(context.Background(), &journalFake{}, f, "op", state.Intent{Kind: "create", Role: "connector", Name: "demo-test-ingress-connector", Generation: "op", Desired: globalSpec}, nil, 1, startBudget{limit: 3}, rolloutTiming{})
+			if !errors.Is(err, errServiceStatusUnavailable) {
+				t.Fatalf("missing ServiceStatus rollout err = %v, want %v", err, errServiceStatusUnavailable)
+			}
+		})
+	})
 }
 
 type globalStatusEngine struct {
 	Engine
-	spec  json.RawMessage
-	nodes []engine.Node
-	tasks []engine.ServiceTask
+	spec   json.RawMessage
+	status *engine.ServiceStatus
+	tasks  []engine.ServiceTask
 }
 
 func (e *globalStatusEngine) InspectService(_ context.Context, name string) (engine.ServiceSnapshot, error) {
-	return engine.ServiceSnapshot{ID: "conn-global-id", Version: 1, Spec: e.spec}, nil
+	return engine.ServiceSnapshot{ID: "conn-global-id", Version: 1, Spec: e.spec, ServiceStatus: e.status}, nil
 }
 
 func (e *globalStatusEngine) ServiceTasks(context.Context, string) ([]engine.ServiceTask, error) {
 	return append([]engine.ServiceTask(nil), e.tasks...), nil
-}
-
-func (e *globalStatusEngine) Nodes(context.Context) ([]engine.Node, error) {
-	return append([]engine.Node(nil), e.nodes...), nil
 }
 
 // IngressStatus reports Running 2 of 2 for a global connector running healthy Slot==0 tasks on two nodes, and counts
@@ -541,10 +489,7 @@ func TestIngressStatusOfAGlobalConnector(t *testing.T) {
 	eng := &globalStatusEngine{
 		Engine: f.docker,
 		spec:   spec,
-		nodes: []engine.Node{
-			{ID: "n1", State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": "a", "tier": "edge"}},
-			{ID: "n2", State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": "b", "tier": "edge"}},
-		},
+		status: &engine.ServiceStatus{RunningTasks: 2, DesiredTasks: 2},
 		tasks: []engine.ServiceTask{
 			{ID: "t1", ServiceID: "conn-global-id", NodeID: "n1", ContainerID: "c1", State: "running", DesiredState: "running", Slot: 0, Labels: map[string]string{"kedgr.operation": gen}},
 			{ID: "t2", ServiceID: "conn-global-id", NodeID: "n2", ContainerID: "c2", State: "running", DesiredState: "running", Slot: 0, Labels: map[string]string{"kedgr.operation": gen}},
@@ -632,21 +577,147 @@ func TestScaleRefusesEveryServer(t *testing.T) {
 	}
 }
 
-// clusterNodes fails closed when the engine cannot list nodes instead of inventing a fake single agent node.
-func TestClusterNodesFailsClosedWithoutNodeLister(t *testing.T) {
+// A global service with a user-added Swarm constraint Kedgr does not parse (node.platform.os==linux) still succeeds for
+// IngressStatus and for a connector redeploy because desired tasks come from Docker's ServiceStatus.DesiredTasks.
+func TestGlobalServiceWithUserConstraintSucceeds(t *testing.T) {
+	f := newIngressFixture(t)
 	ctx := context.Background()
-	f := &boundFake{}
-	c := &Controller{Engine: f, Hosts: hostOf(f)}
-	globalSpec := json.RawMessage(`{"Mode":{"Global":{}}}`)
-	if n, err := c.serviceDesiredTasks(ctx, globalSpec); !errors.Is(err, errNodesUnavailable) {
-		t.Fatalf("serviceDesiredTasks(global) without nodeLister = (%d, %v), want %v", n, err, errNodesUnavailable)
+	seedDeployed(t, f.store, "api", apiBinding())
+	f.applyIngress("apply-1", ingressManifest(t, ""))
+
+	m := placedIngressManifest(t, "", `,"placement":{"every_server":true}`)
+	creq, err := connectorRequest(m, Request{}, ingressEnv, true)
+	if err != nil {
+		t.Fatal(err)
 	}
-	replicatedSpec := json.RawMessage(`{"Mode":{"Replicated":{"Replicas":2}}}`)
-	if n, err := c.serviceDesiredTasks(ctx, replicatedSpec); err != nil || n != 2 {
-		t.Fatalf("serviceDesiredTasks(replicated) without nodeLister = (%d, %v), want (2, nil)", n, err)
+	rawManifest, err := json.Marshal(creq.Manifest)
+	if err != nil {
+		t.Fatal(err)
 	}
-	withNodes := &Controller{Engine: soleNode(f), Hosts: hostOf(f)}
-	if n, err := withNodes.serviceDesiredTasks(ctx, globalSpec); err != nil || n != 1 {
-		t.Fatalf("serviceDesiredTasks(global) with nodeLister = (%d, %v), want (1, nil)", n, err)
+	gen := "op-prior"
+	liveSpec := json.RawMessage(`{"Name":"demo-test-ingress-connector","Labels":{"kedgr.environment":"test","kedgr.project":"demo","kedgr.app":"ingress","kedgr.role":"connector","kedgr.operation":"` + gen + `"},"Mode":{"Global":{}},"TaskTemplate":{"ContainerSpec":{"Image":"cloudflare/cloudflared@sha256:` + strings.Repeat("b", 64) + `","Labels":{"kedgr.environment":"test","kedgr.project":"demo","kedgr.app":"ingress","kedgr.role":"connector","kedgr.operation":"` + gen + `"}},"Placement":{"Constraints":["node.platform.os==linux"]}}}`)
+
+	binding := state.Binding{App: manifest.ConnectorAppName, Role: "connector", Name: "demo-test-ingress-connector", ServiceID: "conn-global-id"}
+	op, _, err := f.store.Admit(ctx, state.Admission{RequestID: "seed-global-os", ActorID: "admin", Kind: "deploy", App: manifest.ConnectorAppName, PublicRequest: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.Finish(ctx, op.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: manifest.ConnectorAppName, Digest: "cloudflare/cloudflared@sha256:" + strings.Repeat("b", 64), Manifest: rawManifest, Bindings: []state.Binding{binding}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := &globalDeployEngine{
+		loggedEngine: f.docker,
+		live: engine.ServiceSnapshot{
+			ID:            "conn-global-id",
+			Version:       3,
+			Spec:          liveSpec,
+			UpdateStatus:  engine.UpdateStatus{State: "completed"},
+			ServiceStatus: &engine.ServiceStatus{RunningTasks: 2, DesiredTasks: 2},
+		},
+		nodes: []engine.Node{
+			{ID: "n1", State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": "a"}},
+			{ID: "n2", State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": "b"}},
+		},
+		tasks: []engine.ServiceTask{
+			{ID: "t1", ServiceID: "conn-global-id", NodeID: "n1", ContainerID: "c1", State: "running", DesiredState: "running", Slot: 0, Labels: map[string]string{"kedgr.operation": gen}},
+			{ID: "t2", ServiceID: "conn-global-id", NodeID: "n2", ContainerID: "c2", State: "running", DesiredState: "running", Slot: 0, Labels: map[string]string{"kedgr.operation": gen}},
+		},
+	}
+	hosts := globalDeployHosts{host: f.docker}
+	f.ctrl.Engine, f.ctrl.Hosts = eng, hosts
+
+	// 1. IngressStatus succeeds with 2 of 2 from ServiceStatus.DesiredTasks despite node.platform.os==linux.
+	status, err := f.ctrl.IngressStatus(ctx)
+	if err != nil || len(status.Connector) != 1 || status.Connector[0].Running != 2 || status.Connector[0].Desired != 2 {
+		t.Fatalf("IngressStatus with node.platform.os==linux: %+v, err=%v; want 2 of 2", status.Connector, err)
+	}
+
+	// 2. Redeploying the connector (new image) succeeds through preflight, update, and verification.
+	f.applyIngress("apply-redeploy", m)
+	if eng.updates != 1 {
+		t.Fatalf("updates = %d, want 1", eng.updates)
+	}
+}
+
+type globalDeployHosts struct{ host Host }
+
+func (h globalDeployHosts) Host(context.Context, string) (Host, error) { return h.host, nil }
+func (h globalDeployHosts) Servers(context.Context) ([]string, error)  { return []string{"a", "b"}, nil }
+func (h globalDeployHosts) AgentServer() string                        { return "a" }
+func (h globalDeployHosts) ServerOf(_ context.Context, node string) (string, error) {
+	if node == "n2" {
+		return "b", nil
+	}
+	return "a", nil
+}
+
+type globalDeployEngine struct {
+	*loggedEngine
+	mu      sync.Mutex
+	live    engine.ServiceSnapshot
+	nodes   []engine.Node
+	tasks   []engine.ServiceTask
+	updates int
+}
+
+func (e *globalDeployEngine) InspectService(_ context.Context, name string) (engine.ServiceSnapshot, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if name == "demo-test-ingress-connector" || name == e.live.ID {
+		return e.live, nil
+	}
+	return engine.ServiceSnapshot{}, &engine.StatusError{Code: 404}
+}
+
+func (e *globalDeployEngine) UpdateService(_ context.Context, id string, _ uint64, spec json.RawMessage, _ *engine.RegistryAuth) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.updates++
+	e.live.Version++
+	e.live.Spec = append(json.RawMessage(nil), spec...)
+	var s struct{ Labels map[string]string }
+	_ = json.Unmarshal(spec, &s)
+	gen := s.Labels["kedgr.operation"]
+	e.tasks = []engine.ServiceTask{
+		{ID: "new-1", ServiceID: id, NodeID: "n1", ContainerID: "c-new-1", State: "running", DesiredState: "running", Slot: 0, Labels: map[string]string{"kedgr.operation": gen}},
+		{ID: "new-2", ServiceID: id, NodeID: "n2", ContainerID: "c-new-2", State: "running", DesiredState: "running", Slot: 0, Labels: map[string]string{"kedgr.operation": gen}},
+	}
+	return nil
+}
+
+func (e *globalDeployEngine) ServiceTasks(context.Context, string) ([]engine.ServiceTask, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]engine.ServiceTask(nil), e.tasks...), nil
+}
+
+func (e *globalDeployEngine) Nodes(context.Context) ([]engine.Node, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]engine.Node(nil), e.nodes...), nil
+}
+
+// A missing ServiceStatus on a live global service fails closed with errServiceStatusUnavailable, never 0 or 1.
+func TestMissingServiceStatusFailsClosed(t *testing.T) {
+	globalSnap := engine.ServiceSnapshot{
+		ID:   "svc-1",
+		Spec: json.RawMessage(`{"Mode":{"Global":{}}}`),
+	}
+	if n, err := snapshotDesiredTasks(globalSnap); !errors.Is(err, errServiceStatusUnavailable) {
+		t.Fatalf("missing ServiceStatus = (%d, %v), want %v", n, err, errServiceStatusUnavailable)
+	}
+	globalSnap.ServiceStatus = &engine.ServiceStatus{DesiredTasks: 3}
+	if n, err := snapshotDesiredTasks(globalSnap); err != nil || n != 3 {
+		t.Fatalf("ServiceStatus DesiredTasks=3 = (%d, %v), want (3, nil)", n, err)
+	}
+	globalSnap.ServiceStatus = &engine.ServiceStatus{DesiredTasks: 0}
+	if n, err := snapshotDesiredTasks(globalSnap); err != nil || n != 0 {
+		t.Fatalf("ServiceStatus DesiredTasks=0 = (%d, %v), want (0, nil)", n, err)
+	}
+	for _, bad := range []string{`{"Mode":{}}`, `{"Name":"x"}`, `{"Mode":{"Replicated":{"Replicas":1},"Global":{}}}`} {
+		if _, err := snapshotDesiredTasks(engine.ServiceSnapshot{Spec: json.RawMessage(bad)}); err == nil || err.Error() != "unsupported service mode" {
+			t.Errorf("spec %s: err = %v, want unsupported service mode", bad, err)
+		}
 	}
 }

@@ -348,11 +348,20 @@ func (c *Controller) captureRole(ctx context.Context, opID string, intent state.
 		mine = append(mine, t)
 	}
 	readyCount := len(readySlots)
+	var desired int
+	var desiredErr error
 	if global {
 		readyCount = len(readyNodes)
+		live, inspectErr := c.engine().InspectService(callCtx, name)
+		if inspectErr != nil {
+			desiredErr = inspectErr
+		} else {
+			desired, desiredErr = snapshotDesiredTasks(live)
+		}
+	} else {
+		desired, desiredErr = replicatedDesiredTasks(intent.Desired)
 	}
-	desired, err := c.serviceDesiredTasks(callCtx, intent.Desired)
-	covered := readyCount > 0 && err == nil && desired > 0 && readyCount >= desired
+	covered := readyCount > 0 && desiredErr == nil && desired > 0 && readyCount >= desired
 	sort.SliceStable(mine, func(i, j int) bool {
 		if !mine[i].Timestamp.Equal(mine[j].Timestamp) {
 			return mine[i].Timestamp.After(mine[j].Timestamp)
@@ -729,7 +738,7 @@ func rolloutFallback(cause error) string {
 	if errors.As(cause, &gaveUp) {
 		return fmt.Sprintf("role %s: gave up after %d failed starts", printable(gaveUp.Role, 64), gaveUp.Limit)
 	}
-	for _, known := range []error{errServiceInspectBeforeUpdate, errServiceChangedBeforeUpdate, errPreviousUpdateUnsettled, errServiceUpdateUncertain, errNoEligibleGlobalNodes} {
+	for _, known := range []error{errServiceInspectBeforeUpdate, errServiceChangedBeforeUpdate, errPreviousUpdateUnsettled, errServiceUpdateUncertain, errNoEligibleGlobalNodes, errServiceStatusUnavailable} {
 		if errors.Is(cause, known) {
 			return known.Error()
 		}

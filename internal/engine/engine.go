@@ -278,6 +278,7 @@ type service struct {
 		Name string
 		Mode struct{ Replicated *struct{ Replicas uint64 } }
 	}
+	ServiceStatus *ServiceStatus
 }
 type task struct {
 	ID, ServiceID, NodeID, DesiredState string
@@ -529,7 +530,7 @@ func addComposeApp(apps map[string]*api.App, c api.App) {
 // task. A task that Swarm has not placed yet has an empty node ID.
 func (e *manager) SwarmApps(ctx context.Context) ([]api.App, map[string]string, error) {
 	var ss []service
-	if err := e.get(ctx, "/services", &ss); err != nil {
+	if err := e.get(ctx, "/services?status=true", &ss); err != nil {
 		var info struct {
 			Swarm struct{ ControlAvailable bool }
 		}
@@ -553,6 +554,9 @@ func (e *manager) SwarmApps(ctx context.Context) ([]api.App, map[string]string, 
 		a := api.App{Ref: api.AppRef{Kind: "swarm", Name: s.Spec.Name}, ServiceID: s.ID, Roles: []api.Role{{Name: s.Spec.Name, Replicas: []api.Replica{}}}}
 		if s.Spec.Mode.Replicated != nil {
 			a.Roles[0].Desired = &s.Spec.Mode.Replicated.Replicas
+		} else if s.ServiceStatus != nil {
+			desired := s.ServiceStatus.DesiredTasks
+			a.Roles[0].Desired = &desired
 		}
 		for _, t := range tasks {
 			if t.ServiceID != s.ID || !activeTask(t) {

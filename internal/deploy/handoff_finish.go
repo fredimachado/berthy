@@ -351,7 +351,7 @@ func (c *Controller) imageWorkloads(ctx context.Context, name string, app manife
 		var v struct {
 			TaskTemplate json.RawMessage
 		}
-		replicas, err := c.serviceDesiredTasks(ctx, live.Spec)
+		replicas, err := snapshotDesiredTasks(live)
 		if json.Unmarshal(live.Spec, &v) != nil || err != nil {
 			return errNotRunning
 		}

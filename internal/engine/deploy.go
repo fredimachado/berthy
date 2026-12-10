@@ -32,11 +32,17 @@ type RegistryAuth struct {
 	ServerAddress string `json:"serveraddress,omitempty"`
 }
 type UpdateStatus struct{ State, Message string }
+type ServiceStatus struct {
+	RunningTasks   uint64
+	DesiredTasks   uint64
+	CompletedTasks uint64
+}
 type ServiceSnapshot struct {
 	ID                 string
 	Version            uint64
 	Spec, PreviousSpec json.RawMessage
 	UpdateStatus       UpdateStatus
+	ServiceStatus      *ServiceStatus
 }
 type ServiceTask struct {
 	ID, ServiceID, NodeID, ContainerID, State, DesiredState, Image string
@@ -259,9 +265,51 @@ func (e *manager) InspectService(ctx context.Context, id string) (ServiceSnapsho
 		Version            struct{ Index uint64 }
 		Spec, PreviousSpec json.RawMessage
 		UpdateStatus       UpdateStatus
+		ServiceStatus      *ServiceStatus
 	}
-	err = e.jsonRequest(ctx, "GET", "/services/"+p, nil, nil, &x)
-	return ServiceSnapshot{ID: x.ID, Version: x.Version.Index, Spec: x.Spec, PreviousSpec: x.PreviousSpec, UpdateStatus: x.UpdateStatus}, err
+	if err = e.jsonRequest(ctx, "GET", "/services/"+p, nil, nil, &x); err != nil {
+		return ServiceSnapshot{}, err
+	}
+	if x.ServiceStatus == nil && isGlobalServiceSpec(x.Spec) {
+		// Docker's GET /services/{id} omits ServiceStatus; GET /services?status=true populates DesiredTasks from Swarm's
+		// own scheduler, honouring every constraint Swarm supports.
+		status, err := e.serviceStatus(ctx, x.ID)
+		if err != nil {
+			return ServiceSnapshot{}, err
+		}
+		x.ServiceStatus = status
+	}
+	return ServiceSnapshot{ID: x.ID, Version: x.Version.Index, Spec: x.Spec, PreviousSpec: x.PreviousSpec, UpdateStatus: x.UpdateStatus, ServiceStatus: x.ServiceStatus}, nil
+}
+
+func isGlobalServiceSpec(spec json.RawMessage) bool {
+	var m struct {
+		Mode struct {
+			Global     *struct{}
+			Replicated *struct{}
+		}
+	}
+	return json.Unmarshal(spec, &m) == nil && m.Mode.Global != nil && m.Mode.Replicated == nil
+}
+
+func (e *manager) serviceStatus(ctx context.Context, id string) (*ServiceStatus, error) {
+	filters, err := json.Marshal(map[string][]string{"id": {id}})
+	if err != nil {
+		return nil, err
+	}
+	var list []struct {
+		ID            string
+		ServiceStatus *ServiceStatus
+	}
+	if err := e.jsonRequest(ctx, "GET", "/services?status=true&filters="+url.QueryEscape(string(filters)), nil, nil, &list); err != nil {
+		return nil, err
+	}
+	for _, s := range list {
+		if s.ID == id {
+			return s.ServiceStatus, nil
+		}
+	}
+	return nil, nil
 }
 func validSpec(s json.RawMessage) bool {
 	return len(s) > 0 && len(s) <= maxDockerResponse && json.Valid(s) && s[0] == '{'

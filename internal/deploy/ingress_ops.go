@@ -265,7 +265,7 @@ func (c *Controller) connectorCurrent(ctx context.Context, creq Request, image s
 				ContainerSpec struct{ Env []string }
 			}
 		}
-		liveDesired, err := c.serviceDesiredTasks(ctx, live.Spec)
+		liveDesired, err := snapshotDesiredTasks(live)
 		if json.Unmarshal(live.Spec, &spec) != nil || err != nil {
 			return false
 		}
@@ -850,7 +850,7 @@ func (c *Controller) serviceReplicas(ctx context.Context, b state.Binding) (int,
 		}
 	}
 	global := isGlobalSpec(live.Spec)
-	desired, err := c.serviceDesiredTasks(ctx, live.Spec)
+	desired, err := snapshotDesiredTasks(live)
 	if json.Unmarshal(live.Spec, &spec) != nil || err != nil {
 		return 0, 0, errors.New("invalid bound service")
 	}

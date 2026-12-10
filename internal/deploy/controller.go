@@ -1040,8 +1040,11 @@ func (c *Controller) verifyRollout(ctx context.Context, intents []state.Intent, 
 		if live.ID != receipt.ID || !sameSpec(live.Spec, receipt.Spec) {
 			return errors.New("service changed after verification")
 		}
-		desired, err := c.serviceDesiredTasks(ctx, live.Spec)
+		desired, err := snapshotDesiredTasks(live)
 		if err != nil {
+			if errors.Is(err, errServiceStatusUnavailable) {
+				return finalRolloutFailure(err.Error())
+			}
 			return errors.New("invalid service mode")
 		}
 		role, ok := app.Roles[i.Role]
@@ -1052,7 +1055,11 @@ func (c *Controller) verifyRollout(ctx context.Context, intents []state.Intent, 
 		if err != nil {
 			return err
 		}
-		if err = healthyOnceTarget(ctx, c.rollout(), live.ID, i.Generation, targetForSpec(c.rollout(), live.Spec, desired), uptime); err != nil {
+		target := replicatedTarget(desired)
+		if isGlobalSpec(live.Spec) {
+			target = rolloutTarget{global: true, desired: func(context.Context) (int, error) { return desired, nil }}
+		}
+		if err = healthyOnceTarget(ctx, c.rollout(), live.ID, i.Generation, target, uptime); err != nil {
 			if errors.Is(err, errNoEligibleGlobalNodes) {
 				return finalRolloutFailure(err.Error())
 			}

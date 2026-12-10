@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"regexp"
 	"slices"
 	"sort"
@@ -537,31 +538,24 @@ func labelMatches(n engine.Node, key, value string) bool {
 	return ok && strings.EqualFold(v, value)
 }
 
-var errUnsupportedServiceMode = errors.New("unsupported service mode")
+var (
+	errUnsupportedServiceMode   = errors.New("unsupported service mode")
+	errServiceStatusUnavailable = errors.New("service status unavailable")
+)
 
 type serviceModeSpec struct {
 	Mode struct {
 		Replicated *struct{ Replicas *int }
 		Global     *struct{}
 	}
-	TaskTemplate struct {
-		Placement struct {
-			Constraints []string
-		}
-	}
 }
 
-// desiredTasks returns how many tasks Swarm should run for spec against nodes: Replicas for a replicated service, or
-// the count of eligible (ready and active) nodes matching every placement constraint for a global service. Any other
-// mode returns errUnsupportedServiceMode.
-func desiredTasks(ctx context.Context, spec json.RawMessage, nodes []engine.Node) (int, error) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return 0, err
-		}
-	}
+// snapshotDesiredTasks returns how many tasks Swarm should run for a live service snapshot: Replicas from the spec
+// for a replicated service, or Docker's ServiceStatus.DesiredTasks for a global service. A missing ServiceStatus on a
+// global service returns errServiceStatusUnavailable, never 0 or 1. Any other mode returns errUnsupportedServiceMode.
+func snapshotDesiredTasks(snap engine.ServiceSnapshot) (int, error) {
 	var s serviceModeSpec
-	if err := json.Unmarshal(spec, &s); err != nil {
+	if err := json.Unmarshal(snap.Spec, &s); err != nil {
 		return 0, err
 	}
 	switch {
@@ -573,118 +567,32 @@ func desiredTasks(ctx context.Context, spec json.RawMessage, nodes []engine.Node
 		}
 		return *s.Mode.Replicated.Replicas, nil
 	case s.Mode.Global != nil:
-		checks, err := parseConstraints(s.TaskTemplate.Placement.Constraints)
-		if err != nil {
-			return 0, err
+		if snap.ServiceStatus == nil || snap.ServiceStatus.DesiredTasks > math.MaxInt {
+			return 0, errServiceStatusUnavailable
 		}
-		count := 0
-		for _, n := range nodes {
-			if eligibleNode(n) && matchesConstraints(n, checks) {
-				count++
-			}
-		}
-		return count, nil
+		return int(snap.ServiceStatus.DesiredTasks), nil
 	default:
 		return 0, errUnsupportedServiceMode
 	}
+}
+
+// replicatedDesiredTasks returns Replicas from a replicated service spec that is not yet a live snapshot.
+func replicatedDesiredTasks(spec json.RawMessage) (int, error) {
+	var s serviceModeSpec
+	if err := json.Unmarshal(spec, &s); err != nil {
+		return 0, err
+	}
+	if s.Mode.Replicated == nil || s.Mode.Global != nil {
+		return 0, errUnsupportedServiceMode
+	}
+	if s.Mode.Replicated.Replicas == nil || *s.Mode.Replicated.Replicas < 0 {
+		return 0, errors.New("invalid replica count")
+	}
+	return *s.Mode.Replicated.Replicas, nil
 }
 
 // isGlobalSpec reports whether spec declares Swarm's Global mode and not Replicated.
 func isGlobalSpec(spec json.RawMessage) bool {
 	var s serviceModeSpec
 	return json.Unmarshal(spec, &s) == nil && s.Mode.Global != nil && s.Mode.Replicated == nil
-}
-
-// clusterNodes reads a fresh node list from the Swarm manager so global task counts reflect joins and leaves without
-// caching across waits. Production engines always implement nodeLister; an engine that cannot list nodes fails closed.
-func (c *Controller) clusterNodes(ctx context.Context) ([]engine.Node, error) {
-	e := c.engine()
-	if e == nil {
-		return nil, errHostsUnavailable
-	}
-	lister, ok := e.(nodeLister)
-	if !ok {
-		return nil, errNodesUnavailable
-	}
-	return lister.Nodes(ctx)
-}
-
-// serviceDesiredTasks resolves desiredTasks for spec, reading fresh cluster nodes only when spec is Global.
-func (c *Controller) serviceDesiredTasks(ctx context.Context, spec json.RawMessage) (int, error) {
-	if isGlobalSpec(spec) {
-		nodes, err := c.clusterNodes(ctx)
-		if err != nil {
-			return 0, err
-		}
-		return desiredTasks(ctx, spec, nodes)
-	}
-	return desiredTasks(ctx, spec, nil)
-}
-
-type parsedConstraint struct {
-	kind   string
-	key    string
-	value  string
-	negate bool
-}
-
-func parseConstraints(raws []string) ([]parsedConstraint, error) {
-	out := make([]parsedConstraint, 0, len(raws))
-	for _, raw := range raws {
-		var left, right string
-		var negate bool
-		switch {
-		case strings.Contains(raw, "=="):
-			left, right, _ = strings.Cut(raw, "==")
-		case strings.Contains(raw, "!="):
-			left, right, _ = strings.Cut(raw, "!=")
-			negate = true
-		default:
-			return nil, errors.New("unsupported placement constraint")
-		}
-		left = strings.TrimSpace(left)
-		right = strings.TrimSpace(right)
-		c := parsedConstraint{value: right, negate: negate}
-		switch {
-		case strings.HasPrefix(left, "node.labels."):
-			c.kind = "label"
-			c.key = strings.TrimPrefix(left, "node.labels.")
-			if c.key == "" {
-				return nil, errors.New("unsupported placement constraint")
-			}
-		case left == "node.role":
-			c.kind = "role"
-		case left == "node.hostname":
-			c.kind = "hostname"
-		case left == "node.id":
-			c.kind = "id"
-		default:
-			return nil, errors.New("unsupported placement constraint")
-		}
-		out = append(out, c)
-	}
-	return out, nil
-}
-
-func matchesConstraints(n engine.Node, checks []parsedConstraint) bool {
-	for _, c := range checks {
-		var matched bool
-		switch c.kind {
-		case "label":
-			matched = labelMatches(n, c.key, c.value)
-		case "role":
-			matched = strings.EqualFold(n.Role, c.value)
-		case "hostname":
-			matched = strings.EqualFold(n.Hostname, c.value)
-		case "id":
-			matched = strings.EqualFold(n.ID, c.value)
-		}
-		if c.negate {
-			matched = !matched
-		}
-		if !matched {
-			return false
-		}
-	}
-	return true
 }

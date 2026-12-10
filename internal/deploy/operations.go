@@ -320,7 +320,7 @@ func (c *Controller) runOperation(ctx context.Context, op state.Operation, actor
 		return state.Outcome{State: "failed", Err: "operation preflight failed"}
 	}
 	var replacement replacementSpec
-	fromDesired, err := c.serviceDesiredTasks(ctx, live.Spec)
+	fromDesired, err := snapshotDesiredTasks(live)
 	if json.Unmarshal(live.Spec, &replacement) != nil || err != nil {
 		return state.Outcome{State: "failed", Err: "operation preflight failed"}
 	}
@@ -457,7 +457,7 @@ func (c *Controller) Wait(ctx context.Context, app, role string) error {
 			Name         string
 			TaskTemplate json.RawMessage
 		}
-		desired, err := c.serviceDesiredTasks(ctx, live.Spec)
+		desired, err := snapshotDesiredTasks(live)
 		if json.Unmarshal(live.Spec, &v) != nil || v.Name != b.Name || err != nil {
 			return errors.New("invalid bound service")
 		}
@@ -476,7 +476,7 @@ func (c *Controller) Wait(ctx context.Context, app, role string) error {
 		if err != nil {
 			return err
 		}
-		if _, err = waitHealthyTarget(ctx, c.rollout(), match, targetForSpec(c.rollout(), live.Spec, desired), startBudget{uptime: uptime}, rolloutTiming{}); err != nil {
+		if _, err = waitHealthyTarget(ctx, c.rollout(), match, targetForSpec(c.rollout(), b.Name, live.Spec, desired), startBudget{uptime: uptime}, rolloutTiming{}); err != nil {
 			return err
 		}
 	}

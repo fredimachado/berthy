@@ -107,7 +107,6 @@ var (
 	errPreviousUpdateUnsettled    = errors.New("deploy deadline exceeded before the previous service update settled")
 	errNativeUpdateIncomplete     = errors.New("native update did not complete")
 	errNoEligibleGlobalNodes      = errors.New("no ready, active server matches the global service")
-	errNodesUnavailable           = errors.New("cluster nodes unavailable")
 )
 
 func applyIntent(ctx context.Context, j journal, e serviceMutator, op string, i state.Intent, auth *engine.RegistryAuth) error {
@@ -264,14 +263,14 @@ func withRolloutCutoff(ctx context.Context, cutoff time.Time) (context.Context, 
 	return ctx, func() {}
 }
 
-type desiredReader interface {
-	DesiredTasks(ctx context.Context, spec json.RawMessage) (int, error)
+type serviceInspector interface {
+	InspectService(context.Context, string) (engine.ServiceSnapshot, error)
 }
 
 // rolloutTarget describes the desired task count and readiness keying for a rollout wait or health check.
 // For a replicated service, global is false and replicas is fixed. For a global service, global is true and
-// desired re-reads the current eligible matching node count on every poll (plan R-C3); a desired count of 0
-// fails with errNoEligibleGlobalNodes and never counts as rolled out.
+// desired inspects the live service fresh on every poll to read Docker's ServiceStatus.DesiredTasks (plan R-C3);
+// a desired count of 0 fails with errNoEligibleGlobalNodes and never counts as rolled out.
 type rolloutTarget struct {
 	global   bool
 	replicas int
@@ -282,25 +281,22 @@ func replicatedTarget(replicas int) rolloutTarget {
 	return rolloutTarget{replicas: replicas}
 }
 
-func targetForSpec(e healthReader, spec json.RawMessage, replicas int) rolloutTarget {
+func targetForSpec(e healthReader, name string, spec json.RawMessage, replicas int) rolloutTarget {
 	if !isGlobalSpec(spec) {
 		return replicatedTarget(replicas)
 	}
 	return rolloutTarget{
 		global: true,
 		desired: func(ctx context.Context) (int, error) {
-			if dr, ok := e.(desiredReader); ok {
-				return dr.DesiredTasks(ctx, spec)
-			}
-			lister, ok := e.(nodeLister)
+			inspector, ok := e.(serviceInspector)
 			if !ok {
-				return 0, errNodesUnavailable
+				return 0, errServiceStatusUnavailable
 			}
-			nodes, err := lister.Nodes(ctx)
+			snap, err := inspector.InspectService(ctx, name)
 			if err != nil {
 				return 0, err
 			}
-			return desiredTasks(ctx, spec, nodes)
+			return snapshotDesiredTasks(snap)
 		},
 	}
 }
@@ -491,7 +487,7 @@ func waitHealthyTarget(ctx context.Context, e healthReader, match taskMatch, tar
 			if readCtx.Err() != nil {
 				return time.Time{}, expired
 			}
-			if errors.Is(derr, errNoEligibleGlobalNodes) || errors.Is(derr, errNodesUnavailable) || errors.Is(derr, errUnsupportedServiceMode) {
+			if errors.Is(derr, errNoEligibleGlobalNodes) || errors.Is(derr, errServiceStatusUnavailable) || errors.Is(derr, errUnsupportedServiceMode) {
 				return time.Time{}, derr
 			}
 			if derr != nil {
@@ -624,7 +620,7 @@ func createRole(ctx context.Context, j journal, e rolloutEngine, op string, i st
 		return "", err
 	}
 	stopStartup()
-	deadline, err := waitHealthyTarget(ctx, e, taskMatch{serviceID: live.ID, generation: i.Generation}, targetForSpec(e, i.Desired, replicas), budget, timing)
+	deadline, err := waitHealthyTarget(ctx, e, taskMatch{serviceID: live.ID, generation: i.Generation}, targetForSpec(e, i.Name, i.Desired, replicas), budget, timing)
 	if err != nil {
 		return "", withRole(err, i.Role)
 	}
@@ -677,7 +673,7 @@ func updateRole(ctx context.Context, j journal, e rolloutEngine, op string, i st
 		return err
 	}
 	stopStartup()
-	if _, err = waitHealthyTarget(ctx, e, taskMatch{serviceID: live.ID, generation: i.Generation}, targetForSpec(e, i.Desired, replicas), budget, timing); err != nil {
+	if _, err = waitHealthyTarget(ctx, e, taskMatch{serviceID: live.ID, generation: i.Generation}, targetForSpec(e, i.Name, i.Desired, replicas), budget, timing); err != nil {
 		return withRole(err, i.Role)
 	}
 	// Add each duration separately so a long configured drain cannot overflow when the grace is added.
@@ -820,7 +816,7 @@ func updateHasTasks(before json.RawMessage) bool {
 	if isGlobalSpec(before) {
 		return true
 	}
-	n, err := desiredTasks(context.Background(), before, nil)
+	n, err := replicatedDesiredTasks(before)
 	if err != nil {
 		return true
 	}
@@ -877,7 +873,7 @@ func waitImageHealthyTarget(ctx context.Context, e healthReader, id, image strin
 		if err == nil {
 			return nil
 		}
-		if errors.Is(err, errNoEligibleGlobalNodes) || errors.Is(err, errNodesUnavailable) || errors.Is(err, errUnsupportedServiceMode) {
+		if errors.Is(err, errNoEligibleGlobalNodes) || errors.Is(err, errServiceStatusUnavailable) || errors.Is(err, errUnsupportedServiceMode) {
 			return err
 		}
 		if !pace.wait(ctx) {
