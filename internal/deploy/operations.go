@@ -148,6 +148,7 @@ func (c *Controller) inspectOperation(ctx context.Context, req Request, operatio
 	desired, n, err := runtimeSpec(live.Spec, b, m.Project, c.Environment, operation, req.Kind, req.Replicas)
 	return b, live, desired, n, err
 }
+
 // errScaleEveryServer refuses scaling a managed connector that runs in Swarm global mode on every matching server.
 const errScaleEveryServer Refusal = "the connector runs on every matching server; change its placement instead"
 
