@@ -3,6 +3,7 @@ package deploy
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"kedgr/internal/api"
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
 	"kedgr/internal/state"
@@ -567,5 +569,65 @@ func TestIngressStatusOfAGlobalConnector(t *testing.T) {
 	status, err = f.ctrl.IngressStatus(ctx)
 	if err != nil || len(status.Connector) != 1 || status.Connector[0].Running != 1 || status.Connector[0].Desired != 2 {
 		t.Fatalf("duplicate-node connector = %+v, err = %v; want Running 1 of 2", status.Connector, err)
+	}
+}
+
+// Scaling an every_server connector is refused before planning or admission changes any state, with the exact public
+// refusal text, while scaling a replicated connector is not refused by this check.
+func TestScaleRefusesEveryServer(t *testing.T) {
+	const want = "the connector runs on every matching server; change its placement instead"
+	ctx := context.Background()
+	admin := Actor{ID: "admin", Admin: true}
+	two := 2
+
+	for _, tc := range []struct {
+		name  string
+		extra string
+	}{
+		{"all servers", `,"placement":{"every_server":true}`},
+		{"labelled", `,"placement":{"every_server":true,"labels":{"tier":"edge"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newIngressFixture(t)
+			m := placedIngressManifest(t, "", tc.extra)
+			creq, err := connectorRequest(m, Request{}, ingressEnv, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(creq.Manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			op, _, err := f.store.Admit(ctx, state.Admission{RequestID: "seed-every", ActorID: "admin", Kind: "deploy", App: manifest.ConnectorAppName, PublicRequest: json.RawMessage(`{}`)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			binding := state.Binding{App: manifest.ConnectorAppName, Role: "connector", Name: "demo-test-ingress-connector", ServiceID: "conn-global-id"}
+			if err := f.store.Finish(ctx, op.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: manifest.ConnectorAppName, Digest: "sha256:" + strings.Repeat("c", 64), Manifest: raw, Bindings: []state.Binding{binding}}}); err != nil {
+				t.Fatal(err)
+			}
+			f.calls.reset()
+
+			if _, err := f.ctrl.Plan(ctx, admin, Request{DeployRequest: api.DeployRequest{App: manifest.ConnectorAppName, Kind: "scale", Replicas: &two, DryRun: true}}); err == nil || err.Error() != want || !PublicMessage(err.Error()) {
+				t.Fatalf("Plan scale = %v (public=%v), want %q", err, err != nil && PublicMessage(err.Error()), want)
+			}
+			if _, _, err := f.ctrl.Admit(ctx, admin, Request{DeployRequest: api.DeployRequest{RequestID: "scale-every", App: manifest.ConnectorAppName, Kind: "scale", Replicas: &two}}); err == nil || err.Error() != want || !PublicMessage(err.Error()) {
+				t.Fatalf("Admit scale = %v (public=%v), want %q", err, err != nil && PublicMessage(err.Error()), want)
+			}
+			if _, err := f.store.Active(ctx); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("refused scale left active operation: %v", err)
+			}
+			if calls := f.calls.all(); len(calls) != 0 {
+				t.Fatalf("refused scale touched Docker or Cloudflare: %v", calls)
+			}
+		})
+	}
+
+	// A replicated (unplaced) connector is not refused by the every_server check.
+	f := newIngressFixture(t)
+	seedDeployed(t, f.store, "api", apiBinding())
+	f.applyIngress("apply-replicated", ingressManifest(t, ""))
+	if _, err := f.ctrl.Plan(ctx, admin, Request{DeployRequest: api.DeployRequest{App: manifest.ConnectorAppName, Kind: "scale", Replicas: &two, DryRun: true}}); err != nil {
+		t.Fatalf("Plan scale on replicated connector unexpectedly failed: %v", err)
 	}
 }

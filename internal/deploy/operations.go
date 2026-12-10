@@ -148,6 +148,17 @@ func (c *Controller) inspectOperation(ctx context.Context, req Request, operatio
 	desired, n, err := runtimeSpec(live.Spec, b, m.Project, c.Environment, operation, req.Kind, req.Replicas)
 	return b, live, desired, n, err
 }
+// errScaleEveryServer refuses scaling a managed connector that runs in Swarm global mode on every matching server.
+const errScaleEveryServer Refusal = "the connector runs on every matching server; change its placement instead"
+
+func isEveryServerConnector(app string, m manifest.Manifest) bool {
+	if app != manifest.ConnectorAppName {
+		return false
+	}
+	_, ok := m.ConnectorWhere().(manifest.EveryServer)
+	return ok
+}
+
 func (c *Controller) planOperation(ctx context.Context, actor Actor, req Request) (Plan, error) {
 	if req.Kind == "restart" || req.Kind == "scale" {
 		m, compose, err := c.appliedCompose(ctx, req.App)
@@ -156,6 +167,9 @@ func (c *Controller) planOperation(ctx context.Context, actor Actor, req Request
 		}
 		if compose {
 			return c.planComposeOperation(ctx, req, m)
+		}
+		if req.Kind == "scale" && isEveryServerConnector(req.App, m) {
+			return Plan{}, errScaleEveryServer
 		}
 	}
 	switch req.Kind {
@@ -288,6 +302,9 @@ func (c *Controller) runOperation(ctx context.Context, op state.Operation, actor
 			return state.Outcome{State: "failed", Err: string(errScaleCompose)}
 		}
 		return c.runComposeRestart(ctx, m, req)
+	}
+	if req.Kind == "scale" && isEveryServerConnector(req.App, m) {
+		return state.Outcome{State: "failed", Err: string(errScaleEveryServer)}
 	}
 	b, live, desired, n, err := c.inspectOperation(ctx, req, op.ID)
 	if err != nil {

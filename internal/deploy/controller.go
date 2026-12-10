@@ -676,12 +676,15 @@ func (c *Controller) Admit(ctx context.Context, actor Actor, req Request) (state
 		}
 	}
 	if c.Store != nil && req.Kind == "scale" {
-		_, compose, err := c.appliedCompose(ctx, req.App)
+		m, compose, err := c.appliedCompose(ctx, req.App)
 		if err != nil {
 			return state.Operation{}, false, err
 		}
 		if compose {
 			return state.Operation{}, false, errScaleCompose
+		}
+		if isEveryServerConnector(req.App, m) {
+			return state.Operation{}, false, errScaleEveryServer
 		}
 	}
 	if req.Kind == "exec" {
