@@ -943,8 +943,27 @@ apps:
 | `hostnames` | Public hostnames for managed ingress. See [step 7](#step-7-put-it-on-the-internet). | none |
 | `service` | The name of an existing Swarm service to adopt. See [adoption](#adopting-an-app-that-already-runs). | `<project>-<environment>-<app>-<role>` |
 | `logging` | The log driver and options of the role's containers. See **Log rotation** below. | `json-file` or `local` with `max-size: 10m`, `max-file: 3` |
+| `placement` | Where the role's tasks run, in place of the app's `placement`: `server` or `labels`. See **Placement** below. | the app's, or any server |
 
 Kedgr names the Swarm service `<project>-<environment>-<app>-<role>`. The API's web role is `todo-prod-api-web`. Other containers on the network can reach it at that name.
+
+**Placement.** An image app, or any of its roles, may set a `placement` block with **exactly one** of `server` and `labels`:
+
+```yaml
+    placement:
+      labels:
+        tier: api
+    roles:
+      web:
+        placement:
+          server: api1
+```
+
+- `placement.server` pins the app or role to one server, by its key in `servers`. Swarm places its tasks with `node.labels.kedgr.server==<name>`.
+- `placement.labels` matches any server that carries all of the listed node labels (each pair becomes a `node.labels.<key>==<value>` constraint). Keys starting with `kedgr.` are reserved, and values hold 1 to 128 characters that Swarm constraints accept.
+- A role's `placement` overrides the app's. Without `placement`, Swarm places tasks on any server and one-off host work (hooks, migrations, image jobs and `run` sessions) runs on the agent's server.
+- In a manifest with two or more `servers`, every image role that mounts `volumes` (and every Compose app) must resolve to `placement.server`; otherwise `config validate` and deploy admission refuse it with `an app with data must name its server when the manifest lists several servers`. Every role across any image app that mounts the same volume name must also resolve to the same server (`volume <volume> is also mounted by apps.<app>.roles.<role>, which is placed elsewhere`).
+- Before changing anything, a deploy checks placement against the live cluster: a pinned server must have joined with its `kedgr.server` label and a working `kedgr node`, and at least one ready, active server must match. See **Data that does not move** below for existing volumes.
 
 **Log rotation.** Docker keeps a container's logs in files. Kedgr gives each role's containers a limit, so a chatty app cannot fill the disk: at most 3 files of 10 MB each. This applies when the role sets no `logging` and the server's default log driver is `json-file` or `local`. To choose the driver or the limits, set `logging`:
 
@@ -1085,6 +1104,7 @@ These run during a deploy. [Step 6](#step-6-ship-a-new-version-of-the-api) expla
 | `file` | The Compose file, relative to the manifest directory. It must be a regular file inside it, not larger than 512 KiB. The CLI reads it and sends it with the deploy. |
 | `stateful` | `true` means a command that would recreate or remove this app is refused unless it carries `--allow-recreate` and an admin token. Once a release with `stateful: true` is applied, a deploy that drops it or changes the app's kind is refused until an admin runs `kedgr stateful clear <app>`. |
 | `project_name` | The Compose project name. Default `<project>-<environment>-<app>`, so `todo-prod-postgres`. Compose names volumes after it, so **never change it** once the app holds data. Set it to the existing name when you adopt a running project. |
+| `placement` | Where the Compose app runs. Only `placement.server` is accepted (`a Compose app runs on one server; use placement.server`). Without it, the app runs on the agent's server. |
 
 Compose rules to remember:
 
@@ -1093,6 +1113,11 @@ Compose rules to remember:
 - A `build:` section is refused. Compose apps deploy images only.
 - Settings that reach into the host (for example, privileged mode, host namespaces, extra capabilities, devices, host bind mounts, `env_file`, secrets or configs read from host files, or sharing a container outside the project) need an `admin` token. The full list is in the [spec](spec-v1.md#compose-app-deploy).
 - A Compose deploy has no automatic rollback and takes no `--version`. The next deploy brings the project to its file.
+- **Compose apps on another server.** When `placement.server` names a server other than the agent's, `kedgr node` runs every Compose command (`config`, `hash`, `up`, `restart`, `ps` and `down`) on that server:
+  - Bind mounts and `env_file` paths name paths on **that server**, not on the agent's server. A bind mount must not point inside `/var/lib/kedgr-node/compose` on that server, which each deploy replaces.
+  - `kedgr node` runs Compose there with `HOME` set to the project directory (and `/var/lib/kedgr-node/compose` for its version check), so only a system-wide Compose plugin works (for example under `/usr/libexec/docker/cli-plugins`), or a standalone Compose binary configured on the node.
+  - When `docker compose up` fails on another server, the stored diagnostic is the fixed text `logs unavailable` (with `up`'s exit status when it exited non-zero), not Compose's output, because Compose there can read host files the agent never sees and cannot redact.
+  - If that server runs an older `kedgr node` (protocol 1), the deploy is refused before any change with `server <name> runs an older kedgr node that cannot run Compose; upgrade it with kedgr setup`.
 
 `examples/todo/deploy/postgres.yml`:
 
@@ -1146,6 +1171,29 @@ Three details matter:
 > ```
 >
 > The agent fills in `${POSTGRES_PASSWORD}` when it deploys. See [Environment](#step-2-write-the-manifest) above.
+
+#### Data that does not move
+
+An app's existing volumes stay on their server. In a cluster of two or more servers, a deploy checks where a Compose app's applied release ran and asks every server whether each image role's volumes exist before changing anything. A placement change that would move a data-bearing app to another server is refused with:
+
+`app <app> keeps its data on server <from>; moving it to <to> is not supported. Back up its volumes, remove the app with its volumes, then deploy it on <to> and restore`
+
+On a remote server, Kedgr creates missing image-role volumes with `kedgr.project` and `kedgr.environment` labels before mounting them so `kedgr node` recognises them as Kedgr's. If an unlabelled volume of the same name already exists on the target server, the deploy is refused with:
+
+`app <app>: volume <volume> on server <server> was not created by Kedgr and may hold data; Kedgr will not mount it. Give the app's volume a new name in the manifest and copy the data into it by hand; see "Copy an unlabelled volume into a Kedgr volume" in the user guide`
+
+If an unlabelled volume of that name exists on a different server than the proposed target, Kedgr treats it as possible data rather than absent and refuses with:
+
+`app <app>: volume <volume> on server <from> was not created by Kedgr and may hold this app's data; Kedgr will not place the app on <to>. Give the app's volume a new name in the manifest and copy the data into it by hand; see "Copy an unlabelled volume into a Kedgr volume" in the user guide`
+
+#### Copy an unlabelled volume into a Kedgr volume
+
+Docker cannot add labels to an existing volume in place, and `kedgr node` refuses to mount an unlabelled volume (including for a Kedgr backup). To move data out of an unlabelled volume safely:
+
+1. Give the app's volume a new name in the manifest and deploy, so Kedgr creates the new labelled volume on the target server.
+2. Stop the role so nothing writes while you copy.
+3. On the server holding the old volume, copy its files into the new volume with a throwaway container that mounts the old volume read-only and the new volume read-write. If the two volumes are on different servers, stream a tar archive from the old volume on its server over SSH into the new volume on the target server.
+4. Start the role again and check that the app reads its data. Keep the old volume until you have confirmed the copy is complete.
 
 #### The overlays
 
@@ -2401,7 +2449,10 @@ apps:
 | `replicas` | How many connectors. Two let an update start the new one before the old one stops. | `1` |
 | `tunnel` | The tunnel's name in Cloudflare. | `<project>-<environment>` |
 | `dns` | Whether Kedgr creates DNS records. | `true` |
+| `placement` | Where the connectors run: `server`, `labels`, or `every_server` (with optional `labels`). `every_server: true` runs one connector on each matching server and replaces `replicas`. | any server |
 | `hostnames` (on a role) | Public hostnames that route to that role's `port`. Only on image apps, and the role needs a `port`. | none |
+
+`ingress.cloudflare.placement` (including `every_server: true`, which runs one connector per matching server and replaces `replicas`) is accepted by manifest validation already; deploying the managed connector with placement and `every_server` lands with the connector placement work.
 
 Store the token, then apply:
 
@@ -2923,6 +2974,8 @@ The **key** is what `restore` takes. A backup is listed only when its descriptio
 
 How a run goes: the `before` job runs and must succeed (a run of it already in progress is waited for, but a Compose command that an earlier run left running is not: the backup fails with `preparation failed: previous run may still be running`); the agent reads the volume through a read-only mount and streams a gzip tar to storage while hashing it; only then it writes the description file, records the run and applies retention (`keep: N` deletes all but the `N` newest backups of this job; objects without a description file are never touched). A failed run is recorded with a detail that starts with its step: `preparation failed`, `archive failed`, `command failed`, `upload failed` or `sidecar failed`. A backup of a command runs the command in place of the first two steps.
 
+Volume backups run on the server that holds the volume: the Compose app's server, or the server of the image role that mounts the volume. Because the archive helper runs the agent's own binary, a server whose Docker reports a different CPU architecture from the agent's is refused before any helper image, volume or container is created there, with `server <name> runs a different CPU architecture; backups there are not supported yet` (prefixed with `backup <backup>: ` on `backup run`). A server whose Docker does not report its CPU architecture, or refuses `/version`, is refused with `server <name> did not report its CPU architecture`.
+
 A successful volume backup warns when files change size while the helper reads them. `backup run` prints the count in `detail`, and `backup list` shows it under `CHANGED`. The column is blank when there is no count, including for older backups.
 
 <!-- kedgr-output: backup-run.golden lines=7-7 -->
@@ -2971,6 +3024,8 @@ kedgr restore todo/prod/postgres/todo/main-db/20261116T010000Z-7.tar.gz --into t
 `restore` needs an **`admin`** token. It streams the archive from storage into a **new** Docker volume, preserving permissions and ownership, and compares the SHA-256 and size to the description file. A mismatch fails the operation with `backup checksum mismatch` and removes the volume. A volume that already exists is refused, and so is a key without a description file. `--dry-run` shows what it would restore: the key, the new volume, the backup, app and volume, when it was taken, its size and checksum.
 
 Restore never overwrites a live volume. It always makes a new one, and you decide what to do with it. `backup list` and `restore` read the backups of every app that was ever deployed, even after `kedgr remove`, so backups stay restorable.
+
+A volume restore runs on the server where the target volume belongs now, according to the currently recorded manifest's placement of that app or volume. The same CPU architecture check applies as for backups: a server with another architecture is refused with `server <name> runs a different CPU architecture; backups there are not supported yet`, and one that does not report its CPU architecture is refused with `server <name> did not report its CPU architecture`.
 
 If the agent stops during a restore, the operation ends `interrupted`, and at its next start the agent removes the half-built volume (it carries the label `kedgr.restore-operation=<operation id>`).
 
@@ -4034,6 +4089,7 @@ The agent reads one JSON file, `/etc/kedgr/agent.json`, which `kedgr setup` writ
 
 | Key | Required | Meaning |
 | --- | --- | --- |
+| `server` | no | Name of the agent's server (lowercase letters, digits, `-` and `_`, matching a `servers` key). `kedgr setup` writes it when targeting a manifest server and never changes it once set (`the agent's server is named <old>; setup does not rename it`). Without it, the agent uses the host's hostname. At start the agent sets its Swarm node's `kedgr.server` label to this name. |
 | `listen` | yes | `address:port`. The address must be a loopback, private or VPN (`100.64.0.0/10`) IP, never `0.0.0.0`. |
 | `docker_socket` | no | Path to the Docker socket. Default `/var/run/docker.sock`. |
 | `approval_ttl` | no | How long a held request waits, a Go duration of at least `1m`. Default `15m`. |
