@@ -9,7 +9,9 @@
 # - removing cache without --volumes records retained_data so drain on api1 stays refused with the kept-data text;
 # - remove refused on ready api2;
 # - stopping api2's fakeserver and running remove deletes it from Swarm (docker node ls) and unregisters it from the
-#   agent (kedgr server list).
+#   agent (kedgr server list);
+# - after removing web and cache's retained volume, setup --server api1 --leave drains, leaves, unregisters and removes
+#   api1 cleanly from both docker node ls and kedgr server list.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 . "$RUN/digests.env"
@@ -281,5 +283,32 @@ else
 fi
 expect_eq "server list no longer shows api2" false \
   "$(jq 'any(.[]; .name == "api2")' <<<"$srv_after")"
+
+# Step 8: remove web and cache's retained volume so api1 holds no app, then leave with setup --leave.
+out=$(cli remove web </dev/null 2>&1); code=$?
+expect_code "remove web before api1 leave succeeds" 0 "$code" "$out"
+out=$(cli remove cache --volumes </dev/null 2>&1); code=$?
+expect_code "remove cache retained volume before api1 leave succeeds" 0 "$code" "$out"
+
+"$BIN" setup -e "$ENVN" --server api1 --leave --manifest-dir "$mdir" --config "$cfg" --json </dev/null \
+  >"$private/leave-api1.json" 2>"$LOG/server-ops-leave-api1.stderr"; code=$?
+expect_code "setup --server api1 --leave succeeds" 0 "$code" "$(cat "$private/leave-api1.json" "$LOG/server-ops-leave-api1.stderr")"
+expect_eq "setup --leave reports ok" true "$(jq -r '.ok // false' "$private/leave-api1.json")"
+
+nodes_after_leave=$(complete_listing inside "$s1" docker node ls --format '{{.ID}}') || die "cannot list Swarm nodes after leave"
+if grep -Fxq -- "$node2" <<<"$nodes_after_leave"; then
+  fail "api1 node left docker node ls" "still found $node2 in: $nodes_after_leave"
+else
+  pass "api1 node left docker node ls"
+fi
+srv_after_leave=$(cli server list --json </dev/null 2>"$private/srv-after-leave.stderr"); code=$?
+expect_code "server list succeeds after leave" 0 "$code" "$srv_after_leave"
+if [ -s "$private/srv-after-leave.stderr" ]; then
+  fail "server list wrote no stderr after leave" "$(cat "$private/srv-after-leave.stderr")"
+else
+  pass "server list wrote no stderr after leave"
+fi
+expect_eq "server list no longer shows api1" false \
+  "$(jq 'any(.[]; .name == "api1")' <<<"$srv_after_leave")"
 
 finish
