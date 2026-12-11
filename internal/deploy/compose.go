@@ -1681,18 +1681,17 @@ func (c *Controller) composeNamesIn(ctx context.Context, dir string, req Request
 	return c.composeNamesAtWithLabels(ctx, dir, req.Manifest.ComposeProject(c.Environment, req.App), false, req.Manifest, req.App)
 }
 
-// composeNamesOn reads the project's configuration in dir and its claims, with only the networks the project manages,
-// with config run on site, the project's server.
-func (c *Controller) composeNamesOn(ctx context.Context, site composeSite, dir, project string) ([]state.Claim, error) {
+// composeConfigOn reads and decodes the project's Compose configuration in dir on site, the project's server.
+func (c *Controller) composeConfigOn(ctx context.Context, site composeSite, dir, project string) (composeConfigFile, error) {
 	out, _, err := site.RunCompose(ctx, engine.ComposeRun{Project: project, Dir: dir, Command: engine.ComposeConfig{}})
 	if err != nil {
-		return nil, site.failure(err, errComposeConfig)
+		return composeConfigFile{}, site.failure(err, errComposeConfig)
 	}
 	var cfg composeConfigFile
 	if json.Unmarshal(out, &cfg) != nil {
-		return nil, errComposeConfig
+		return composeConfigFile{}, errComposeConfig
 	}
-	return composeConfigNames(project, cfg, true)
+	return cfg, nil
 }
 
 // composeNamesAtWithLabels reads the project's configuration and its claims. Unless managedNetworksOnly, it checks the

@@ -980,3 +980,87 @@ func TestRetainedDataRenamedComposeExplicitVolumeRefused(t *testing.T) {
 		t.Fatalf("RetainedData after renamed Compose deploy on b = %+v, err=%v, want empty", got, err)
 	}
 }
+
+func TestRetainedDataImageToComposeSameServerThenRemoveRefusesMove(t *testing.T) {
+	paceWith(t, 5*time.Millisecond, 5*time.Millisecond, 0)
+	ctx := context.Background()
+	c, _, hs := newRetainedCluster(t)
+	// proj-test_data exists on b as an image-app volume (no com.docker.compose.project label, so ProjectVolumes returns []).
+	// ghost-vol is declared in Compose but absent on b, so removal must not record it.
+	hs.volumes = map[string]map[string]string{"b": {"proj-test_data": "yes"}}
+
+	// 1. Deploy image app "db" on b mounting data:/data (Docker name proj-test_data), then remove without --volumes.
+	mImg := placedManifest(onServer("b"), true, "data:/data")
+	mImg.Apps["db"] = mImg.Apps["web"]
+	delete(mImg.Apps, "web")
+	reqImg := Request{DeployRequest: api.DeployRequest{RequestID: "t21-img-dep", App: "db", Version: "sha256:" + strings.Repeat("b", 64), Manifest: mImg}}
+	if got := runBound(t, c.Store, c, reqImg); got.State != "succeeded" {
+		t.Fatalf("initial image deploy db on b: state=%s err=%q", got.State, got.Err)
+	}
+	if rm := runRemoveReq(t, c, "t21-img-rm", "db", false); rm.State != "succeeded" {
+		t.Fatalf("remove image db without --volumes: state=%s err=%q", rm.State, rm.Err)
+	}
+
+	// 2. Convert db to Compose on b naming proj-test_data (reused without Compose project label) and absent ghost-vol.
+	cfgJSON := `{"services":{"database":{"image":"postgres:16","volumes":[{"type":"volume","source":"data","target":"/var/lib/postgresql/data"}]}},"volumes":{"data":{"name":"proj-test_data"},"ghost":{"name":"ghost-vol"}}}`
+	hb, err := hs.Host(ctx, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hb.(*retainedHost).compose = &fakeCompose{config: cfgJSON, hashes: hashOne}
+	reqCmpB := Request{DeployRequest: api.DeployRequest{
+		RequestID:   "t21-cmp-b",
+		App:         "db",
+		Manifest:    composeManifestWithApp("db", onServer("b")),
+		ComposeFile: composeFileOne,
+	}}
+	if got := runBound(t, c.Store, c, reqCmpB); got.State != "succeeded" {
+		t.Fatalf("convert db to Compose on b: state=%s err=%q", got.State, got.Err)
+	}
+	if got, err := c.Store.RetainedData(ctx, ""); err != nil || len(got) != 0 {
+		t.Fatalf("RetainedData after same-server Compose deploy on b = %+v, err=%v, want empty", got, err)
+	}
+
+	// 3. Remove Compose db without --volumes. ProjectVolumes on b is empty (no Compose project label on proj-test_data),
+	// but removal must still record proj-test_data by resolved name and skip confirmed-absent ghost-vol.
+	if rm := runRemoveReq(t, c, "t21-cmp-rm", "db", false); rm.State != "succeeded" {
+		t.Fatalf("remove Compose db without --volumes: state=%s err=%q", rm.State, rm.Err)
+	}
+	wantRetained := []state.RetainedData{{App: "db", Volume: "proj-test_data", Server: "b", Kind: "compose", Project: "shop-test-db"}}
+	if got, err := c.Store.RetainedData(ctx, "db"); err != nil || !reflect.DeepEqual(got, wantRetained) {
+		t.Fatalf("RetainedData after Compose remove without --volumes = %+v, err=%v, want %+v", got, err, wantRetained)
+	}
+
+	// 4. Attempting to deploy db elsewhere (server a, both servers still joined) MUST be refused.
+	composeA := &fakeCompose{config: cfgJSON, hashes: hashOne}
+	c.Compose = composeA
+	const wantMoveA = "app db keeps its data on server b; moving it to a is not supported. Back up its volumes, remove the app with its volumes, then deploy it on a and restore"
+	reqCmpA := Request{DeployRequest: api.DeployRequest{
+		RequestID:   "t21-cmp-a",
+		App:         "db",
+		Manifest:    composeManifestWithApp("db", onServer("a")),
+		ComposeFile: composeFileOne,
+	}}
+	if _, err := c.Plan(ctx, Actor{ID: "admin", Admin: true}, reqCmpA); err == nil || err.Error() != wantMoveA {
+		t.Fatalf("Plan(db Compose on a) = %v, want %q", err, wantMoveA)
+	}
+	if got := runBound(t, c.Store, c, reqCmpA); got.State != "failed" || got.Err != wantMoveA {
+		t.Fatalf("Run(db Compose on a): state=%s err=%q, want failed %q", got.State, got.Err, wantMoveA)
+	}
+	for _, r := range composeA.runs {
+		if _, isUp := r.Command.(engine.ComposeUp); isUp {
+			t.Fatalf("ComposeUp ran on a despite retained volume on b: %+v", r)
+		}
+	}
+
+	// 5. remove --volumes deletes the converted volume on b by name and clears retained_data, unblocking a.
+	if rm := runRemoveReq(t, c, "t21-rm-vols", "db", true); rm.State != "succeeded" {
+		t.Fatalf("remove --volumes on retained converted volume: state=%s err=%q", rm.State, rm.Err)
+	}
+	if _, stillThere := hs.volumes["b"]["proj-test_data"]; stillThere {
+		t.Fatal("proj-test_data still exists on b after remove --volumes")
+	}
+	if got, err := c.Store.RetainedData(ctx, "db"); err != nil || len(got) != 0 {
+		t.Fatalf("RetainedData after remove --volumes = %+v, err=%v, want empty", got, err)
+	}
+}

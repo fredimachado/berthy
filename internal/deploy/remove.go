@@ -728,7 +728,8 @@ func (c *Controller) removeApp(ctx context.Context, opID string, req Request, r 
 			}
 		}
 	case "compose":
-		if err := c.removeProject(ctx, opID, r.site, r.plan.Project, req.Volumes, journal); err != nil {
+		resolvedVols, err := c.removeProjectVolumes(ctx, opID, r.site, r.plan.Project, req.Volumes, journal)
+		if err != nil {
 			return removeFailure(err, errRemoveCompose)
 		}
 		prior, err := c.composeRemovalTargets(ctx, r.plan.Project, req.Volumes)
@@ -748,13 +749,51 @@ func (c *Controller) removeApp(ctx context.Context, opID string, req Request, r 
 			if srv != "" {
 				cleared = append(cleared, state.RetainedData{App: req.App, Server: srv, Kind: "compose", Project: r.plan.Project})
 			}
-		} else if pe, ok := r.site.host.(projectVolumeEngine); ok {
-			remaining, err := pe.ProjectVolumes(ctx, r.plan.Project)
-			if err != nil {
-				return removeFailure(r.site.failure(err, errRemoveCompose), errRemoveCompose)
+		} else {
+			seen := map[string]bool{}
+			var retainedVols []string
+			addRetained := func(vol string) {
+				if vol == "" || seen[vol] {
+					return
+				}
+				seen[vol] = true
+				retainedVols = append(retainedVols, vol)
 			}
-			if srv != "" {
+			if pe, ok := r.site.host.(projectVolumeEngine); ok {
+				remaining, err := pe.ProjectVolumes(ctx, r.plan.Project)
+				if err != nil {
+					return removeFailure(r.site.failure(err, errRemoveCompose), errRemoveCompose)
+				}
 				for _, vol := range remaining {
+					addRetained(vol)
+				}
+			}
+			if len(resolvedVols) > 0 {
+				ce, ok := r.site.host.(composeEngine)
+				if !ok {
+					return removeFailure(errComposeUnavailable, errRemoveCompose)
+				}
+				for _, vol := range resolvedVols {
+					if seen[vol] {
+						continue
+					}
+					found, err := ce.VolumeExists(ctx, vol)
+					if err != nil {
+						var status *engine.StatusError
+						if errors.As(err, &status) && status.NotKedgrs {
+							addRetained(vol)
+							continue
+						}
+						return removeFailure(r.site.failure(err, errRemoveCompose), errRemoveCompose)
+					}
+					if found {
+						addRetained(vol)
+					}
+				}
+			}
+			slices.Sort(retainedVols)
+			if srv != "" {
+				for _, vol := range retainedVols {
 					kept = append(kept, state.RetainedData{App: req.App, Volume: vol, Server: srv, Kind: "compose", Project: r.plan.Project})
 				}
 			}
@@ -853,7 +892,34 @@ func (c *Controller) removeRetainedVolumes(ctx context.Context, opID string, req
 		for _, name := range target.volumes {
 			step("removed volume " + name)
 		}
-		cleared = append(cleared, target.rows...)
+		ce, _ := target.site.host.(composeEngine)
+		for _, row := range target.rows {
+			if slices.Contains(target.volumes, row.Volume) {
+				cleared = append(cleared, row)
+				continue
+			}
+			if ce == nil {
+				return removeFailure(errComposeUnavailable, errRemoveCompose)
+			}
+			found, err := ce.VolumeExists(ctx, row.Volume)
+			if err != nil {
+				return removeFailure(target.site.failure(err, errRemoveVolume), errRemoveVolume)
+			}
+			if !found {
+				cleared = append(cleared, row)
+				continue
+			}
+			removed, err := c.removeVolumeOn(ctx, target.site.host, row.Volume, step)
+			if err != nil {
+				return removeFailure(err, errRemoveVolume)
+			}
+			if removed {
+				cleared = append(cleared, row)
+				c.settle(ctx, []state.Claim{{Kind: state.ClaimVolume, Name: row.Volume}})
+			} else {
+				kept = append(kept, row)
+			}
+		}
 	}
 	if err := c.Store.ForgetAppRetaining(ctx, opID, req.App, kept, cleared); err != nil {
 		return state.Outcome{State: "failed", Err: string(errRemoveState)}
@@ -1014,6 +1080,13 @@ func (c *Controller) removeVolumeOn(ctx context.Context, host Host, name string,
 // they are gone it names the project alone, which Compose resolves by label. The project's volumes are removed only when
 // volumes is set. The run is journaled first, so a recovery can repeat it.
 func (c *Controller) removeProject(ctx context.Context, opID string, site composeSite, project string, volumes bool, journal *int) error {
+	_, err := c.removeProjectVolumes(ctx, opID, site, project, volumes, journal)
+	return err
+}
+
+// removeProjectVolumes is removeProject, also returning every resolved Docker volume name declared or mounted by the
+// stored Compose configuration before the working directory is removed.
+func (c *Controller) removeProjectVolumes(ctx context.Context, opID string, site composeSite, project string, volumes bool, journal *int) ([]string, error) {
 	*journal++
 	ordinal := *journal
 	desired, err := json.Marshal(struct {
@@ -1021,13 +1094,13 @@ func (c *Controller) removeProject(ctx context.Context, opID string, site compos
 		Volumes bool   `json:"volumes"`
 	}{project, volumes})
 	if err != nil {
-		return errRemoveJournal
+		return nil, errRemoveJournal
 	}
 	if err = c.Store.RecordIntent(ctx, opID, state.Intent{Ordinal: ordinal, Kind: composeDownKind, Name: project, Desired: desired}); err != nil {
-		return errRemoveJournal
+		return nil, errRemoveJournal
 	}
 	if err = c.Store.MarkStep(ctx, opID, ordinal, "issued", json.RawMessage(`{}`)); err != nil {
-		return errRemoveJournal
+		return nil, errRemoveJournal
 	}
 	var targets []state.Claim
 	receipt := func(ok bool) json.RawMessage {
@@ -1037,47 +1110,49 @@ func (c *Controller) removeProject(ctx context.Context, opID string, site compos
 		}{ok, targets})
 		return data
 	}
-	err = c.composeDownWithTargets(ctx, site, project, volumes, true, func(claims []state.Claim) error {
+	resolved, err := c.composeDownWithTargets(ctx, site, project, volumes, true, func(claims []state.Claim) error {
 		targets = claims
 		return c.Store.MarkStep(ctx, opID, ordinal, "issued", receipt(false))
 	})
 	if err != nil {
 		if err := c.Store.MarkStep(ctx, opID, ordinal, "finished", receipt(false)); err != nil {
-			return errRemoveJournal
+			return nil, errRemoveJournal
 		}
 		var refusal Refusal
 		if errors.As(err, &refusal) {
-			return err
+			return nil, err
 		}
-		return errRemoveCompose
+		return nil, errRemoveCompose
 	}
 	if err := c.Store.MarkStep(ctx, opID, ordinal, "finished", receipt(true)); err != nil {
-		return errRemoveJournal
+		return nil, errRemoveJournal
 	}
-	return nil
+	return resolved, nil
 }
 
 // composeDown runs `compose down --remove-orphans` on the agent's server, with --volumes when asked, confirms no
 // container of the project is left, and deletes the project's working directory. The handoff parks with it: its only
 // server is the agent's (plan section 2.7).
 func (c *Controller) composeDown(ctx context.Context, project string, volumes bool) error {
-	return c.composeDownWithTargets(ctx, c.agentSite(project), project, volumes, false, nil)
+	_, err := c.composeDownWithTargets(ctx, c.agentSite(project), project, volumes, false, nil)
+	return err
 }
 
 // composeDownWithTargets is composeDown on site, the project's server: down runs there, and the project's networks,
 // volumes and containers are read there. A call that gets no answer from a registered server fails with the server's text.
 // forget is set when the app is removed: the server then deletes its copy of the project's files, .env included, once
-// down exits 0, as the agent deletes its own.
-func (c *Controller) composeDownWithTargets(ctx context.Context, site composeSite, project string, volumes, forget bool, record func([]state.Claim) error) error {
+// down exits 0, as the agent deletes its own. It returns the resolved Docker volume names read from the stored Compose
+// configuration, if any, before the working directory is deleted.
+func (c *Controller) composeDownWithTargets(ctx context.Context, site composeSite, project string, volumes, forget bool, record func([]state.Claim) error) ([]string, error) {
 	if err := c.composeReady(); err != nil {
-		return err
+		return nil, err
 	}
 	settleClaims, inventoried, err := projectNetworks(ctx, site.host, project)
 	if err != nil {
-		return site.failure(err, err)
+		return nil, site.failure(err, err)
 	}
 	if !inventoried && c.Foreign != nil && c.Reserve != nil {
-		return errRemoveCompose
+		return nil, errRemoveCompose
 	}
 	var volumeNames []string
 	if volumes {
@@ -1085,32 +1160,40 @@ func (c *Controller) composeDownWithTargets(ctx context.Context, site composeSit
 			var err error
 			volumeNames, err = pe.ProjectVolumes(ctx, project)
 			if err != nil {
-				return site.failure(err, err)
+				return nil, site.failure(err, err)
 			}
 		} else if c.Foreign != nil {
-			return errRemoveCompose
+			return nil, errRemoveCompose
 		}
 	}
+	var resolvedVolumes []string
 	if _, err := os.Stat(c.composeDir(project)); err == nil {
-		names, err := c.composeNamesOn(ctx, site, c.composeDir(project), project)
+		cfg, err := c.composeConfigOn(ctx, site, c.composeDir(project), project)
 		if f := site.fault(err); f != nil {
-			return f
+			return nil, f
 		}
-		if err != nil && volumes && c.Foreign != nil {
-			return err
+		if err != nil && ((!volumes && forget) || (volumes && c.Foreign != nil)) {
+			return nil, err
 		}
 		if err == nil {
-			for _, claim := range names {
-				if claim.Kind == state.ClaimNetwork && !inventoried {
-					settleClaims = append(settleClaims, claim)
-				}
-				if volumes && claim.Kind == state.ClaimVolume {
-					volumeNames = append(volumeNames, claim.Name)
+			resolvedVolumes = composeResolvedVolumes(cfg)
+			names, nerr := composeConfigNames(project, cfg, true)
+			if nerr != nil && volumes && c.Foreign != nil {
+				return nil, nerr
+			}
+			if nerr == nil {
+				for _, claim := range names {
+					if claim.Kind == state.ClaimNetwork && !inventoried {
+						settleClaims = append(settleClaims, claim)
+					}
+					if volumes && claim.Kind == state.ClaimVolume {
+						volumeNames = append(volumeNames, claim.Name)
+					}
 				}
 			}
 		}
 	} else if !os.IsNotExist(err) {
-		return err
+		return nil, err
 	}
 	for _, name := range volumeNames {
 		claim := state.Claim{Kind: state.ClaimVolume, Name: name}
@@ -1120,20 +1203,20 @@ func (c *Controller) composeDownWithTargets(ctx context.Context, site composeSit
 	if c.Reserve != nil {
 		reserved, err := c.reserveClaims(ctx, targets)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		reserved.added = reserved.leased
 		defer c.finishReservation(ctx, reserved)
 	} else {
 		for _, claim := range targets {
 			if err := c.notForeign(ctx, claim); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 	if record != nil {
 		if err := record(targets); err != nil {
-			return errRemoveJournal
+			return nil, errRemoveJournal
 		}
 	}
 	run := engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposeDown{Volumes: volumes, Forget: forget}}
@@ -1141,10 +1224,10 @@ func (c *Controller) composeDownWithTargets(ctx context.Context, site composeSit
 		// The project's files are gone. Compose finds a project's containers, networks and volumes by label, so the name is
 		// enough; the directory is only a private working directory for the command.
 		if !os.IsNotExist(err) {
-			return err
+			return nil, err
 		}
 		if run.Dir, err = c.newComposeDir(".down-"); err != nil {
-			return err
+			return nil, err
 		}
 		defer c.cleanupCompose(ctx, run.Dir)
 		run.NoFiles = true
@@ -1152,36 +1235,39 @@ func (c *Controller) composeDownWithTargets(ctx context.Context, site composeSit
 	dctx, cancel := context.WithTimeout(ctx, composeDownLimit)
 	defer cancel()
 	if _, _, err := site.RunCompose(dctx, run); err != nil {
-		return site.failure(err, err)
+		return nil, site.failure(err, err)
 	}
 	ce, ok := site.host.(composeEngine)
 	if !ok {
-		return errComposeUnavailable
+		return nil, errComposeUnavailable
 	}
 	containers, err := ce.ComposeContainers(ctx, project)
 	if err != nil {
-		return site.failure(err, err)
+		return nil, site.failure(err, err)
 	}
 	if len(containers) > 0 {
-		return errors.New("project containers remain")
+		return nil, errors.New("project containers remain")
 	}
 	if volumes {
 		pe, ok := site.host.(projectVolumeEngine)
 		if !ok {
-			return errComposeUnavailable
+			return nil, errComposeUnavailable
 		}
 		remaining, err := pe.ProjectVolumes(ctx, project)
 		if err != nil {
-			return site.failure(err, err)
+			return nil, site.failure(err, err)
 		}
 		if len(remaining) > 0 {
-			return errors.New("project volumes remain")
+			return nil, errors.New("project volumes remain")
 		}
 	}
 	if c.Reserve == nil {
 		c.settle(ctx, append(settleClaims, state.Claim{Kind: state.ClaimComposeProject, Name: project}))
 	}
-	return os.RemoveAll(c.composeDir(project))
+	if err := os.RemoveAll(c.composeDir(project)); err != nil {
+		return nil, err
+	}
+	return resolvedVolumes, nil
 }
 
 // recoverRemove finishes journaled service deletions. Compose teardown and claims stay for the next removal, which
