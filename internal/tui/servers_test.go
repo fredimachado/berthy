@@ -466,3 +466,31 @@ func TestOptionalServersFailureLeavesConnectionStatusAndListAlone(t *testing.T) 
 		})
 	}
 }
+
+func TestLeavingServerTabRetiresInflightStatsAndDF(t *testing.T) {
+	m := loadedModel(t, 120, 40)
+	t.Cleanup(m.shutdown)
+	m.status.inflight = map[string]bool{}
+
+	// Open Server tab and let the optional servers list complete, leaving df and stats in flight.
+	keys(m, "3")
+	send(m, serversMsg{rows: fixtureServersTwo()})
+	if !m.status.inflight["stats"] || !m.status.inflight["df"] || !m.status.busy() {
+		t.Fatalf("expected stats and df inflight on Server tab, got %v", m.status.inflight)
+	}
+	staleGen := m.server.gen
+
+	// Switch away to Apps tab while df and stats are still in flight.
+	keys(m, "1")
+	if m.status.inflight["stats"] || m.status.inflight["df"] || m.status.busy() {
+		t.Fatalf("leaving Server tab left inflight requests spinning: %v", m.status.inflight)
+	}
+
+	// Late replies from the retired generation must remain discarded without re-marking busy.
+	send(m, dfMsg{gen: staleGen, dfInfo: dfInfo{}})
+	send(m, statsSeedMsg{gen: staleGen, samples: []metrics.Sample{fixtureSample(testNow, 42)}})
+	send(m, errMsg{src: "df", gen: staleGen, text: "late df error", network: true})
+	if m.status.busy() || m.status.unreachable {
+		t.Fatalf("stale replies after leaving Server tab altered status: inflight=%v unreachable=%v", m.status.inflight, m.status.unreachable)
+	}
+}

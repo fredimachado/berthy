@@ -683,6 +683,8 @@ func (m *Model) stopStats() {
 	}
 	m.server.live = false
 	m.server.gen++
+	delete(m.status.inflight, "df")
+	delete(m.status.inflight, "stats")
 }
 
 // shutdown ends the streams.
