@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"kedgr/internal/api"
 	"kedgr/internal/engine"
@@ -22,10 +23,32 @@ type retainedHost struct {
 	composeVolumeHost
 	removed        []string
 	downs          []engine.ComposeRun
+	compose        ComposeRunner
 	keepVolsOnDown bool
 	postDownVolErr error
 	postDownVolFn  func(ctx context.Context, project string) ([]string, error)
 	downRan        bool
+}
+
+func (h *retainedHost) InspectVolume(_ context.Context, name string) (engine.VolumeInfo, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.volumes != nil && h.volumes[name] != "" {
+		return engine.VolumeInfo{Driver: "local"}, nil
+	}
+	return engine.VolumeInfo{}, &engine.StatusError{Code: http.StatusNotFound}
+}
+
+func (h *retainedHost) LocalNetwork(ctx context.Context, name string) (engine.Network, error) {
+	return h.InspectNetwork(ctx, name)
+}
+
+func (h *retainedHost) InspectImageContent(context.Context, string) (engine.ImageContent, error) {
+	return engine.ImageContent{}, &engine.StatusError{Code: http.StatusNotFound}
+}
+
+func (h *retainedHost) InspectContainer(_ context.Context, id string) (engine.ContainerSnapshot, error) {
+	return runningComposeSnapshot(id), nil
 }
 
 func (h *retainedHost) RemoveVolume(_ context.Context, name string) error {
@@ -61,15 +84,21 @@ func (h *retainedHost) ProjectVolumes(ctx context.Context, project string) ([]st
 	return h.composeVolumeHost.ProjectVolumes(ctx, project)
 }
 
-func (h *retainedHost) RunCompose(_ context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
+func (h *retainedHost) RunCompose(ctx context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.downs = append(h.downs, r)
 	if down, ok := r.Command.(engine.ComposeDown); ok {
 		h.downRan = true
 		if down.Volumes && !h.keepVolsOnDown && h.projectVolumes != nil {
 			delete(h.projectVolumes, r.Project)
 		}
+		h.mu.Unlock()
+		return nil, nil, nil
+	}
+	comp := h.compose
+	h.mu.Unlock()
+	if comp != nil {
+		return comp.Run(ctx, r)
 	}
 	return nil, nil, nil
 }
@@ -789,5 +818,165 @@ func TestComposeRemoveRefusesIncompleteVolumeEntries(t *testing.T) {
 				t.Fatalf("RetainedData after %s = %+v, err=%v, want %+v", tc.name, got, err, want)
 			}
 		})
+	}
+}
+
+func composeManifestWithApp(app string, p *manifest.Placement) manifest.Manifest {
+	m := placedCompose(p)
+	if app != "db" {
+		m.Apps[app] = m.Apps["db"]
+		delete(m.Apps, "db")
+	}
+	return m
+}
+
+func composeConfigWithVolume(volName string) string {
+	return `{"services":{"database":{"image":"postgres:16","volumes":[{"type":"volume","source":"data","target":"/var/lib/postgresql/data"}]}},"volumes":{"data":{"name":"` + volName + `"}}}`
+}
+
+func TestRetainedDataImageToComposeRefusedOnOtherServer(t *testing.T) {
+	paceWith(t, 5*time.Millisecond, 5*time.Millisecond, 0)
+	ctx := context.Background()
+	c, e, hs := newRetainedCluster(t)
+	hs.volumes = map[string]map[string]string{"b": {"proj-test_data": "yes"}}
+
+	// 1. Deploy image app "db" on server b mounting data:/data (Docker name proj-test_data), then remove without --volumes.
+	mImg := placedManifest(onServer("b"), true, "data:/data")
+	mImg.Apps["db"] = mImg.Apps["web"]
+	delete(mImg.Apps, "web")
+	reqImg := Request{DeployRequest: api.DeployRequest{RequestID: "t1-img-dep", App: "db", Version: "sha256:" + strings.Repeat("b", 64), Manifest: mImg}}
+	if got := runBound(t, c.Store, c, reqImg); got.State != "succeeded" {
+		t.Fatalf("initial image deploy db on b: state=%s err=%q", got.State, got.Err)
+	}
+	if rm := runRemoveReq(t, c, "t1-img-rm", "db", false); rm.State != "succeeded" {
+		t.Fatalf("remove image db without --volumes: state=%s err=%q", rm.State, rm.Err)
+	}
+
+	// 2. Convert app "db" to Compose explicitly naming proj-test_data and try deploying on server a while both
+	// servers remain joined, and also with no placement on a single-node cluster (defaulting to agent server a).
+	composeRunner := &fakeCompose{config: composeConfigWithVolume("proj-test_data"), hashes: hashOne}
+	c.Compose = composeRunner
+	const wantMoveA = "app db keeps its data on server b; moving it to a is not supported. Back up its volumes, remove the app with its volumes, then deploy it on a and restore"
+	savedNodes := append([]engine.Node(nil), e.nodes...)
+	mSingleA := composeManifestWithApp("db", nil)
+	mSingleA.Servers = nil
+	for _, tc := range []struct {
+		name  string
+		nodes []engine.Node
+		m     manifest.Manifest
+	}{
+		{"pinned to a while both joined", savedNodes, composeManifestWithApp("db", onServer("a"))},
+		{"unplaced on single-node cluster targeting a", savedNodes[:1], mSingleA},
+	} {
+		e.nodes = tc.nodes
+		req := Request{DeployRequest: api.DeployRequest{
+			RequestID:   "t1-cmp-" + tc.name,
+			App:         "db",
+			Manifest:    tc.m,
+			ComposeFile: composeFileOne,
+		}}
+		if _, err := c.Plan(ctx, Actor{ID: "admin", Admin: true}, req); err == nil || err.Error() != wantMoveA {
+			t.Fatalf("Plan(db compose %s) = %v, want %q", tc.name, err, wantMoveA)
+		}
+		if got := runBound(t, c.Store, c, req); got.State != "failed" || got.Err != wantMoveA {
+			t.Fatalf("Run(db compose %s): state=%s err=%q, want failed %q", tc.name, got.State, got.Err, wantMoveA)
+		}
+	}
+	e.nodes = savedNodes
+	for _, r := range composeRunner.runs {
+		if _, isUp := r.Command.(engine.ComposeUp); isUp {
+			t.Fatalf("ComposeUp ran despite retained image volume on b: %+v", r)
+		}
+	}
+
+	// 3. Deploying the converted Compose app on server b (same server) succeeds and clears the retained row.
+	hb, err := hs.Host(ctx, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hb.(*retainedHost).compose = &fakeCompose{config: composeConfigWithVolume("proj-test_data"), hashes: hashOne}
+	reqB := Request{DeployRequest: api.DeployRequest{
+		RequestID:   "t1-cmp-b",
+		App:         "db",
+		Manifest:    composeManifestWithApp("db", onServer("b")),
+		ComposeFile: composeFileOne,
+	}}
+	if _, err := c.Plan(ctx, Actor{ID: "admin", Admin: true}, reqB); err != nil {
+		t.Fatalf("Plan(db compose on b) = %v, want nil", err)
+	}
+	if got := runBound(t, c.Store, c, reqB); got.State != "succeeded" {
+		t.Fatalf("Run(db compose on b): state=%s err=%q", got.State, got.Err)
+	}
+	if got, err := c.Store.RetainedData(ctx, ""); err != nil || len(got) != 0 {
+		t.Fatalf("RetainedData after image-to-Compose deploy on b = %+v, err=%v, want empty", got, err)
+	}
+}
+
+func TestRetainedDataRenamedComposeExplicitVolumeRefused(t *testing.T) {
+	paceWith(t, 5*time.Millisecond, 5*time.Millisecond, 0)
+	ctx := context.Background()
+	c, e, hs := newRetainedCluster(t)
+	hs.projectVolumes = map[string]map[string][]string{"b": {"shop-test-db": {"shared-data"}}}
+	hs.volumes = map[string]map[string]string{"b": {"shared-data": "yes"}}
+
+	// 1. Seed Compose app "db" on b with explicit volume "shared-data" and remove without --volumes.
+	seedComposeRelease(t, c.Store, placedCompose(onServer("b")))
+	if rm := runRemoveReq(t, c, "t1-ren-rm", "db", false); rm.State != "succeeded" {
+		t.Fatalf("remove compose db: state=%s err=%q", rm.State, rm.Err)
+	}
+
+	// 2. Try deploying renamed Compose app "database" (new project shop-test-database) on server a with explicit volume "shared-data",
+	// both while b is still joined and after b leaves Swarm.
+	composeRunner := &fakeCompose{config: composeConfigWithVolume("shared-data"), hashes: hashOne}
+	c.Compose = composeRunner
+	const wantMoveA = "app database keeps its data on server b; moving it to a is not supported. Back up its volumes, remove the app with its volumes, then deploy it on a and restore"
+	savedNodes := append([]engine.Node(nil), e.nodes...)
+	for _, tc := range []struct {
+		name  string
+		nodes []engine.Node
+	}{
+		{"b joined", savedNodes},
+		{"b departed", []engine.Node{savedNodes[0], savedNodes[2], savedNodes[3]}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e.nodes = tc.nodes
+			req := Request{DeployRequest: api.DeployRequest{
+				RequestID:   "t1-ren-" + tc.name,
+				App:         "database",
+				Manifest:    composeManifestWithApp("database", onServer("a")),
+				ComposeFile: composeFileOne,
+			}}
+			if _, err := c.Plan(ctx, Actor{ID: "admin", Admin: true}, req); err == nil || err.Error() != wantMoveA {
+				t.Fatalf("Plan(database on a, %s) = %v, want %q", tc.name, err, wantMoveA)
+			}
+			if got := runBound(t, c.Store, c, req); got.State != "failed" || got.Err != wantMoveA {
+				t.Fatalf("Run(database on a, %s): state=%s err=%q, want failed %q", tc.name, got.State, got.Err, wantMoveA)
+			}
+		})
+	}
+	for _, r := range composeRunner.runs {
+		if _, isUp := r.Command.(engine.ComposeUp); isUp {
+			t.Fatalf("ComposeUp ran despite retained explicit volume on b: %+v", r)
+		}
+	}
+
+	// 3. Restore b: deploying renamed Compose app "database" on b succeeds and clears the retained row for shared-data.
+	e.nodes = savedNodes
+	hb, err := hs.Host(ctx, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hb.(*retainedHost).compose = &fakeCompose{config: composeConfigWithVolume("shared-data"), hashes: hashOne}
+	reqB := Request{DeployRequest: api.DeployRequest{
+		RequestID:   "t1-ren-b",
+		App:         "database",
+		Manifest:    composeManifestWithApp("database", onServer("b")),
+		ComposeFile: composeFileOne,
+	}}
+	if got := runBound(t, c.Store, c, reqB); got.State != "succeeded" {
+		t.Fatalf("Run(database on b): state=%s err=%q", got.State, got.Err)
+	}
+	if got, err := c.Store.RetainedData(ctx, ""); err != nil || len(got) != 0 {
+		t.Fatalf("RetainedData after renamed Compose deploy on b = %+v, err=%v, want empty", got, err)
 	}
 }

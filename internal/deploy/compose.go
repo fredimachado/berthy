@@ -831,6 +831,9 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		}
 	}
 	check = "compose volumes"
+	if err := c.checkComposeRetainedVolumes(ctx, req.App, site.server, cfg); err != nil {
+		return composeChecked{}, err
+	}
 	inspector, _ := site.host.(interface {
 		InspectVolume(context.Context, string) (engine.VolumeInfo, error)
 	})
@@ -1172,7 +1175,13 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	if err != nil {
 		return failedWith(errComposeJournal)
 	}
-	release := &state.Release{App: req.App, Digest: composeDigest(req.ComposeFile), Commit: req.Commit, Modified: req.Modified, Manifest: manifestJSON, ClearedRetained: c.accountedRetainedData(req.Manifest, req.App)}
+	cleared := c.accountedRetainedData(req.Manifest, req.App)
+	if to := composeTargetServer(checked.Site.server, c.hosts()); to != "" {
+		for _, volName := range composeResolvedVolumes(checked.Config) {
+			cleared = append(cleared, state.RetainedData{App: req.App, Volume: volName, Server: to, Kind: "compose", Project: project})
+		}
+	}
+	release := &state.Release{App: req.App, Digest: composeDigest(req.ComposeFile), Commit: req.Commit, Modified: req.Modified, Manifest: manifestJSON, ClearedRetained: cleared}
 	settings, err := releaseSettings(req, rollback)
 	if err != nil {
 		return failedWith(errComposeJournal)
@@ -1768,6 +1777,70 @@ func (c *Controller) checkComposeNetworkModes(ctx context.Context, m manifest.Ma
 	}
 	return nil
 }
+
+// composeTargetServer returns the server a Compose site targets: siteServer when set, otherwise the agent's server.
+func composeTargetServer(siteServer string, hs Hosts) string {
+	if siteServer != "" {
+		return siteServer
+	}
+	if hs != nil {
+		return hs.AgentServer()
+	}
+	return ""
+}
+
+// composeResolvedVolumes returns every resolved Docker volume name declared in cfg.Volumes or mounted as a volume by
+// cfg.Services, sorted and deduplicated.
+func composeResolvedVolumes(cfg composeConfigFile) []string {
+	seen := map[string]bool{}
+	var names []string
+	add := func(name string) {
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	for _, key := range sortedKeys(cfg.Volumes) {
+		add(cfg.Volumes[key].Name)
+	}
+	for _, svcName := range sortedKeys(cfg.Services) {
+		for _, mount := range cfg.Services[svcName].Volumes {
+			if mount.Type != "volume" {
+				continue
+			}
+			if v, ok := cfg.Volumes[mount.Source]; ok && v.Name != "" {
+				add(v.Name)
+			} else if mount.Source != "" {
+				add(mount.Source)
+			}
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// checkComposeRetainedVolumes refuses placing any resolved Compose volume on another server than a retained_data row
+// for that Docker volume name, regardless of whether the retained row came from an image app or another Compose project.
+func (c *Controller) checkComposeRetainedVolumes(ctx context.Context, app, siteServer string, cfg composeConfigFile) error {
+	if c.Store == nil {
+		return nil
+	}
+	to := composeTargetServer(siteServer, c.hosts())
+	for _, volName := range composeResolvedVolumes(cfg) {
+		retained, err := c.Store.RetainedDataByVolume(ctx, volName)
+		if err != nil {
+			return placementFailure{err}
+		}
+		for _, r := range retained {
+			if r.Server != to {
+				return refuseMove(app, r.Server, to)
+			}
+		}
+	}
+	return nil
+}
+
 func composeConfigNames(project string, cfg composeConfigFile, managedNetworksOnly bool) ([]state.Claim, error) {
 	if !engine.ValidName(project) {
 		return nil, invalidComposeName("project", "")
