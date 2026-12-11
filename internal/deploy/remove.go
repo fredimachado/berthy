@@ -217,10 +217,13 @@ func projectNetworks(ctx context.Context, host Host, project string) ([]state.Cl
 }
 
 type retainedComposeTarget struct {
-	site    composeSite
-	project string
-	volumes []string
-	rows    []state.RetainedData
+	site         composeSite
+	project      string
+	hasExternal  bool
+	composeOwned []state.RetainedData
+	imageOwned   []state.RetainedData
+	absentRows   []state.RetainedData
+	unownedRows  []state.RetainedData
 }
 
 // removal is everything a removal needs to know, read once: the plan, and what the run acts on.
@@ -561,6 +564,7 @@ func (c *Controller) planRetainedCleanup(ctx context.Context, r *removal, retain
 			composeGroups[k] = append(composeGroups[k], row)
 		}
 	}
+	appProject := c.appManifestProject(ctx, r.plan.App)
 	for _, k := range composeOrder {
 		rows := composeGroups[k]
 		if err := c.composeReady(); err != nil {
@@ -577,23 +581,42 @@ func (c *Controller) planRetainedCleanup(ctx context.Context, r *removal, retain
 		if !ok {
 			return refuseRetainedVolume(rows[0].Volume, rows[0].Server)
 		}
-		vols, err := pe.ProjectVolumes(ctx, k.project)
-		if err != nil {
+		if _, err := pe.ProjectVolumes(ctx, k.project); err != nil {
 			return refuseRetainedVolume(rows[0].Volume, rows[0].Server)
 		}
 		site, err := c.composeSiteOnHost(k.project, k.server, host, remote)
 		if err != nil {
 			return err
 		}
-		r.plan.Volumes = append(r.plan.Volumes, vols...)
-		r.retainedCompose = append(r.retainedCompose, retainedComposeTarget{
-			site:    site,
-			project: k.project,
-			volumes: vols,
-			rows:    rows,
-		})
+		target := retainedComposeTarget{site: site, project: k.project}
+		for _, row := range rows {
+			if row.External {
+				target.hasExternal = true
+			}
+			cls, err := c.classifyRetainedComposeRow(ctx, host, row, appProject)
+			if err != nil {
+				return err
+			}
+			switch cls {
+			case retainedVolAbsent:
+				target.absentRows = append(target.absentRows, row)
+			case retainedVolComposeOwned:
+				target.composeOwned = append(target.composeOwned, row)
+				r.plan.Volumes = append(r.plan.Volumes, row.Volume)
+			case retainedVolImageOwned:
+				target.imageOwned = append(target.imageOwned, row)
+				r.plan.Volumes = append(r.plan.Volumes, row.Volume)
+			case retainedVolUnowned:
+				target.unownedRows = append(target.unownedRows, row)
+				r.plan.KeptVolumes = append(r.plan.KeptVolumes, keptUnownedVolumeText(row.Volume, row.Server))
+			}
+		}
+		r.retainedCompose = append(r.retainedCompose, target)
 	}
 	sort.Strings(r.plan.Volumes)
+	r.plan.Volumes = slices.Compact(r.plan.Volumes)
+	sort.Strings(r.plan.KeptVolumes)
+	r.plan.KeptVolumes = slices.Compact(r.plan.KeptVolumes)
 	if hasImage {
 		r.plan.Kind = "image"
 	} else if len(r.retainedCompose) > 0 {
@@ -1007,31 +1030,10 @@ func (c *Controller) removeRetainedVolumes(ctx context.Context, opID string, req
 	if len(imageClaims) > 0 {
 		c.settle(ctx, imageClaims)
 	}
-	appProject := c.appManifestProject(ctx, req.App)
 	for _, target := range r.retainedCompose {
-		var composeOwned, imageOwned, absentRows, unownedRows []state.RetainedData
-		hasExternal := false
-		for _, row := range target.rows {
-			if row.External {
-				hasExternal = true
-			}
-			cls, err := c.classifyRetainedComposeRow(ctx, target.site.host, row, appProject)
-			if err != nil {
-				return removeFailure(err, errRemoveVolume)
-			}
-			switch cls {
-			case retainedVolAbsent:
-				absentRows = append(absentRows, row)
-			case retainedVolComposeOwned:
-				composeOwned = append(composeOwned, row)
-			case retainedVolImageOwned:
-				imageOwned = append(imageOwned, row)
-			case retainedVolUnowned:
-				unownedRows = append(unownedRows, row)
-			}
-		}
-		cleared = append(cleared, absentRows...)
-		if len(composeOwned) > 0 && !hasExternal {
+		cleared = append(cleared, target.absentRows...)
+		directDelete := target.imageOwned
+		if len(target.composeOwned) > 0 && !target.hasExternal {
 			if err := c.removeProject(ctx, opID, target.site, target.project, true, journal); err != nil {
 				return removeFailure(err, errRemoveCompose)
 			}
@@ -1040,14 +1042,14 @@ func (c *Controller) removeRetainedVolumes(ctx context.Context, opID string, req
 				return state.Outcome{State: "failed", Err: string(errRemoveState)}
 			}
 			c.settle(ctx, prior)
-			for _, row := range composeOwned {
+			for _, row := range target.composeOwned {
 				step("removed volume " + row.Volume)
 			}
-			cleared = append(cleared, composeOwned...)
+			cleared = append(cleared, target.composeOwned...)
 		} else {
-			imageOwned = append(composeOwned, imageOwned...)
+			directDelete = append(append([]state.RetainedData(nil), target.composeOwned...), target.imageOwned...)
 		}
-		for _, row := range imageOwned {
+		for _, row := range directDelete {
 			removed, err := c.removeVolumeOn(ctx, target.site.host, row.Volume, step)
 			if err != nil {
 				return removeFailure(err, errRemoveVolume)
@@ -1059,7 +1061,7 @@ func (c *Controller) removeRetainedVolumes(ctx context.Context, opID string, req
 				kept = append(kept, row)
 			}
 		}
-		for _, row := range unownedRows {
+		for _, row := range target.unownedRows {
 			step(keptUnownedVolumeText(row.Volume, row.Server))
 			kept = append(kept, row)
 		}

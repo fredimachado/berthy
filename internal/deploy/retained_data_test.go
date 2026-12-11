@@ -1229,3 +1229,129 @@ func TestRetainedComposeVolumeOwnershipGatedDeletion(t *testing.T) {
 		}
 	}
 }
+
+func TestRetainedComposePlanAndRunAgreeOnOwnership(t *testing.T) {
+	paceWith(t, 5*time.Millisecond, 5*time.Millisecond, 0)
+	ctx := context.Background()
+	c, _, hs := newRetainedCluster(t)
+	c.Project = "proj"
+
+	// 1. Deploy image app "db" on b so proj-test_data gets Kedgr image labels, then keep-remove.
+	mImg := placedManifest(onServer("b"), true, "data:/data")
+	mImg.Apps["db"] = mImg.Apps["web"]
+	delete(mImg.Apps, "web")
+	reqImg := Request{DeployRequest: api.DeployRequest{RequestID: "t32-img-dep", App: "db", Version: "sha256:" + strings.Repeat("b", 64), Manifest: mImg}}
+	if got := runBound(t, c.Store, c, reqImg); got.State != "succeeded" {
+		t.Fatalf("image deploy db on b: state=%s err=%q", got.State, got.Err)
+	}
+	if rm := runRemoveReq(t, c, "t32-img-rm", "db", false); rm.State != "succeeded" {
+		t.Fatalf("image keep-remove db: state=%s err=%q", rm.State, rm.Err)
+	}
+
+	// Prepare mixed volumes on b:
+	// - proj-test-db_owned: Compose-owned volume (has com.docker.compose.project=proj-test-db)
+	// - proj-test_data: converted same-app image volume (created above)
+	// - ext-data: external:true volume
+	// - other-unlabelled: remote 403 NotKedgrs unlabelled volume
+	// - gone-vol: present during keep-remove, absent during remove --volumes
+	hb, err := hs.Host(ctx, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rhb := hb.(*retainedHost)
+	rhb.projectVolumes["proj-test-db"] = []string{"proj-test-db_owned"}
+	hs.volumes["b"]["proj-test-db_owned"] = "yes"
+	hs.volumeLabels["b"]["proj-test-db_owned"] = map[string]string{"com.docker.compose.project": "proj-test-db"}
+	hs.volumes["b"]["ext-data"] = "yes"
+	hs.volumes["b"]["other-unlabelled"] = "yes"
+	hs.volumes["b"]["gone-vol"] = "yes"
+
+	cfgJSON := `{"services":{"database":{"image":"postgres:16","volumes":[` +
+		`{"type":"volume","source":"owned","target":"/owned"},` +
+		`{"type":"volume","source":"data","target":"/data"},` +
+		`{"type":"volume","source":"ext","target":"/ext"},` +
+		`{"type":"volume","source":"unlabelled","target":"/unlabelled"},` +
+		`{"type":"volume","source":"gone","target":"/gone"}]}},` +
+		`"volumes":{` +
+		`"owned":{"name":"proj-test-db_owned"},` +
+		`"data":{"name":"proj-test_data"},` +
+		`"ext":{"name":"ext-data","external":true},` +
+		`"unlabelled":{"name":"other-unlabelled"},` +
+		`"gone":{"name":"gone-vol"}}}`
+	rhb.compose = &fakeCompose{config: cfgJSON, hashes: hashOne}
+	mCmp := composeManifestWithApp("db", onServer("b"))
+	mCmp.Project = "proj"
+	reqCmp := Request{DeployRequest: api.DeployRequest{
+		RequestID:   "t32-cmp-b",
+		App:         "db",
+		Manifest:    mCmp,
+		ComposeFile: composeFileOne,
+	}}
+	if got := runBound(t, c.Store, c, reqCmp); got.State != "succeeded" {
+		t.Fatalf("compose deploy db on b: state=%s err=%q", got.State, got.Err)
+	}
+	if rm := runRemoveReq(t, c, "t32-cmp-keep", "db", false); rm.State != "succeeded" {
+		t.Fatalf("compose keep-remove db: state=%s err=%q", rm.State, rm.Err)
+	}
+
+	// Remove gone-vol out-of-band (confirmed absent) and mark other-unlabelled as 403 NotKedgrs on the remote node.
+	delete(hs.volumes["b"], "gone-vol")
+	hs.volumes["b"]["other-unlabelled"] = "unlabelled"
+	rhb.removed = nil
+
+	// 2. Plan remove --volumes --dry-run and check exact planned deletion and kept lists.
+	plan, err := c.Plan(ctx, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{
+		Kind:    "remove",
+		App:     "db",
+		Volumes: true,
+		DryRun:  true,
+	}})
+	if err != nil {
+		t.Fatalf("Plan(remove --volumes): %v", err)
+	}
+	if plan.Remove == nil {
+		t.Fatal("Plan.Remove is nil")
+	}
+	wantDelete := []string{"proj-test-db_owned", "proj-test_data"}
+	if !slices.Equal(plan.Remove.Volumes, wantDelete) {
+		t.Fatalf("plan.Remove.Volumes = %v, want %v", plan.Remove.Volumes, wantDelete)
+	}
+	wantKept := []string{
+		"volume ext-data on b is kept: Kedgr does not own it; remove it by hand if it is no longer needed",
+		"volume other-unlabelled on b is kept: Kedgr does not own it; remove it by hand if it is no longer needed",
+	}
+	if !slices.Equal(plan.Remove.KeptVolumes, wantKept) {
+		t.Fatalf("plan.Remove.KeptVolumes = %q, want %q", plan.Remove.KeptVolumes, wantKept)
+	}
+
+	// 3. Execute remove --volumes and confirm the run deletes the exact planned set and reports the exact kept texts.
+	op := runRemoveReq(t, c, "t32-rm-vols", "db", true)
+	if op.State != "succeeded" {
+		t.Fatalf("Run(remove --volumes): state=%s err=%q", op.State, op.Err)
+	}
+	gotDeleted := slices.Clone(rhb.removed)
+	slices.Sort(gotDeleted)
+	if !slices.Equal(gotDeleted, plan.Remove.Volumes) {
+		t.Fatalf("run deleted %v, want exact planned set %v", gotDeleted, plan.Remove.Volumes)
+	}
+	if hs.volumes["b"]["ext-data"] == "" || hs.volumes["b"]["other-unlabelled"] == "" {
+		t.Fatalf("kept volumes were unexpectedly deleted: volumes=%v", hs.volumes["b"])
+	}
+	gotRetained, err := c.Store.RetainedData(ctx, "db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotRetNames []string
+	for _, r := range gotRetained {
+		gotRetNames = append(gotRetNames, r.Volume)
+	}
+	if !slices.Equal(gotRetNames, []string{"ext-data", "other-unlabelled"}) {
+		t.Fatalf("RetainedData after run = %v, want [ext-data other-unlabelled]", gotRetNames)
+	}
+	gotSteps := steps(t, c.Store, op.ID)
+	for _, keptLine := range plan.Remove.KeptVolumes {
+		if !hasStep(gotSteps, keptLine) {
+			t.Fatalf("run steps %q missing planned kept line %q", gotSteps, keptLine)
+		}
+	}
+}
