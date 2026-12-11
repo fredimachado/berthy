@@ -977,9 +977,8 @@ func TestRemoveImageVolumesUsesVolumeHost(t *testing.T) {
 func TestRemoveFailsWhenPlannedVolumeHasNoRecordedHost(t *testing.T) {
 	ctx := context.Background()
 	f := newRemoveFixture(t)
-	f.docker.volumes["demo-test_first"] = ""
 	f.docker.volumes["demo-test_second"] = ""
-	claim := state.Claim{Kind: state.ClaimVolume, Name: "demo-test_first"}
+	claim := state.Claim{Kind: state.ClaimVolume, Name: "demo-test_data"}
 	if err := f.store.AddClaims(ctx, []state.Claim{claim}); err != nil {
 		t.Fatal(err)
 	}
@@ -991,8 +990,8 @@ func TestRemoveFailsWhenPlannedVolumeHasNoRecordedHost(t *testing.T) {
 	if len(r.live) == 0 || len(r.routes) == 0 {
 		t.Fatalf("expected live services and routes in removal fixture: live=%d routes=%d", len(r.live), len(r.routes))
 	}
-	r.plan.Volumes = []string{"demo-test_first", "demo-test_second"}
-	r.volumeHosts = map[string]Host{"demo-test_first": f.docker}
+	r.plan.Volumes = []string{"demo-test_data", "demo-test_second"}
+	r.volumeHosts = map[string]Host{"demo-test_data": f.docker}
 
 	callsBefore := len(f.calls.all())
 	servicesBefore := f.services()
@@ -1017,7 +1016,7 @@ func TestRemoveFailsWhenPlannedVolumeHasNoRecordedHost(t *testing.T) {
 	if len(f.docker.removed) != 0 {
 		t.Fatalf("removed volumes = %v, want none", f.docker.removed)
 	}
-	for _, vol := range []string{"demo-test_first", "demo-test_second"} {
+	for _, vol := range []string{"demo-test_data", "demo-test_second"} {
 		if _, ok := f.docker.volumes[vol]; !ok {
 			t.Fatalf("volume %s was removed despite missing recorded host", vol)
 		}
