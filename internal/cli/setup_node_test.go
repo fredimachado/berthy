@@ -895,3 +895,32 @@ func TestNodeVerifyRefusalsAndTokenRedaction(t *testing.T) {
 		})
 	}
 }
+
+func TestServersOnAgentFramesTokenWithCompletionMarker(t *testing.T) {
+	dir := writeClusterManifest(t, twoServerNodeOverlay)
+	const joinNodeID = "nodeapi100000000000000001"
+	fake := newJoinClusterFake(t, joinNodeID)
+	mgr := &nodeFakeHost{
+		joinFakeHost: &joinFakeHost{base: installedManagerBox(t, "ops@pg", "172.31.250.10"), isManager: true, fake: fake, nodeID: "nodepg0000000000000000001"},
+		serverDigest: testNodeDigest,
+	}
+	box := makeExistingNodeBox(t, fake, joinNodeID, "")
+	rec := withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+	t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
+	withSetupServers(t, func(context.Context, string, string, string, string) ([]api.Server, error) {
+		return nil, setup.ErrUnreachable
+	})
+
+	code, out, errout := runSetupCtx(t.Context(), "-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
+	if code != 0 || errout != "" {
+		t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+	}
+	idx := scriptIndex(rec["ops@pg"].scripts, "agent setup-probe servers")
+	if idx < 0 {
+		t.Fatal("expected fallback to agent setup-probe servers on ops@pg")
+	}
+	wantStdin := []byte(testNodeAdminTok + "\n" + setup.ClusterSecretEnd)
+	if !bytes.Equal(rec["ops@pg"].stdins[idx], wantStdin) {
+		t.Fatalf("serversOnAgent stdin = %q, want %q", rec["ops@pg"].stdins[idx], wantStdin)
+	}
+}

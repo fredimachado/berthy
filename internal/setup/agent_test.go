@@ -1970,8 +1970,8 @@ func TestVerifyStep(t *testing.T) {
 		if !ok {
 			t.Fatal("no request on the server")
 		}
-		if string(c.stdin) != token+"\n" {
-			t.Error("server doctor did not receive the token alone on stdin")
+		if string(c.stdin) != token+"\n"+ClusterSecretEnd {
+			t.Error("server doctor did not receive the framed token on stdin")
 		}
 		if strings.Contains(c.script, token) ||
 			!strings.Contains(c.script, "timeout --kill-after=1s 3s") ||

@@ -266,7 +266,7 @@ func (s *Session) serversOnAgent(ctx context.Context, listen, token string) ([]a
 	id := scope.ID{Project: s.Opts.Project, Environment: s.Opts.Env}
 	script := selectProbeScript(Staged{}) + "exec " + probeAsAgent + "\"$probe_bin\" agent setup-probe servers --listen " +
 		shellQuote(listen) + " --scope " + shellQuote(id.String())
-	res, err := s.agentR.Run(ctx, script, strings.NewReader(token+"\n"))
+	res, err := s.agentR.Run(ctx, script, strings.NewReader(token+"\n"+ClusterSecretEnd))
 	if err != nil {
 		return nil, err
 	}

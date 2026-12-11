@@ -18,6 +18,7 @@ import (
 
 	"kedgr/internal/agentclient"
 	"kedgr/internal/monitor"
+	"kedgr/internal/setup"
 )
 
 type setupProbeTransport func(*http.Request) (*http.Response, error)
@@ -52,7 +53,7 @@ func TestSetupProbeDoctorSharesDeadlineWithLegacyRequest(t *testing.T) {
 		})
 		base := &url.URL{Scheme: "http", Host: "127.0.0.1:7710"}
 		var out, errout bytes.Buffer
-		code := setupProbeDoctor(client, base, "shop/staging", strings.NewReader("test-token\n"), &out, &errout)
+		code := setupProbeDoctor(client, base, "shop/staging", strings.NewReader("test-token\n"+setup.ClusterSecretEnd), &out, &errout)
 		if !slices.Equal(paths, []string{scoped, legacy}) || legacyStarted != 18*time.Second {
 			t.Fatalf("requests: %v, legacy started at %s", paths, legacyStarted)
 		}
@@ -152,14 +153,16 @@ func TestAgentSetupProbeDoctor(t *testing.T) {
 		status, code       int
 		wantOut            string
 	}{
-		{"LF", token + "\n", "shop/staging", http.StatusOK, 0, reply},
-		{"CRLF", token + "\r\n", "shop/staging", http.StatusOK, 0, reply},
-		{"empty token", "\n", "shop/staging", 0, 2, ""},
-		{"multiline token", token + "\nextra\n", "shop/staging", 0, 2, ""},
-		{"oversized token", strings.Repeat("x", 8192), "shop/staging", 0, 2, ""},
-		{"invalid scope", token + "\n", "staging", 0, 2, ""},
-		{"unauthorized", token + "\n", "shop/staging", http.StatusUnauthorized, 1, ""},
-		{"agent error", token + "\n", "shop/staging", http.StatusInternalServerError, 1, ""},
+		{"LF", token + "\n" + setup.ClusterSecretEnd, "shop/staging", http.StatusOK, 0, reply},
+		{"CRLF", token + "\r\n" + setup.ClusterSecretEnd, "shop/staging", http.StatusOK, 0, reply},
+		{"missing end marker", token + "\n", "shop/staging", 0, 2, ""},
+		{"truncated token without end marker", token[:5], "shop/staging", 0, 2, ""},
+		{"empty token", "\n" + setup.ClusterSecretEnd, "shop/staging", 0, 2, ""},
+		{"multiline token", token + "\nextra\n" + setup.ClusterSecretEnd, "shop/staging", 0, 2, ""},
+		{"oversized token", strings.Repeat("x", 8192) + setup.ClusterSecretEnd, "shop/staging", 0, 2, ""},
+		{"invalid scope", token + "\n" + setup.ClusterSecretEnd, "staging", 0, 2, ""},
+		{"unauthorized", token + "\n" + setup.ClusterSecretEnd, "shop/staging", http.StatusUnauthorized, 1, ""},
+		{"agent error", token + "\n" + setup.ClusterSecretEnd, "shop/staging", http.StatusInternalServerError, 1, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			withStdinFile(t, tt.input)
@@ -207,7 +210,9 @@ func TestAgentSetupProbeDoctor(t *testing.T) {
 }
 
 func TestAgentSetupProbeServers(t *testing.T) {
+	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/projects/shop/environments/p5/servers" || r.Header.Get("Authorization") != "Bearer probe-token" {
 			http.Error(w, "bad request", http.StatusUnauthorized)
 			return
@@ -215,10 +220,24 @@ func TestAgentSetupProbeServers(t *testing.T) {
 		_, _ = io.WriteString(w, `[{"name":"api1","node":"current"}]`) //nolint:errcheck // The test reads what the probe writes to stdout.
 	}))
 	defer srv.Close()
-	withStdin(t, "probe-token\n")
-	var out, errout bytes.Buffer
-	code := Run([]string{"agent", "setup-probe", "servers", "--listen", srv.Listener.Addr().String(), "--scope", "shop/p5"}, &out, &errout)
-	if code != 0 || errout.Len() != 0 || out.String() != `[{"name":"api1","node":"current"}]` {
-		t.Fatalf("servers probe: exit %d, out %q, err %q", code, out.String(), errout.String())
-	}
+
+	t.Run("missing end marker makes no request", func(t *testing.T) {
+		calls.Store(0)
+		withStdin(t, "probe-token\n")
+		var out, errout bytes.Buffer
+		code := Run([]string{"agent", "setup-probe", "servers", "--listen", srv.Listener.Addr().String(), "--scope", "shop/p5"}, &out, &errout)
+		if code != 2 || out.Len() != 0 || calls.Load() != 0 {
+			t.Fatalf("unframed servers probe: exit %d, out %q, err %q, calls %d", code, out.String(), errout.String(), calls.Load())
+		}
+	})
+
+	t.Run("framed token succeeds", func(t *testing.T) {
+		calls.Store(0)
+		withStdin(t, "probe-token\n"+setup.ClusterSecretEnd)
+		var out, errout bytes.Buffer
+		code := Run([]string{"agent", "setup-probe", "servers", "--listen", srv.Listener.Addr().String(), "--scope", "shop/p5"}, &out, &errout)
+		if code != 0 || errout.Len() != 0 || out.String() != `[{"name":"api1","node":"current"}]` || calls.Load() != 1 {
+			t.Fatalf("servers probe: exit %d, out %q, err %q, calls %d", code, out.String(), errout.String(), calls.Load())
+		}
+	})
 }

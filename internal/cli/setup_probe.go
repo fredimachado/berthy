@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
@@ -75,13 +76,15 @@ func setupProbeRoute(client *http.Client, base *url.URL, route, scopeName string
 		fmt.Fprintln(errout, "setup-probe: invalid scope")
 		return 2
 	}
-	const maxTokenInput = 1024
-	input, err := io.ReadAll(io.LimitReader(stdin, maxTokenInput+1))
-	if err != nil || len(input) > maxTokenInput {
+	const maxTokenInput = 1024 + len(setup.ClusterSecretEnd)
+	input, err := io.ReadAll(io.LimitReader(stdin, int64(maxTokenInput)+1))
+	defer clear(input)
+	raw, complete := bytes.CutSuffix(input, []byte(setup.ClusterSecretEnd))
+	if err != nil || !complete || len(input) > maxTokenInput || bytes.ContainsRune(raw, 0) {
 		fmt.Fprintln(errout, "setup-probe: invalid token input")
 		return 2
 	}
-	token, err := parseToken(input)
+	token, err := parseToken(raw)
 	if err != nil {
 		fmt.Fprintln(errout, "setup-probe:", err)
 		return 2

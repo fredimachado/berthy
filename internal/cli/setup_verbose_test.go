@@ -425,8 +425,8 @@ func TestSetupVerboseNeverShowsTheTokenOrTheKey(t *testing.T) {
 			assertAbsent(t, "a script", sc, []string{envToken})
 		}
 		doctor := indexOfScript(t, server, "agent setup-probe doctor")
-		if !bytes.Equal(server.stdins[doctor], []byte(envToken+"\n")) {
-			t.Fatal("doctor did not receive the token alone on stdin")
+		if !bytes.Equal(server.stdins[doctor], []byte(envToken+"\n"+setup.ClusterSecretEnd)) {
+			t.Fatal("doctor did not receive the framed token on stdin")
 		}
 		assertAbsent(t, "stdout", out, []string{envToken})
 		assertAbsent(t, "the verbose log", errout, []string{envToken})
