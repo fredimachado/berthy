@@ -113,3 +113,21 @@ func TestAppliedAppsProbeIsBoundedAndFailsClosed(t *testing.T) {
 	}
 	check(dir, "applied\n", 0)
 }
+
+func TestAppliedPlacementsDispatchValidatesArguments(t *testing.T) {
+	for _, args := range [][]string{
+		nil,
+		{"Alpha", "dev", "/var/lib/kedgr/state"},
+		{"alpha", "DEV", "/var/lib/kedgr/state"},
+		{strings.Repeat("a", 55), "development", "/var/lib/kedgr/state"},
+		{"alpha", "dev", "C:/state"},
+		{"alpha", "dev", "/var/lib/../lib/state"},
+		{"alpha", "dev", "/var/lib/kedgr/state\x00"},
+	} {
+		var out, diag bytes.Buffer
+		code := Run(append([]string{"agent", "applied-placements"}, args...), &out, &diag)
+		if code != 2 || out.Len() != 0 || !strings.HasPrefix(diag.String(), "applied-placements: ") {
+			t.Fatalf("args %q: exit %d, stdout %q, stderr %q", args, code, out.String(), diag.String())
+		}
+	}
+}

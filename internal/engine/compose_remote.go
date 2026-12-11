@@ -48,10 +48,17 @@ func (d *daemon) RunCompose(ctx context.Context, r ComposeRun) ([]byte, []byte, 
 		return nil, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	_, ownsProject := r.Command.(ComposeUp)
+	if !ownsProject {
+		_, ownsProject = r.Command.(ComposeInstall)
+	}
 	// The untimed client has neither a total timeout nor ResponseHeaderTimeout: the node writes headers only after
 	// Compose exits, so an up or down runs as long as its context lets it while the dial timeout still bounds connect.
 	resp, err := d.untimed().Do(req)
 	if err != nil {
+		if ownsProject {
+			d.invalidateComposeRefusals(r.Project)
+		}
 		return nil, nil, d.transportError(ctx, err)
 	}
 	defer resp.Body.Close() //nolint:errcheck // The decoded answer determines the result.
@@ -65,6 +72,9 @@ func (d *daemon) RunCompose(ctx context.Context, r ComposeRun) ([]byte, []byte, 
 	}
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, 3*MaxComposeOutput+1<<20))
 	if err != nil {
+		if ownsProject {
+			d.invalidateComposeRefusals(r.Project)
+		}
 		return nil, nil, d.parseError(ctx, err)
 	}
 	// nodeproto.ComposeResult, with its exit status as a pointer: an answer without one is no run that succeeded.
@@ -74,13 +84,22 @@ func (d *daemon) RunCompose(ctx context.Context, r ComposeRun) ([]byte, []byte, 
 		Stderr []byte `json:"stderr"`
 	}
 	if err := strictjson.Unmarshal(answer, &result); err != nil {
+		if ownsProject {
+			d.invalidateComposeRefusals(r.Project)
+		}
 		return nil, nil, d.parseError(ctx, err)
 	}
 	if result.Exit == nil {
+		if ownsProject {
+			d.invalidateComposeRefusals(r.Project)
+		}
 		return nil, nil, d.parseError(ctx, errComposeNoExit)
 	}
 	if *result.Exit != 0 {
 		return result.Stdout, result.Stderr, &ComposeExitError{Code: *result.Exit}
+	}
+	if ownsProject {
+		d.invalidateComposeRefusals(r.Project)
 	}
 	return result.Stdout, result.Stderr, nil
 }

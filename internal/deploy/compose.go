@@ -831,6 +831,9 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		}
 	}
 	check = "compose volumes"
+	if err := c.checkComposeRetainedVolumes(ctx, req.App, site.server, cfg); err != nil {
+		return composeChecked{}, err
+	}
 	inspector, _ := site.host.(interface {
 		InspectVolume(context.Context, string) (engine.VolumeInfo, error)
 	})
@@ -1172,7 +1175,13 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	if err != nil {
 		return failedWith(errComposeJournal)
 	}
-	release := &state.Release{App: req.App, Digest: composeDigest(req.ComposeFile), Commit: req.Commit, Modified: req.Modified, Manifest: manifestJSON}
+	cleared := c.accountedRetainedData(req.Manifest, req.App)
+	if to := composeTargetServer(checked.Site.server, c.hosts()); to != "" {
+		for _, volName := range composeResolvedVolumes(checked.Config) {
+			cleared = append(cleared, state.RetainedData{App: req.App, Volume: volName, Server: to, Kind: "compose", Project: project})
+		}
+	}
+	release := &state.Release{App: req.App, Digest: composeDigest(req.ComposeFile), Commit: req.Commit, Modified: req.Modified, Manifest: manifestJSON, ClearedRetained: cleared}
 	settings, err := releaseSettings(req, rollback)
 	if err != nil {
 		return failedWith(errComposeJournal)
@@ -1672,18 +1681,17 @@ func (c *Controller) composeNamesIn(ctx context.Context, dir string, req Request
 	return c.composeNamesAtWithLabels(ctx, dir, req.Manifest.ComposeProject(c.Environment, req.App), false, req.Manifest, req.App)
 }
 
-// composeNamesOn reads the project's configuration in dir and its claims, with only the networks the project manages,
-// with config run on site, the project's server.
-func (c *Controller) composeNamesOn(ctx context.Context, site composeSite, dir, project string) ([]state.Claim, error) {
+// composeConfigOn reads and decodes the project's Compose configuration in dir on site, the project's server.
+func (c *Controller) composeConfigOn(ctx context.Context, site composeSite, dir, project string) (composeConfigFile, error) {
 	out, _, err := site.RunCompose(ctx, engine.ComposeRun{Project: project, Dir: dir, Command: engine.ComposeConfig{}})
 	if err != nil {
-		return nil, site.failure(err, errComposeConfig)
+		return composeConfigFile{}, site.failure(err, errComposeConfig)
 	}
 	var cfg composeConfigFile
 	if json.Unmarshal(out, &cfg) != nil {
-		return nil, errComposeConfig
+		return composeConfigFile{}, errComposeConfig
 	}
-	return composeConfigNames(project, cfg, true)
+	return cfg, nil
 }
 
 // composeNamesAtWithLabels reads the project's configuration and its claims. Unless managedNetworksOnly, it checks the
@@ -1768,6 +1776,93 @@ func (c *Controller) checkComposeNetworkModes(ctx context.Context, m manifest.Ma
 	}
 	return nil
 }
+
+// composeTargetServer returns the server a Compose site targets: siteServer when set, otherwise the agent's server.
+func composeTargetServer(siteServer string, hs Hosts) string {
+	if siteServer != "" {
+		return siteServer
+	}
+	if hs != nil {
+		return hs.AgentServer()
+	}
+	return ""
+}
+
+type composeResolvedVolume struct {
+	Name     string
+	External bool
+}
+
+// composeResolvedVolumeEntries returns every resolved Docker volume declared in cfg.Volumes or mounted as a volume by
+// cfg.Services, sorted and deduplicated, preserving whether any declaration marked the volume external: true.
+func composeResolvedVolumeEntries(cfg composeConfigFile) []composeResolvedVolume {
+	ext := map[string]bool{}
+	seen := map[string]bool{}
+	add := func(name string, isExternal bool) {
+		if name == "" {
+			return
+		}
+		seen[name] = true
+		if isExternal {
+			ext[name] = true
+		}
+	}
+	for _, key := range sortedKeys(cfg.Volumes) {
+		v := cfg.Volumes[key]
+		add(v.Name, v.external())
+	}
+	for _, svcName := range sortedKeys(cfg.Services) {
+		for _, mount := range cfg.Services[svcName].Volumes {
+			if mount.Type != "volume" {
+				continue
+			}
+			if v, ok := cfg.Volumes[mount.Source]; ok && v.Name != "" {
+				add(v.Name, v.external())
+			} else if mount.Source != "" {
+				add(mount.Source, false)
+			}
+		}
+	}
+	names := sortedKeys(seen)
+	out := make([]composeResolvedVolume, 0, len(names))
+	for _, name := range names {
+		out = append(out, composeResolvedVolume{Name: name, External: ext[name]})
+	}
+	return out
+}
+
+// composeResolvedVolumes returns every resolved Docker volume name declared in cfg.Volumes or mounted as a volume by
+// cfg.Services, sorted and deduplicated.
+func composeResolvedVolumes(cfg composeConfigFile) []string {
+	entries := composeResolvedVolumeEntries(cfg)
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.Name
+	}
+	return names
+}
+
+// checkComposeRetainedVolumes refuses placing any resolved Compose volume on another server than a retained_data row
+// for that Docker volume name, regardless of whether the retained row came from an image app or another Compose project.
+func (c *Controller) checkComposeRetainedVolumes(ctx context.Context, app, siteServer string, cfg composeConfigFile) error {
+	if c.Store == nil {
+		return nil
+	}
+	to := composeTargetServer(siteServer, c.hosts())
+	for _, volName := range composeResolvedVolumes(cfg) {
+		retained, err := c.Store.RetainedDataByVolume(ctx, volName)
+		if err != nil {
+			return placementFailure{err}
+		}
+		for _, r := range retained {
+			if r.Server != to {
+				return refuseMove(app, r.Server, to)
+			}
+		}
+	}
+	return nil
+}
+
 func composeConfigNames(project string, cfg composeConfigFile, managedNetworksOnly bool) ([]state.Claim, error) {
 	if !engine.ValidName(project) {
 		return nil, invalidComposeName("project", "")

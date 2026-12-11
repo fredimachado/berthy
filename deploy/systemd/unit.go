@@ -7,3 +7,8 @@ import _ "embed"
 //
 //go:embed kedgr.service
 var Unit []byte
+
+// NodeUnit is the content of kedgr-node.service.
+//
+//go:embed kedgr-node.service
+var NodeUnit []byte

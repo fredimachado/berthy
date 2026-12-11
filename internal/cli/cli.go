@@ -153,6 +153,9 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		// Local: it serves this server's Docker to the control agent from node.json.
 		return runNode(args, out, errout)
 	}
+	if cmd == "agent" && len(args) > 0 && swarmJoinUsage[args[0]] != "" {
+		return runSwarmJoinCommand(args[0], args[1:], os.Stdin, out, errout)
+	}
 	if cmd == "agent" && len(args) > 0 && args[0] == "key-wrap" {
 		return runKeyWrap(args[1:], os.Stdin, out, errout)
 	}
@@ -165,8 +168,17 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 	if cmd == "agent" && len(args) > 0 && slices.Contains(serverCommands, args[0]) {
 		return runServerCommand(args[0], args[1:], out, errout)
 	}
+	if cmd == "agent" && len(args) > 0 && args[0] == "server-op" {
+		return runServerOp(args[1:], out, errout)
+	}
 	if cmd == "agent" && len(args) > 0 && args[0] == "has-applied-apps" {
 		return runHasAppliedApps(args[1:], out, errout)
+	}
+	if cmd == "agent" && len(args) > 0 && args[0] == "applied-placements" {
+		return runAppliedPlacements(args[1:], out, errout)
+	}
+	if cmd == "agent" && len(args) > 0 && args[0] == "node-resolve" {
+		return runNodeResolve(args[1:], out, errout)
 	}
 	if cmd == "agent" && len(args) > 0 && slices.Contains([]string{handoffStateCommand, handoffAdoptCommand, handoffSwapCommand, handoffPublishCommand, handoffKeyIDCommand}, args[0]) {
 		return runHandoffHelper(args[0], args[1:], out, errout)
@@ -177,9 +189,19 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 	if cmd == "agent" && len(args) > 0 && args[0] == agentTokenSubcommand {
 		return runAgentToken(args[1:], out, errout)
 	}
+	if cmd == "server" {
+		sub, hasDashDash := serverSubcommand(args)
+		if hasDashDash || (sub != "" && sub != "list" && !isServerMutationAction(sub)) {
+			printRefusal(errout, serverUsage, !slices.Contains(args, "--json"))
+			return 2
+		}
+		if isServerMutationAction(sub) {
+			return runServerMutation(args, out, errout)
+		}
+	}
 	var config, env, project string
-	var jsonOutput, watch, projectGiven, configGiven, envGiven bool
-	var since, tail, grep, role, replica string
+	var jsonOutput, watch, projectGiven, configGiven, envGiven, serverGiven bool
+	var since, tail, grep, role, replica, server string
 	var follow, cluster, all bool
 	var positional []string
 	var help bool
@@ -249,11 +271,17 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			all = true
 		case "--cluster":
 			cluster = true
+		case "--server":
+			server, serverGiven = value, true
 		}
 	}
 	if help {
 		printReadHelp(out, cmd)
 		return 0
+	}
+	if serverGiven && server == "" {
+		printRefusal(errout, "--server requires a server name", !jsonOutput)
+		return 2
 	}
 	if cmd == "server" && (len(positional) != 1 || positional[0] != "list") {
 		printRefusal(errout, serverUsage, !jsonOutput)
@@ -448,6 +476,14 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		if since != "" {
 			q.Set("since", since)
 		}
+		if serverGiven {
+			q.Set("server", server)
+		}
+		u.RawQuery = q.Encode()
+	}
+	if cmd == "df" && serverGiven {
+		q := u.Query()
+		q.Set("server", server)
 		u.RawQuery = q.Encode()
 	}
 	if cmd == "logs" {

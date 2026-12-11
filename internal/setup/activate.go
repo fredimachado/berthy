@@ -83,26 +83,95 @@ func activationFailure(err error, outcome ConfigOutcome) error {
 	return &ActivateError{Message: err.Error(), Cause: err, ConfigOutcome: outcome}
 }
 
-const probeAsAgent = "setpriv --reuid=kedgr --regid=kedgr --clear-groups "
+const (
+	probeAsAgent = "setpriv --reuid=kedgr --regid=kedgr --clear-groups "
 
-func selectProbeScript(staged Staged) string {
+	probeVersionV1 = "kedgr-setup-probe/1"
+	probeVersionV2 = "kedgr-setup-probe/2"
+
+	framedProbeUpgradeGuidance = "the server does not have a compatible setup probe (kedgr-setup-probe/2); upgrade kedgr on the agent's server or pass --binary with a current Linux build"
+)
+
+func probeCandidates(staged Staged) string {
 	candidates := shellQuote(binPath) + " " + shellQuote(guardProbePath)
 	if staged.Binary {
 		candidates = shellQuote(binPath+".new") + " " + candidates
 	}
+	return candidates
+}
+
+func selectProbeScript(staged Staged) string {
 	return `can_probe() (
   marker=$(mktemp) || exit 1
   trap 'rm -f "$marker"' EXIT
   ulimit -f 1 || exit 1
   timeout --kill-after=1s 3s ` + probeAsAgent + `"$1" agent setup-probe version </dev/null >"$marker" || exit 1
-  printf 'kedgr-setup-probe/1\n' | cmp -s - "$marker"
+  printf '` + probeVersionV2 + `\n' | cmp -s - "$marker" || printf '` + probeVersionV1 + `\n' | cmp -s - "$marker"
 )
-for probe_bin in ` + candidates + `; do
+for probe_bin in ` + probeCandidates(staged) + `; do
   if [ -x "$probe_bin" ] && can_probe "$probe_bin" 2>/dev/null; then break; fi
   probe_bin=
 done
 if [ -z "$probe_bin" ]; then echo 'a probe-capable Kedgr build is needed' >&2; exit 1; fi
 `
+}
+
+func framedProbeCheckFunc() string {
+	return `can_probe() (
+  marker=$(mktemp) || exit 1
+  trap 'rm -f "$marker"' EXIT
+  ulimit -f 1 || exit 1
+  timeout --kill-after=1s 3s ` + probeAsAgent + `"$1" agent setup-probe version </dev/null >"$marker" || exit 1
+  printf '` + probeVersionV2 + `\n' | cmp -s - "$marker"
+)
+`
+}
+
+// checkFramedProbeScript checks without reading stdin whether a kedgr-setup-probe/2 binary is installed.
+func checkFramedProbeScript() string {
+	return "# check framed setup probe\n" + framedProbeCheckFunc() +
+		"for probe_bin in " + probeCandidates(Staged{}) + "; do\n" +
+		"  if [ -x \"$probe_bin\" ] && can_probe \"$probe_bin\" 2>/dev/null; then exit 0; fi\n" +
+		"done\n" +
+		"echo 'a framed-probe-capable Kedgr build is needed' >&2; exit 1\n"
+}
+
+// selectFramedProbeScript selects only a kedgr-setup-probe/2 binary for framed credential requests.
+func selectFramedProbeScript() string {
+	return framedProbeCheckFunc() +
+		"for probe_bin in " + probeCandidates(Staged{}) + "; do\n" +
+		"  if [ -x \"$probe_bin\" ] && can_probe \"$probe_bin\" 2>/dev/null; then break; fi\n" +
+		"  probe_bin=\n" +
+		"done\n" +
+		"if [ -z \"$probe_bin\" ]; then echo 'a framed-probe-capable Kedgr build is needed' >&2; exit 1; fi\n"
+}
+
+// ensureFramedProbe confirms a kedgr-setup-probe/2 binary is available on r before sending any credential on stdin.
+// If none is installed, it tries to install the current CLI's binary to guardProbePath the same way setup installs
+// binaries; if that is not possible or fails, it returns fixed upgrade guidance without sending the token.
+func (s *Session) ensureFramedProbe(ctx context.Context, r Runner, f *Facts) error {
+	res, err := r.Run(ctx, checkFramedProbeScript(), nil)
+	if err != nil {
+		return err
+	}
+	if res.Code == 0 {
+		return nil
+	}
+	if err := s.installFramedProbe(ctx, r, f); err != nil {
+		var transport *SSHTransportError
+		if errors.As(err, &transport) {
+			return err
+		}
+		return errors.New(framedProbeUpgradeGuidance)
+	}
+	res, err = r.Run(ctx, checkFramedProbeScript(), nil)
+	if err != nil {
+		return err
+	}
+	if res.Code != 0 {
+		return errors.New(framedProbeUpgradeGuidance)
+	}
+	return nil
 }
 
 // prepareProbeScript retains a capable executable across the live and previous binary renames.

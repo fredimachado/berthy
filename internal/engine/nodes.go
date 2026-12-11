@@ -12,6 +12,7 @@ import (
 // Node is one Swarm node of the agent's cluster, as the manager lists it.
 type Node struct {
 	ID, Hostname, Role, Availability, State, Addr string
+	ManagerReachability                           string
 	Labels                                        map[string]string
 }
 
@@ -24,7 +25,8 @@ type node struct {
 		Role, Availability string
 		Labels             map[string]string
 	}
-	Status struct{ State, Addr string }
+	Status        struct{ State, Addr string }
+	ManagerStatus *struct{ Reachability string }
 }
 
 // Nodes lists the cluster's nodes.
@@ -35,7 +37,11 @@ func (e *manager) Nodes(ctx context.Context) ([]Node, error) {
 	}
 	out := make([]Node, 0, len(ns))
 	for _, n := range ns {
-		out = append(out, Node{ID: n.ID, Hostname: n.Description.Hostname, Role: n.Spec.Role, Availability: n.Spec.Availability, State: n.Status.State, Addr: n.Status.Addr, Labels: n.Spec.Labels})
+		reach := ""
+		if n.ManagerStatus != nil {
+			reach = n.ManagerStatus.Reachability
+		}
+		out = append(out, Node{ID: n.ID, Hostname: n.Description.Hostname, Role: n.Spec.Role, Availability: n.Spec.Availability, State: n.Status.State, Addr: n.Status.Addr, ManagerReachability: reach, Labels: n.Spec.Labels})
 	}
 	return out, nil
 }
@@ -56,6 +62,11 @@ func (e *manager) OwnNode(ctx context.Context) (NodeSnapshot, error) {
 	if err != nil {
 		return NodeSnapshot{}, err
 	}
+	return e.InspectNode(ctx, id)
+}
+
+// InspectNode reads a Swarm node's version and full spec by node ID.
+func (e *manager) InspectNode(ctx context.Context, id string) (NodeSnapshot, error) {
 	p, err := pathID(id)
 	if err != nil {
 		return NodeSnapshot{}, err
@@ -72,6 +83,33 @@ func (e *manager) OwnNode(ctx context.Context) (NodeSnapshot, error) {
 		return NodeSnapshot{}, fmt.Errorf("invalid Docker response")
 	}
 	return NodeSnapshot{ID: x.ID, Version: x.Version.Index, Spec: x.Spec}, nil
+}
+
+// RemoveNode removes a down or left Swarm node without forcing.
+func (e *manager) RemoveNode(ctx context.Context, id string) error {
+	p, err := pathID(id)
+	if err != nil {
+		return err
+	}
+	return e.jsonRequestAt(ctx, dockerAPI, "DELETE", "/nodes/"+p, nil, nil, nil, serviceMutationDeadline)
+}
+
+// SetNodeAvailability returns a copy of a Swarm node spec JSON with its Availability field set to availability,
+// preserving every other spec member.
+func SetNodeAvailability(spec json.RawMessage, availability string) (json.RawMessage, error) {
+	if availability != "active" && availability != "drain" && availability != "pause" {
+		return nil, fmt.Errorf("invalid node availability")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(spec, &fields); err != nil || fields == nil {
+		return nil, fmt.Errorf("invalid node spec")
+	}
+	raw, err := json.Marshal(availability)
+	if err != nil {
+		return nil, err
+	}
+	fields["Availability"] = raw
+	return json.Marshal(fields)
 }
 
 // UpdateNode replaces the node's spec at version. A version that is no longer the node's is ErrNodeVersionConflict.

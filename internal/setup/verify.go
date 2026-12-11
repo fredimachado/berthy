@@ -17,8 +17,21 @@ import (
 // error.
 var ErrUnreachable = errors.New("unreachable")
 
+// ErrServersUnauthorized indicates that GET servers was refused for authentication or authorization reasons.
+var ErrServersUnauthorized = errors.New("unauthorized")
+
+type serversAuthError struct {
+	msg string
+}
+
+func (e *serversAuthError) Error() string { return e.msg }
+func (e *serversAuthError) Unwrap() error { return ErrServersUnauthorized }
+
 // DoctorFunc asks the agent at baseURL for the doctor of the hosted environment project/env with token.
 type DoctorFunc func(ctx context.Context, baseURL, project, env, token string) ([]api.Check, error)
+
+// ServersFunc asks the agent at baseURL for the cluster servers of the hosted environment project/env with token.
+type ServersFunc func(ctx context.Context, baseURL, project, env, token string) ([]api.Server, error)
 
 // httpDoctor is the DoctorFunc that sends the request from this machine, with a 5 second connect timeout.
 func httpDoctor(ctx context.Context, baseURL, project, env, token string) ([]api.Check, error) {
@@ -35,7 +48,11 @@ func httpDoctor(ctx context.Context, baseURL, project, env, token string) ([]api
 		return nil, ErrUnreachable
 	}
 	if status != 200 {
-		return nil, errors.New(agentclient.Message(status, body))
+		msg := agentclient.Message(status, body)
+		if status == 401 || status == 403 {
+			return nil, &serversAuthError{msg: msg}
+		}
+		return nil, errors.New(msg)
 	}
 	return parseChecks(body)
 }
@@ -46,6 +63,38 @@ func parseChecks(body []byte) ([]api.Check, error) {
 		return nil, errors.New("the agent's doctor answer cannot be read")
 	}
 	return d.Checks, nil
+}
+
+// httpServers asks the agent for GET servers from this machine.
+func httpServers(ctx context.Context, baseURL, project, env, token string) ([]api.Server, error) {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return nil, err
+	}
+	prefix := scope.ID{Project: project, Environment: env}.APIPath()
+	body, status, err := agentclient.Do(ctx, agentclient.NewHTTPClient(), u, prefix, token, "GET", "servers", "", nil)
+	if err != nil {
+		if errors.Is(err, agentclient.ErrInvalidResponse) {
+			return nil, err
+		}
+		return nil, ErrUnreachable
+	}
+	if status != 200 {
+		msg := agentclient.Message(status, body)
+		if status == 401 || status == 403 {
+			return nil, &serversAuthError{msg: msg}
+		}
+		return nil, errors.New(msg)
+	}
+	return parseServers(body)
+}
+
+func parseServers(body []byte) ([]api.Server, error) {
+	var rows []api.Server
+	if json.Unmarshal(body, &rows) != nil {
+		return nil, errors.New("the agent's servers answer cannot be read")
+	}
+	return rows, nil
 }
 
 // AdminToken is the live token this run made, or the token found for the CLI entry.
@@ -89,7 +138,10 @@ func (s *Session) existingCredential() (string, agentclient.TokenSource, error) 
 	return token, source, nil
 }
 
-// summarize turns the checks into the step's result: every critical check must be ok.
+// summarize turns the checks into the step's result: every critical check of the agent's own server must be ok.
+// The cluster-wide servers check reports other servers' kedgr nodes, which may be down, behind or not yet registered
+// while setting up or upgrading the agent's server first, so a non-ok servers check is reported as a note rather than
+// failing verify.
 func summarize(checks []api.Check) (string, error) {
 	version := "unknown version"
 	var failed, warned []string
@@ -104,7 +156,7 @@ func summarize(checks []api.Check) (string, error) {
 		if c.Detail != "" {
 			item += ": " + c.Detail
 		}
-		if c.Critical {
+		if c.Critical && c.Name != "servers" {
 			failed = append(failed, item)
 		} else {
 			warned = append(warned, item)
@@ -183,7 +235,12 @@ func verifyStep(ctx context.Context, s *Session) (string, string, error) {
 	return StatusOK, redactDoctor(prefix+detail, token), nil
 }
 
-func redactDoctor(s, token string) string { return strings.ReplaceAll(s, token, "<token>") }
+func redactDoctor(s, token string) string {
+	if token == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, token, "<token>")
+}
 
 // healthScript asks the server whether the agent answers on listen, for five seconds.
 func healthScript(listen string) string { return waitScript(listen, 5) }
@@ -199,12 +256,15 @@ func (s *Session) healthy(ctx context.Context) (bool, error) {
 	return res.Code == 0 && err == nil, err
 }
 
-// doctorOnServer passes the token separately on stdin after selecting the probe.
+// doctorOnServer passes the token separately on stdin after confirming a kedgr-setup-probe/2 binary.
 func (s *Session) doctorOnServer(ctx context.Context, listen, token string) ([]api.Check, error) {
+	if err := s.ensureFramedProbe(ctx, s.R, s.F); err != nil {
+		return nil, err
+	}
 	id := scope.ID{Project: s.Opts.Project, Environment: s.Opts.Env}
-	script := selectProbeScript(Staged{}) + "exec " + probeAsAgent + "\"$probe_bin\" agent setup-probe doctor --listen " +
+	script := selectFramedProbeScript() + "exec " + probeAsAgent + "\"$probe_bin\" agent setup-probe doctor --listen " +
 		shellQuote(listen) + " --scope " + shellQuote(id.String())
-	res, err := s.R.Run(ctx, script, strings.NewReader(token+"\n"))
+	res, err := s.R.Run(ctx, script, strings.NewReader(token+"\n"+ClusterSecretEnd))
 	if err != nil {
 		return nil, err
 	}

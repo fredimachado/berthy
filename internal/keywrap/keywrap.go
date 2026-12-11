@@ -99,23 +99,34 @@ func Wrap(publicLine, key []byte) ([]byte, error) {
 }
 func (p *Private) Unwrap(answer []byte) ([]byte, error) {
 	b, ok := line(answer)
-	if !ok {
-		return nil, ErrAnswer
-	}
-	if string(b) == "kedgr-key-wrap/1 unsettled" {
+	if ok && string(b) == "kedgr-key-wrap/1 unsettled" {
 		return nil, ErrUnsettled
 	}
-	if !bytes.HasPrefix(b, []byte(answerPrefix)) {
-		return nil, ErrAnswer
+	key, _, err := p.unwrap(answer, answerPrefix, label, 32, 32)
+	return key, err
+}
+
+// unwrap reports its failing layer to the test-only hook, never to callers.
+func (p *Private) unwrap(answer []byte, prefix string, oaepLabel []byte, minSize, maxSize int) ([]byte, string, error) {
+	b, ok := line(answer)
+	if !ok {
+		return nil, "line", ErrAnswer
 	}
-	cipher, err := base64.StdEncoding.Strict().DecodeString(string(b[len(answerPrefix):]))
+	if !bytes.HasPrefix(b, []byte(prefix)) {
+		return nil, "prefix", ErrAnswer
+	}
+	cipher, err := base64.StdEncoding.Strict().DecodeString(string(b[len(prefix):]))
 	if err != nil || len(cipher) != Bits/8 {
-		return nil, ErrAnswer
+		return nil, "cipher", ErrAnswer
 	}
-	key, err := rsa.DecryptOAEP(sha256.New(), rand.Reader, p.key, cipher, label)
-	if err != nil || len(key) != 32 {
-		clear(key)
-		return nil, ErrAnswer
+	value, err := rsa.DecryptOAEP(sha256.New(), rand.Reader, p.key, cipher, oaepLabel)
+	if err != nil {
+		clear(value)
+		return nil, "oaep", ErrAnswer
 	}
-	return key, nil
+	if len(value) < minSize || len(value) > maxSize {
+		clear(value)
+		return nil, "length", ErrAnswer
+	}
+	return value, "", nil
 }

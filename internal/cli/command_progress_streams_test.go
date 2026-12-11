@@ -177,10 +177,108 @@ func TestSetupCommandProgressStreams(t *testing.T) {
 					wantOut = "failed connect     could not run commands on ops@s1: fixture failure (0.2s)\nsetup of shop/p5 on ops@s1: failed at connect\n"
 				}
 				if mode == "json" {
-					wantOut = "{\n  \"project\": \"shop\",\n  \"environment\": \"p5\",\n  \"target\": \"ops@s1\",\n  \"dry_run\": true,\n  \"steps\": [\n    {\n      \"step\": \"connect\",\n      \"status\": \"failed\",\n      \"detail\": \"could not run commands on ops@s1: fixture failure\"\n    }\n  ],\n  \"ok\": false\n}\n"
+					wantOut = "{\"project\":\"shop\",\"environment\":\"p5\",\"target\":\"ops@s1\",\"dry_run\":true,\"steps\":[{\"step\":\"connect\",\"status\":\"failed\",\"detail\":\"could not run commands on ops@s1: fixture failure\"}],\"ok\":false}\n"
 				}
 				if got := out.String(); got != wantOut {
 					t.Errorf("final stdout = %q, want %q", got, wantOut)
+				}
+			})
+		})
+	}
+}
+
+type cancelSetupRunner struct {
+	entered chan struct{}
+}
+
+func (r cancelSetupRunner) Target() string { return "ops@s1" }
+
+func (r cancelSetupRunner) Run(ctx context.Context, _ string, _ io.Reader) (setup.Result, error) {
+	select {
+	case r.entered <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return setup.Result{}, ctx.Err()
+}
+
+func TestSetupSingleManifestServerOutputNotIndented(t *testing.T) {
+	t.Setenv("TERM", "xterm")
+	t.Setenv("NO_COLOR", "1")
+	oldTerminal, oldWidth, oldVT, oldRunner := stderrTerminal, progressWidth, progressVT, newSetupRunner
+	t.Cleanup(func() {
+		stderrTerminal, progressWidth, progressVT, newSetupRunner = oldTerminal, oldWidth, oldVT, oldRunner
+	})
+
+	singleDir := writeClusterManifest(t, "servers:\n  primary:\n    ssh: ops@s1\n    address: 172.31.250.10\n")
+	multiDir := writeClusterManifest(t, "servers:\n  pg:\n    ssh: ops@s1\n    address: 172.31.250.10\n    agent: true\n  api1:\n    ssh: ops@s2\n    address: 172.31.250.11\n")
+
+	for _, tc := range []struct {
+		name       string
+		dir        string
+		extra      []string
+		wantBanner string
+		wantPrefix string
+	}{
+		{
+			name:       "single manifest server without --server",
+			dir:        singleDir,
+			extra:      []string{"--listen", "172.31.250.10:7710"},
+			wantBanner: "kedgr: shop/p5 on ops@s1\n",
+			wantPrefix: "failed connect     ",
+		},
+		{
+			name:       "single manifest server with --server",
+			dir:        singleDir,
+			extra:      []string{"--server", "primary"},
+			wantBanner: "kedgr: shop/p5 on ops@s1\n",
+			wantPrefix: "failed connect     ",
+		},
+		{
+			name:       "multi-server run keeps heading and indent",
+			dir:        multiDir,
+			wantBanner: "kedgr: shop/p5 on pg, api1\n",
+			wantPrefix: "pg\n  failed connect     ",
+		},
+		{
+			name:       "multi-server --server run keeps heading and indent",
+			dir:        multiDir,
+			extra:      []string{"--server", "pg"},
+			wantBanner: "kedgr: shop/p5 on ops@s1\n",
+			wantPrefix: "pg\n  failed connect     ",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"-e", "p5", "--manifest-dir", tc.dir, "--config", filepath.Join(t.TempDir(), "config")}, tc.extra...)
+			synctest.Test(t, func(t *testing.T) {
+				var out progressTestBuffer
+				errs := newProgressEventBuffer()
+				stderrTerminal = func(io.Writer) bool { return true }
+				progressWidth = func(io.Writer) (int, error) { return 120, nil }
+				progressVT = func(io.Writer, string) bool { return true }
+				entered := make(chan struct{}, 1)
+				done := make(chan int, 1)
+				finished := make(chan struct{})
+				ctx, cancel := context.WithCancel(context.Background())
+				newSetupRunner = func(string, bool) (setup.Runner, error) { return cancelSetupRunner{entered}, nil }
+				go func() { defer close(finished); done <- runSetupWithContext(ctx, args, &out, errs) }()
+				defer func() { cancel(); <-finished }()
+				waitProgressEvent(t, entered, "setup runner")
+				waitProgressEvent(t, errs.frames, "setup frame")
+				synctest.Wait()
+
+				if got := errs.String(); got != tc.wantBanner+"\r\x1b[2K| connect (0.2s)" {
+					t.Fatalf("pending stderr = %q, want banner + spinner", got)
+				}
+				cancel()
+				waitProgressResult(t, done)
+				synctest.Wait()
+
+				if got := errs.String(); !strings.HasSuffix(got, "\r\x1b[2K") {
+					t.Fatalf("cancelled stderr did not clear spinner: %q", got)
+				}
+				if got := out.String(); !strings.HasPrefix(got, tc.wantPrefix) {
+					t.Fatalf("cancelled stdout = %q, want prefix %q", got, tc.wantPrefix)
 				}
 			})
 		})

@@ -67,10 +67,16 @@ type Monitor struct {
 	Project string
 	Env     string
 	Server  string
-	Store   *state.Store
+	// ServerFor maps a check name to its server name for alerts when set; an empty return falls back to Server.
+	ServerFor func(name string) string
+	Store     *state.Store
 	// Checks returns the checks to run. It is called every minute. A nil result means the configuration could not be
 	// read: the current checks keep running and the call is retried soon.
 	Checks func(ctx context.Context) []Check
+	// CheckSet, when set, is called instead of Checks. When complete is false and checks is non-nil, Monitor installs
+	// or updates the returned checks while preserving existing trackers and stored check states that were omitted,
+	// and retries the rebuild soon until a complete inventory arrives.
+	CheckSet func(ctx context.Context) (checks []Check, complete bool)
 	// Notifier returns where alerts go, and how often a failing check is reminded about. A nil Notifier, or one that
 	// returns nil, means no alerts. An error means an alert could not be prepared; it is retried on a later run.
 	Notifier func(ctx context.Context) (Notifier, time.Duration, error)
@@ -279,11 +285,20 @@ func (m *Monitor) due(now time.Time) []*tracker {
 	return out
 }
 
-// rebuild replaces the checks with the set Checks returns. A check that is no longer returned loses its stored state
-// without an alert. A check that is new starts unknown, so it shows a state before its first run.
+// rebuild replaces the checks with the set Checks (or CheckSet) returns. When the inventory is complete, a check
+// that is no longer returned loses its stored state without an alert. When CheckSet reports a partial inventory,
+// known checks are installed or updated while omitted trackers and stored states are preserved until a complete
+// inventory arrives. A check that is new starts unknown, so it shows a state before its first run.
 func (m *Monitor) rebuild(ctx context.Context, now time.Time) {
 	rctx, cancel := context.WithTimeout(ctx, rebuildTimeout)
-	checks := m.Checks(rctx)
+	var checks []Check
+	var complete bool
+	if m.CheckSet != nil {
+		checks, complete = m.CheckSet(rctx)
+	} else {
+		checks = m.Checks(rctx)
+		complete = checks != nil
+	}
 	cancel()
 	if checks == nil {
 		m.retryRebuild(now)
@@ -316,9 +331,11 @@ func (m *Monitor) rebuild(ctx context.Context, now time.Time) {
 	if m.trackers == nil {
 		m.trackers = map[string]*tracker{}
 	}
-	for name := range m.trackers {
-		if _, ok := want[name]; !ok {
-			delete(m.trackers, name)
+	if complete {
+		for name := range m.trackers {
+			if _, ok := want[name]; !ok {
+				delete(m.trackers, name)
+			}
 		}
 	}
 	for name, c := range want {
@@ -332,14 +349,18 @@ func (m *Monitor) rebuild(ctx context.Context, now time.Time) {
 		}
 		m.trackers[name] = &tracker{name: name, check: c, cur: cur, dirty: !found}
 	}
-	for _, s := range stored {
-		if _, ok := want[s.Name]; !ok {
-			if err := m.Store.DeleteCheck(ctx, s.Name); err != nil {
-				removeFailed = true
+	if complete {
+		for _, s := range stored {
+			if _, ok := want[s.Name]; !ok {
+				if err := m.Store.DeleteCheck(ctx, s.Name); err != nil {
+					removeFailed = true
+				}
 			}
 		}
+		m.nextRebuild = now.Add(rebuildEvery)
+	} else {
+		m.nextRebuild = now.Add(rebuildRetry)
 	}
-	m.nextRebuild = now.Add(rebuildEvery)
 	m.mu.Unlock()
 	for _, name := range duplicates {
 		m.logRebuild("duplicate check " + name + " ignored")
@@ -632,7 +653,13 @@ func normalize(r Result) Result {
 
 // alertOf formats the chosen summary, reminder or state transition for a check.
 func (m *Monitor) alertOf(name string, c state.CheckState, sendSummary, reminding bool) Alert {
-	a := Alert{Project: m.Project, Environment: m.Env, Server: m.Server, Kind: "check", Name: name, State: c.State, Detail: c.Detail, Since: c.Since}
+	server := m.Server
+	if m.ServerFor != nil {
+		if s := m.ServerFor(name); s != "" {
+			server = s
+		}
+	}
+	a := Alert{Project: m.Project, Environment: m.Env, Server: server, Kind: "check", Name: name, State: c.State, Detail: c.Detail, Since: c.Since}
 	if sendSummary {
 		summary := c.Summary
 		a.State, a.Detail, a.Since = OK, "", summary.Ended

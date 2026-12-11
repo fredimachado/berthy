@@ -46,6 +46,18 @@ type client struct {
 	// token is the node token of a registered server's client, which upgrade sends on its raw connection; the HTTP client's
 	// authTransport sends it on every other request. The agent's own client has none.
 	token []byte
+	// owned caches remote Compose ownership answers by container ID (owned=true = node accepted; owned=false = node
+	// refused 403 scope, tagged with the container's Compose project so a successful deploy or adoption of that project
+	// on this host drops its cached refusals). ownedEpoch tracks per-project invalidations so an in-flight refusal never
+	// overwrites a concurrent adopt/deploy. Entries absent from the latest container list are evicted; errors are never cached.
+	ownedMu    sync.Mutex
+	owned      map[string]ownedEntry
+	ownedEpoch map[string]uint64
+}
+
+type ownedEntry struct {
+	owned   bool
+	project string
 }
 
 // manager is the Swarm manager API of the agent's cluster, which the agent's daemon serves.
@@ -211,11 +223,154 @@ func scopeRefusal(body io.Reader) bool {
 	return err == nil && len(b) <= maxRefusal && strictjson.Unmarshal(b, &refusal) == nil && refusal.Fault == nodeproto.FaultScope
 }
 
-// shows reports whether a reader of this client lists a container with labels. The agent's own daemon shows every
-// container. A registered server's node refuses to show one that is not Kedgr's, so its readers skip a container without
-// Kedgr's scope labels rather than ask for it and be refused.
-func (e *client) shows(labels map[string]string) bool {
-	return e.token == nil || nodeproto.Kedgrs(labels)
+// composeOwnershipCandidate reports whether a remote container without Kedgr's scope labels is a Compose container whose
+// ownership the node must confirm via ScopeContainer inspect.
+func composeOwnershipCandidate(c container) bool {
+	return !nodeproto.Kedgrs(c.Labels) && ValidComposeProject(c.Labels["com.docker.compose.project"])
+}
+
+type ownershipResult struct {
+	cache   bool
+	owned   bool
+	inspect *inspect
+}
+
+// checkComposeOwnership resolves remote Compose ownership for candidates (each from cs, with no Kedgr scope labels),
+// caching positive answers and project-tagged 403 scope refusals by container ID and evicting cache entries absent from
+// cs. Cache misses are inspected concurrently up to inspectWorkers, failing closed on any error other than 403 scope or
+// 404 (errors are never cached). It returns the owned ID set and the fresh inspect payloads fetched on cache misses so
+// ReplicaInventory can reuse them for ps details.
+func (e *client) checkComposeOwnership(ctx context.Context, cs []container, candidates []container) (map[string]bool, map[string]*inspect, error) {
+	if e.token == nil {
+		return nil, nil, nil
+	}
+	present := make(map[string]struct{}, len(cs))
+	for _, c := range cs {
+		present[c.ID] = struct{}{}
+	}
+	type ownershipMiss struct {
+		id         string
+		project    string
+		startEpoch uint64
+	}
+	owned := make(map[string]bool, len(candidates))
+	var misses []ownershipMiss
+	seenMiss := make(map[string]struct{}, len(candidates))
+	e.ownedMu.Lock()
+	for id := range e.owned {
+		if _, ok := present[id]; !ok {
+			delete(e.owned, id)
+		}
+	}
+	for _, c := range candidates {
+		if !nodeproto.ValidID(nodeproto.ScopeContainer, c.ID) {
+			continue
+		}
+		if entry, ok := e.owned[c.ID]; ok {
+			if entry.owned {
+				owned[c.ID] = true
+			}
+			continue
+		}
+		if _, dup := seenMiss[c.ID]; !dup {
+			seenMiss[c.ID] = struct{}{}
+			proj := c.Labels["com.docker.compose.project"]
+			misses = append(misses, ownershipMiss{id: c.ID, project: proj, startEpoch: e.ownedEpoch[proj]})
+		}
+	}
+	e.ownedMu.Unlock()
+	if len(misses) == 0 {
+		return owned, nil, nil
+	}
+	ictx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make([]ownershipResult, len(misses))
+	jobs := make(chan int)
+	var (
+		wg       sync.WaitGroup
+		once     sync.Once
+		firstErr error
+	)
+	workers := min(inspectWorkers, len(misses))
+	for range workers {
+		wg.Go(func() {
+			for idx := range jobs {
+				id := misses[idx].id
+				var d *inspect
+				err := e.get(ictx, "/containers/"+url.PathEscape(id)+"/json", &d)
+				if err != nil {
+					var status *StatusError
+					if errors.As(err, &status) && status.NotKedgrs {
+						results[idx] = ownershipResult{cache: true, owned: false}
+						continue
+					}
+					if errors.As(err, &status) && status.Code == 404 {
+						continue
+					}
+					once.Do(func() {
+						firstErr = err
+						cancel()
+					})
+					continue
+				}
+				if d == nil || d.ID != id {
+					once.Do(func() {
+						firstErr = &remoteError{message: errInvalidResponse.Error(), cause: errInvalidResponse}
+						cancel()
+					})
+					continue
+				}
+				results[idx] = ownershipResult{cache: true, owned: true, inspect: d}
+			}
+		})
+	}
+	for i := range misses {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+	if firstErr != nil {
+		return nil, nil, firstErr
+	}
+	inspected := make(map[string]*inspect, len(misses))
+	e.ownedMu.Lock()
+	if e.owned == nil {
+		e.owned = make(map[string]ownedEntry, len(misses))
+	}
+	for i, m := range misses {
+		if results[i].cache {
+			if results[i].owned {
+				e.owned[m.id] = ownedEntry{owned: true, project: m.project}
+			} else if e.ownedEpoch[m.project] == m.startEpoch {
+				e.owned[m.id] = ownedEntry{owned: false, project: m.project}
+			}
+		}
+		if results[i].owned {
+			owned[m.id] = true
+			inspected[m.id] = results[i].inspect
+		}
+	}
+	e.ownedMu.Unlock()
+	return owned, inspected, nil
+}
+
+// invalidateComposeRefusals drops every cached scope refusal for project on this host and advances its epoch so an
+// in-flight refusal from before a successful deploy or adoption cannot re-populate the cache.
+func (e *client) invalidateComposeRefusals(project string) {
+	if project == "" {
+		return
+	}
+	e.ownedMu.Lock()
+	if e.ownedEpoch == nil {
+		e.ownedEpoch = make(map[string]uint64)
+	}
+	e.ownedEpoch[project]++
+	for id, entry := range e.owned {
+		if !entry.owned && entry.project == project {
+			delete(e.owned, id)
+		}
+	}
+	e.ownedMu.Unlock()
 }
 
 func (e *StatusError) Error() string { return fmt.Sprintf("Docker API status %d", e.Code) }
@@ -475,6 +630,11 @@ func readRemoteServers(ctx context.Context, nodes *Resolver, servers []string, p
 // replicas read as if it had none.
 func fillServer(ctx context.Context, h Host, server string, swarm []*api.Replica, inv *HostReplicas) error {
 	var targets []*api.Replica
+	type prefilled struct {
+		r *api.Replica
+		d *inspect
+	}
+	var reused []prefilled
 	for _, r := range swarm {
 		if r.ContainerID == "" {
 			r.ContainerID = inv.TaskContainers[r.TaskID]
@@ -486,23 +646,29 @@ func fillServer(ctx context.Context, h Host, server string, swarm []*api.Replica
 			for pi := range inv.Compose[ci].Roles[ri].Replicas {
 				r := &inv.Compose[ci].Roles[ri].Replicas[pi]
 				r.Server = server
+				if d := inv.inspected[r.ContainerID]; d != nil {
+					reused = append(reused, prefilled{r: r, d: d})
+					continue
+				}
 				targets = append(targets, r)
 			}
 		}
 	}
-	if len(targets) == 0 {
-		return nil
+	if len(targets) > 0 {
+		filled := make([]api.Replica, len(targets))
+		copies := make([]*api.Replica, len(filled))
+		for i, r := range targets {
+			filled[i], copies[i] = *r, &filled[i]
+		}
+		if err := h.FillReplicaDetails(ctx, copies); err != nil {
+			return err
+		}
+		for i, r := range targets {
+			*r = filled[i]
+		}
 	}
-	filled := make([]api.Replica, len(targets))
-	copies := make([]*api.Replica, len(filled))
-	for i, r := range targets {
-		filled[i], copies[i] = *r, &filled[i]
-	}
-	if err := h.FillReplicaDetails(ctx, copies); err != nil {
-		return err
-	}
-	for i, r := range targets {
-		*r = filled[i]
+	for _, item := range reused {
+		applyInspect(item.r, item.d)
 	}
 	return nil
 }
@@ -581,10 +747,28 @@ func (e *daemon) ReplicaInventory(ctx context.Context) (HostReplicas, error) {
 		return HostReplicas{}, err
 	}
 	inv := HostReplicas{TaskContainers: map[string]string{}}
+	var candidates []container
+	if e.token != nil {
+		for _, c := range cs {
+			if !composeOwnershipCandidate(c) {
+				continue
+			}
+			n := c.Labels["com.docker.compose.service"]
+			if n == "" || c.Labels["com.docker.compose.oneoff"] == "True" || c.Labels["com.docker.compose.oneoff"] == "true" {
+				continue
+			}
+			candidates = append(candidates, c)
+		}
+	}
+	owned, inspected, err := e.checkComposeOwnership(ctx, cs, candidates)
+	if err != nil {
+		return HostReplicas{}, err
+	}
+	inv.inspected = inspected
 	apps := map[string]*api.App{}
 	var projects []string
 	for _, c := range cs {
-		if !e.shows(c.Labels) {
+		if e.token != nil && !nodeproto.Kedgrs(c.Labels) && !owned[c.ID] {
 			continue
 		}
 		if id := c.Labels["com.docker.swarm.task.id"]; id != "" {
@@ -682,24 +866,42 @@ func (e *client) details(ctx context.Context, r *api.Replica) error {
 		// read as a container with no health check and no restarts.
 		return &remoteError{message: errInvalidResponse.Error(), cause: errInvalidResponse}
 	} else if d != nil {
-		r.RestartCount = &d.RestartCount
-		r.OOMKilled = &d.State.OOMKilled
-		if d.State.Health == nil {
-			r.Health = "none"
-		} else {
-			r.Health = d.State.Health.Status
-		}
+		applyInspect(r, d)
 	}
 	return nil
 }
+
+func applyInspect(r *api.Replica, d *inspect) {
+	restarts := d.RestartCount
+	r.RestartCount = &restarts
+	r.OOMKilled = &d.State.OOMKilled
+	if d.State.Health == nil {
+		r.Health = "none"
+	} else {
+		r.Health = d.State.Health.Status
+	}
+}
+
 func (e *daemon) Containers(ctx context.Context) ([]metrics.ContainerRef, error) {
 	var cs []container
 	if err := e.get(ctx, "/containers/json", &cs); err != nil {
 		return nil, err
 	}
+	var candidates []container
+	if e.token != nil {
+		for _, c := range cs {
+			if composeOwnershipCandidate(c) {
+				candidates = append(candidates, c)
+			}
+		}
+	}
+	owned, _, err := e.checkComposeOwnership(ctx, cs, candidates)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]metrics.ContainerRef, 0, len(cs))
 	for _, c := range cs {
-		if e.shows(c.Labels) {
+		if e.token == nil || nodeproto.Kedgrs(c.Labels) || owned[c.ID] {
 			out = append(out, metrics.ContainerRef{ID: c.ID, Labels: c.Labels})
 		}
 	}

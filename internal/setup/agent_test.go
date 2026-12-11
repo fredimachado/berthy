@@ -1928,6 +1928,21 @@ func TestVerifyStep(t *testing.T) {
 			t.Fatalf("verify = %+v", r)
 		}
 	})
+	t.Run("a critical servers check warns rather than failing agent verify", func(t *testing.T) {
+		f := setUpAgent(t, exe)
+		r, _ := runVerify(f, func(o *Options) {
+			withToken(o)
+			o.Doctor = func(context.Context, string, string, string, string) ([]api.Check, error) {
+				return []api.Check{
+					{Name: "agent", OK: true, Critical: true, Detail: "v1"},
+					{Name: "servers", OK: false, Critical: true, Detail: "api unregistered, pg agent"},
+				}, nil
+			}
+		})
+		if r.Status != StatusOK || r.Detail != "agent v1, 1 of 2 checks ok (not ok: servers: api unregistered, pg agent)" {
+			t.Fatalf("verify = %+v", r)
+		}
+	})
 	t.Run("a refused token fails the step", func(t *testing.T) {
 		f := setUpAgent(t, exe)
 		r, _ := runVerify(f, func(o *Options) {
@@ -1955,8 +1970,8 @@ func TestVerifyStep(t *testing.T) {
 		if !ok {
 			t.Fatal("no request on the server")
 		}
-		if string(c.stdin) != token+"\n" {
-			t.Error("server doctor did not receive the token alone on stdin")
+		if string(c.stdin) != token+"\n"+ClusterSecretEnd {
+			t.Error("server doctor did not receive the framed token on stdin")
 		}
 		if strings.Contains(c.script, token) ||
 			!strings.Contains(c.script, "timeout --kill-after=1s 3s") ||

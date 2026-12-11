@@ -92,6 +92,28 @@ func (c *Controller) agentSite(project string) composeSite {
 	return composeSite{composeHost: agentCompose{c.Compose}, host: c.agentHostOr(), dir: c.composeDir(project), root: c.composeRoot()}
 }
 
+// composeSiteOnHost builds a composeSite for project on a known server and Host (used by retained-volume cleanup).
+func (c *Controller) composeSiteOnHost(project, server string, host Host, remote bool) (composeSite, error) {
+	if !remote {
+		site := c.agentSite(project)
+		site.server = server
+		if host != nil {
+			site.host = host
+		}
+		return site, nil
+	}
+	if behind, ok := host.(interface{ ComposeRefusal() error }); ok {
+		if err := behind.ComposeRefusal(); err != nil {
+			return composeSite{}, serverRefusal(err)
+		}
+	}
+	ch, ok := host.(composeHost)
+	if !ok {
+		return composeSite{}, errComposeUnavailable
+	}
+	return composeSite{composeHost: ch, host: host, remote: true, server: server, stage: nodeproto.ComposeStageDir(project), dir: nodeproto.ComposeDir(project), root: nodeproto.ComposeRoot}, nil
+}
+
 // fault is the refusal of err, a failed call on the site: on a registered server, a call that got no answer leaves the
 // server unreachable, with its ServerError text; anything else is nil, for the caller's own failure. A call on another
 // server never falls back to the agent's.

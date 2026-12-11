@@ -58,6 +58,7 @@ const (
 	helpLogsPick
 	helpLogs
 	helpServer
+	helpServerList
 	helpApprovals
 	helpApprovalDetail
 	helpListFilter
@@ -82,6 +83,8 @@ func (c contextKeys) ShortHelp() []key.Binding {
 		return []key.Binding{k.Up, k.Follow, k.Replica, k.Filter, k.Back, k.Help, k.Quit}
 	case helpServer:
 		return []key.Binding{k.NextTab, k.Refresh, k.Help, k.Quit}
+	case helpServerList:
+		return []key.Binding{k.Up, k.NextTab, k.Refresh, k.Help, k.Quit}
 	case helpApprovals:
 		return []key.Binding{k.Up, k.Open, k.Approve, k.Reject, k.Filter, k.Help, k.Quit}
 	case helpApprovalDetail:

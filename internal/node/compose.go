@@ -257,6 +257,14 @@ func (n *node) runCompose(ctx context.Context, req composeRequest) (result nodep
 	if down, ok := req.command.(engine.ComposeDown); ok {
 		switch {
 		case down.Volumes:
+			remaining, err := n.composeProjectVolumes(ctx, req.Project)
+			if err != nil {
+				return nodeproto.ComposeResult{}, err
+			}
+			if len(remaining) > 0 {
+				// Volumes survived down --volumes: keep project and retained-volume ownership until absence is confirmed.
+				break
+			}
 			if deployed {
 				// The project and its volumes are gone, so it is no longer Kedgr's here, and its files and
 				// .env do not outlive it. The rename ends its ownership at once; a removal cut short leaves only P.trash.
@@ -550,24 +558,35 @@ func (n *node) composeProjectVolumes(ctx context.Context, project string) ([]str
 	if err != nil {
 		return nil, err
 	}
-	var ans struct {
-		Volumes []struct {
-			Name          string
-			Labels        map[string]string
-			ClusterVolume json.RawMessage
-		}
-		Warnings []string
-	}
-	if err := n.inspect(ctx, "/v1.44/volumes?filters="+url.QueryEscape(string(filters)), &ans); err != nil {
+	var raw map[string]json.RawMessage
+	if err := n.inspect(ctx, "/v1.44/volumes?filters="+url.QueryEscape(string(filters)), &raw); err != nil {
 		return nil, err
 	}
-	if len(ans.Warnings) > 0 {
+	volsRaw, ok := raw["Volumes"]
+	if !ok {
+		return nil, errInspect
+	}
+	if warnRaw, ok := raw["Warnings"]; ok {
+		var warnings []string
+		if err := json.Unmarshal(warnRaw, &warnings); err != nil || len(warnings) > 0 {
+			return nil, errInspect
+		}
+	}
+	var volumes []*struct {
+		Name          string
+		Labels        map[string]string
+		ClusterVolume json.RawMessage
+	}
+	if err := json.Unmarshal(volsRaw, &volumes); err != nil {
 		return nil, errInspect
 	}
 	seen := map[string]bool{}
-	for _, v := range ans.Volumes {
+	for _, v := range volumes {
+		if v == nil || !dockername.Valid(v.Name) || v.Labels[composeProjectLabel] != project {
+			return nil, errInspect
+		}
 		cluster := len(v.ClusterVolume) > 0 && string(v.ClusterVolume) != "null"
-		if cluster || !dockername.Valid(v.Name) || v.Labels[composeProjectLabel] != project {
+		if cluster {
 			continue
 		}
 		seen[v.Name] = true

@@ -61,8 +61,12 @@ func (m *meter) view(w int, animate bool) string {
 	return m.bar.ViewAs(m.target)
 }
 
-// serverModel is the server tab: the host's meters, the disks and the containers.
+// serverModel is the server tab: the cluster's servers, the selected host's meters, the disks and the containers.
 type serverModel struct {
+	servers     []api.Server
+	selected    string
+	serverTable table.Model
+
 	samples []metrics.Sample
 	df      *dfInfo
 	meters  map[string]*meter
@@ -80,12 +84,146 @@ type serverModel struct {
 
 func newServerModel(st styles) serverModel {
 	tb := table.New(table.WithFocused(true), table.WithStyles(st.tableStyles()))
+	stb := table.New(table.WithFocused(true), table.WithStyles(st.tableStyles()))
 	return serverModel{
-		meters: map[string]*meter{},
-		colors: ramp(st),
-		table:  tb,
-		names:  map[string]string{},
+		serverTable: stb,
+		meters:      map[string]*meter{},
+		colors:      ramp(st),
+		table:       tb,
+		names:       map[string]string{},
 	}
+}
+
+func (s *serverModel) hasMultipleServers() bool {
+	return len(s.servers) > 1
+}
+
+func (s *serverModel) resetForServer() {
+	s.samples = nil
+	s.df = nil
+	s.meters = map[string]*meter{}
+}
+
+// setServers updates the cluster's server rows and keeps the selected server when it is still present. It returns true when
+// the server whose stats are shown changed and the stats stream should be restarted.
+func (s *serverModel) setServers(rows []api.Server) bool {
+	s.servers = append([]api.Server(nil), rows...)
+	if len(s.servers) <= 1 {
+		s.serverTable.SetRows(nil)
+		s.table.Focus()
+		if s.selected != "" {
+			s.selected = ""
+			s.resetForServer()
+			return true
+		}
+		return false
+	}
+	s.table.Blur()
+	s.serverTable.SetRows(make([]table.Row, len(s.servers)))
+	for i, srv := range s.servers {
+		if srv.Name == s.selected {
+			s.serverTable.SetCursor(i)
+			return false
+		}
+	}
+	pick := 0
+	for i, srv := range s.servers {
+		if srv.Agent {
+			pick = i
+			break
+		}
+	}
+	s.selected = s.servers[pick].Name
+	s.serverTable.SetCursor(pick)
+	s.resetForServer()
+	return true
+}
+
+func (s *serverModel) selectedServerRow() (api.Server, bool) {
+	i := s.serverTable.Cursor()
+	if i < 0 || i >= len(s.servers) {
+		return api.Server{}, false
+	}
+	return s.servers[i], true
+}
+
+func (s *serverModel) selectServer(name string) bool {
+	if name == "" || name == s.selected {
+		return false
+	}
+	s.selected = name
+	s.resetForServer()
+	return true
+}
+
+// serverColumns lays the servers table out for w cells.
+func serverColumns(w int) []table.Column {
+	cols := []table.Column{
+		{Title: "", Width: 1},
+		{Title: "Server", Width: 0},
+		{Title: "Role", Width: 15},
+		{Title: "State", Width: 7},
+		{Title: "Availability", Width: 12},
+		{Title: "Node", Width: 12},
+		{Title: "Tasks", Width: 5},
+	}
+	if w < 72 {
+		cols[2].Width = 7
+		cols[4].Width = 6
+	}
+	used := 0
+	for _, c := range cols {
+		used += c.Width + 2
+	}
+	cols[1].Width = max(w-used-2, 8)
+	return cols
+}
+
+func (s *serverModel) serverRows(st styles) []table.Row {
+	rows := make([]table.Row, 0, len(s.servers))
+	for i, srv := range s.servers {
+		marker := " "
+		if i == s.serverTable.Cursor() {
+			marker = st.accent.Render(glyphCursor)
+		}
+		roleText := srv.Role
+		if srv.Agent {
+			roleText += " (agent)"
+		}
+		stateStyle := st.muted
+		switch srv.State {
+		case "ready":
+			stateStyle = st.ok
+		case "down":
+			stateStyle = st.err
+		}
+		availStyle := st.text
+		switch srv.Availability {
+		case "pause", "drain":
+			availStyle = st.warn
+		case "":
+			availStyle = st.faint
+		}
+		nodeStyle := st.err
+		switch srv.Node {
+		case "agent", "current":
+			nodeStyle = st.ok
+		case "behind":
+			nodeStyle = st.warn
+		case "":
+			nodeStyle = st.faint
+		}
+		rows = append(rows, table.Row{
+			marker,
+			st.text.Render(sanitize(orDash(srv.Name))),
+			st.muted.Render(sanitize(orDash(roleText))),
+			stateStyle.Render(sanitize(orDash(srv.State))),
+			availStyle.Render(sanitize(orDash(srv.Availability))),
+			nodeStyle.Render(sanitize(orDash(srv.Node))),
+			st.text.Render(fmt.Sprint(srv.Tasks)),
+		})
+	}
+	return rows
 }
 
 func (s *serverModel) meter(st styles, name string) *meter {
@@ -327,7 +465,7 @@ func (s *serverModel) containerRows(st styles) []table.Row {
 	rows := make([]table.Row, 0, len(cs))
 	for n, c := range cs {
 		marker := " "
-		if n == s.table.Cursor() {
+		if n == s.table.Cursor() && !s.hasMultipleServers() {
 			marker = st.accent.Render(glyphCursor)
 		}
 		name, known := s.label(c.ID)

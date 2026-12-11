@@ -11,6 +11,7 @@ import (
 	"kedgr/internal/backup"
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
 )
 
 // Host is the part of one server's Docker daemon every deploy needs. The other host capabilities are asserted on the Host
@@ -554,7 +555,12 @@ func (c *Controller) ensureVolumes(ctx context.Context, host Host, server string
 		case exists:
 			continue
 		}
-		if err := v.CreateVolume(ctx, name, c.id().Labels()); err != nil {
+		labels := c.id().Labels()
+		if labels[scope.LabelProject] == "" {
+			labels[scope.LabelProject] = m.Project
+		}
+		labels["kedgr.app"] = app
+		if err := v.CreateVolume(ctx, name, labels); err != nil {
 			if cause := ctx.Err(); cause != nil {
 				return cause
 			}

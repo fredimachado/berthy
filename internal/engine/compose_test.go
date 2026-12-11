@@ -376,7 +376,7 @@ func TestProjectVolumesQueryTheProjectLabel(t *testing.T) {
 		if r.URL.Path != "/v1.44/volumes" || !strings.Contains(r.URL.Query().Get("filters"), "com.docker.compose.project=shop-db") {
 			t.Errorf("request %s %s", r.URL.Path, r.URL.RawQuery)
 		}
-		return response(200, `{"Volumes":[{"Name":"shop-db_data"},{"Name":"shop-db_cache"}],"Warnings":null}`), nil
+		return response(200, `{"Volumes":[{"Name":"shop-db_data","Labels":{"com.docker.compose.project":"shop-db"}},{"Name":"shop-db_cache","Labels":{"com.docker.compose.project":"shop-db"}}],"Warnings":null}`), nil
 	})
 	got, err := e.ProjectVolumes(context.Background(), "shop-db")
 	if err != nil || len(got) != 2 || got[0] != "shop-db_cache" || got[1] != "shop-db_data" {
@@ -422,7 +422,7 @@ func TestProjectVolumesRefusesPartialInventoryWarnings(t *testing.T) {
 		{"warning with no volumes", `{"Volumes":[],"Warnings":["driver private detail"]}`, true},
 		{"warning with volumes", `{"Volumes":[{"Name":"present"}],"Warnings":["driver private detail"]}`, true},
 		{"empty warning string", `{"Volumes":[],"Warnings":[""]}`, true},
-		{"empty warnings", `{"Volumes":[{"Name":"present"}],"Warnings":[]}`, false},
+		{"empty warnings", `{"Volumes":[{"Name":"present","Labels":{"com.docker.compose.project":"shop-db"}}],"Warnings":[]}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := fakeEngine(func(*http.Request) (*http.Response, error) { return response(200, tc.body), nil })
@@ -433,6 +433,52 @@ func TestProjectVolumesRefusesPartialInventoryWarnings(t *testing.T) {
 				}
 			} else if err != nil || len(got) != 1 || got[0] != "present" {
 				t.Fatalf("complete inventory: %v %v", got, err)
+			}
+		})
+	}
+}
+
+func TestProjectVolumesRequiresVolumesMember(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		wantErr    bool
+	}{
+		{"empty object", `{}`, true},
+		{"warnings only", `{"Warnings":[]}`, true},
+		{"wrong case key", `{"volumes":[]}`, true},
+		{"empty array", `{"Volumes":[]}`, false},
+		{"null volumes", `{"Volumes":null,"Warnings":null}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := fakeEngine(func(*http.Request) (*http.Response, error) { return response(200, tc.body), nil })
+			got, err := e.ProjectVolumes(context.Background(), "shop-db")
+			if tc.wantErr {
+				if err == nil || err.Error() != "volume inventory unavailable" || got != nil {
+					t.Fatalf("%s: got (%v, %v), want volume inventory unavailable", tc.name, got, err)
+				}
+			} else if err != nil || len(got) != 0 {
+				t.Fatalf("%s: got (%v, %v), want empty slice and nil error", tc.name, got, err)
+			}
+		})
+	}
+}
+
+func TestProjectVolumesRefusesIncompleteVolumeEntries(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+	}{
+		{"empty entry object", `{"Volumes":[{}]}`},
+		{"null entry", `{"Volumes":[null]}`},
+		{"empty name", `{"Volumes":[{"Name":"","Labels":{"com.docker.compose.project":"shop-db"}}]}`},
+		{"invalid name", `{"Volumes":[{"Name":"../bad","Labels":{"com.docker.compose.project":"shop-db"}}]}`},
+		{"missing labels", `{"Volumes":[{"Name":"shop-db_data"}]}`},
+		{"wrong project label", `{"Volumes":[{"Name":"shop-db_data","Labels":{"com.docker.compose.project":"other"}}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := fakeEngine(func(*http.Request) (*http.Response, error) { return response(200, tc.body), nil })
+			got, err := e.ProjectVolumes(context.Background(), "shop-db")
+			if err == nil || err.Error() != "volume inventory unavailable" || got != nil {
+				t.Fatalf("%s: got (%v, %v), want volume inventory unavailable", tc.name, got, err)
 			}
 		})
 	}

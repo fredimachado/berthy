@@ -159,8 +159,10 @@ func localArgs(sudo bool, stage, script string) (string, []string) {
 type SSH struct {
 	Dest string
 	// Program is the ssh executable.
-	Program string
-	sudo    bool
+	Program   string
+	sudo      bool
+	connected bool
+	login     Login
 }
 
 // NewSSH checks dest and finds ssh on PATH.
@@ -197,6 +199,14 @@ func (r *SSH) runSSHLogin(ctx context.Context, script string) (Result, error) {
 	return r.run(ctx, false, script, nil)
 }
 
+func (r *SSH) runLogin(ctx context.Context, script string) (Result, error) {
+	return r.runSSHLogin(ctx, script)
+}
+
+func (r *SSH) connectedLogin() (Login, bool) { return r.login, r.connected }
+
+func (r *SSH) setConnectedLogin(l Login) { r.login, r.connected = l, true }
+
 func (r *SSH) run(ctx context.Context, sudo bool, script string, stdin io.Reader) (Result, error) {
 	if !sshhost.Valid(r.Dest) {
 		return Result{}, fmt.Errorf("invalid host %q: use USER@SERVER or SERVER", r.Dest)
@@ -225,7 +235,9 @@ func (r *SSH) run(ctx context.Context, sudo bool, script string, stdin io.Reader
 
 // Local runs scripts on this server: sh -c directly when it runs as root, sudo -n sh -c otherwise.
 type Local struct {
-	sudo bool
+	sudo      bool
+	connected bool
+	login     Login
 }
 
 // NewLocal checks that this is a Linux server.
@@ -246,6 +258,15 @@ func (r *Local) Run(ctx context.Context, script string, stdin io.Reader) (Result
 	name, args := localArgs(r.sudo, inputStage(stdin), script)
 	return runProcess(ctx, name, args, stdin)
 }
+
+func (r *Local) runLogin(ctx context.Context, script string) (Result, error) {
+	name, args := localArgs(false, "", script)
+	return runProcess(ctx, name, args, nil)
+}
+
+func (r *Local) connectedLogin() (Login, bool) { return r.login, r.connected }
+
+func (r *Local) setConnectedLogin(l Login) { r.login, r.connected = l, true }
 
 // runProcess runs name with args and captures the tail of both output streams. A non-zero exit is a Result; a process that
 // could not start is an error.
@@ -307,9 +328,31 @@ fi
 printf '%s\n%s\n' "$uid" "$user"
 `
 
+// loginRunner runs the login probe without sudo so Connect inspects the actual login account even if sudo was already enabled.
+type loginRunner interface {
+	runLogin(ctx context.Context, script string) (Result, error)
+}
+
+// loginCache lets an already-connected Runner reuse its established Login on subsequent Connect calls without a second probe.
+type loginCache interface {
+	connectedLogin() (Login, bool)
+	setConnectedLogin(Login)
+}
+
 // Connect selects whether subsequent scripts require sudo after one login probe.
 func Connect(ctx context.Context, r Runner) (Login, error) {
-	res, err := r.Run(ctx, loginScript, nil)
+	if lc, ok := r.(loginCache); ok {
+		if login, connected := lc.connectedLogin(); connected {
+			return login, nil
+		}
+	}
+	var res Result
+	var err error
+	if lr, ok := r.(loginRunner); ok {
+		res, err = lr.runLogin(ctx, loginScript)
+	} else {
+		res, err = r.Run(ctx, loginScript, nil)
+	}
 	if err != nil {
 		return Login{}, fmt.Errorf("could not run commands on %s: %w", r.Target(), err)
 	}
@@ -320,7 +363,7 @@ func Connect(ctx context.Context, r Runner) (Login, error) {
 		return Login{}, fmt.Errorf("could not run commands on %s: %s", r.Target(), failureText(res))
 	}
 	lines := strings.Split(strings.TrimSuffix(string(res.Stdout), "\n"), "\n")
-	if len(lines) != 2 || lines[0] == "" || strings.Trim(lines[0], "0123456789") != "" || lines[1] == "" || len(strings.Fields(lines[1])) != 1 || strings.Fields(lines[1])[0] != lines[1] || clean(lines[1]) != lines[1] {
+	if len(lines) != 2 || lines[0] == "" || strings.Trim(lines[0], "0123456789") != "" || !ValidLogin(lines[1]) {
 		return Login{}, fmt.Errorf("could not tell which account runs on %s", r.Target())
 	}
 	uid, err := strconv.ParseUint(lines[0], 10, 64)
@@ -330,6 +373,9 @@ func Connect(ctx context.Context, r Runner) (Login, error) {
 	login := Login{User: lines[1], Sudo: uid != 0}
 	if setter, ok := r.(SudoSetter); ok {
 		setter.SetSudo(login.Sudo)
+	}
+	if lc, ok := r.(loginCache); ok {
+		lc.setConnectedLogin(login)
 	}
 	return login, nil
 }
@@ -353,6 +399,15 @@ func nonEmptyLines(b []byte) []string {
 		}
 	}
 	return out
+}
+
+// ValidLogin reports whether s is a single non-empty login name with no whitespace, control characters or leading dash.
+func ValidLogin(s string) bool {
+	if s == "" || len(s) > 64 || strings.HasPrefix(s, "-") {
+		return false
+	}
+	fields := strings.Fields(s)
+	return len(fields) == 1 && fields[0] == s && clean(s) == s
 }
 
 // clean makes text from the server safe to print: control characters become spaces.

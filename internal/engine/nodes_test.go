@@ -29,9 +29,9 @@ func TestNodesDecodeTheManagersList(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Node{
-		{ID: "n1", Hostname: "box", Role: "manager", Availability: "active", State: "ready", Addr: "10.0.0.1", Labels: map[string]string{"kedgr.server": "api1"}},
+		{ID: "n1", Hostname: "box", Role: "manager", Availability: "active", State: "ready", Addr: "10.0.0.1", ManagerReachability: "reachable", Labels: map[string]string{"kedgr.server": "api1"}},
 		{ID: "n2", Hostname: "w2", Role: "worker", Availability: "drain", State: "down", Addr: "10.0.0.2"},
-		{ID: "n3", Hostname: "w3", Role: "worker", Availability: "pause", State: "ready", Addr: "10.0.0.3", Labels: map[string]string{}},
+		{ID: "n3", Hostname: "w3", Role: "worker", Availability: "pause", State: "ready", Addr: "10.0.0.3", ManagerReachability: "unreachable", Labels: map[string]string{}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("nodes %+v\nwant %+v", got, want)

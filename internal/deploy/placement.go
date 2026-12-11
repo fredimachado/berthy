@@ -13,6 +13,7 @@ import (
 	"kedgr/internal/dockername"
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // nodeLister is the Swarm manager's node list, which the placement check reads. engine.Cluster has it.
@@ -234,7 +235,7 @@ func (c *Controller) checkPlacementIn(ctx context.Context, pc placementView, m m
 					return err
 				}
 				for _, v := range m.RoleVolumes(app, role) {
-					if err := pc.volumeStays(ctx, app, m.VolumeName(c.Environment, v), m.RoleWhere(app, role)); err != nil {
+					if err := c.volumeStays(ctx, pc, app, m.VolumeName(c.Environment, v), m.RoleWhere(app, role)); err != nil {
 						return err
 					}
 				}
@@ -348,7 +349,7 @@ func (c *Controller) dataStays(ctx context.Context, m manifest.Manifest, app str
 			return err
 		}
 		for _, v := range volumes {
-			if err := pc.volumeStays(ctx, app, m.VolumeName(c.Environment, v), where); err != nil {
+			if err := c.volumeStays(ctx, pc, app, m.VolumeName(c.Environment, v), where); err != nil {
 				return err
 			}
 		}
@@ -411,12 +412,125 @@ func refuseMove(app, from, to string) error {
 	return Refusal("app " + app + " keeps its data on server " + from + "; moving it to " + to + " is not supported. Back up its volumes, remove the app with its volumes, then deploy it on " + to + " and restore")
 }
 
+// retainedVolumeStays refuses placing Docker volume name away from any server recorded in retained_data for that
+// volume across every app in the environment, whether or not that server is still a Swarm member.
+func (c *Controller) retainedVolumeStays(ctx context.Context, pc placementView, app, volume string, where manifest.Where) error {
+	if c.Store == nil {
+		return nil
+	}
+	retained, err := c.Store.RetainedDataByVolume(ctx, volume)
+	if err != nil {
+		return placementFailure{err}
+	}
+	if len(retained) == 0 {
+		return nil
+	}
+	to := pc.agent
+	if s, pinned := where.(manifest.OnServer); pinned {
+		to = s.Server
+	}
+	for _, r := range retained {
+		if r.Server != to {
+			return refuseMove(app, r.Server, to)
+		}
+	}
+	return nil
+}
+
+// retainedComposeStays refuses placing Compose project away from any server holding retained Compose volumes for that
+// project (across all apps) or for app, whether or not that server is still a Swarm member.
+func (c *Controller) retainedComposeStays(ctx context.Context, pc placementView, app, project string, where manifest.Where) error {
+	if c.Store == nil {
+		return nil
+	}
+	byProj, err := c.Store.RetainedDataByProject(ctx, project)
+	if err != nil {
+		return placementFailure{err}
+	}
+	byApp, err := c.Store.RetainedData(ctx, app)
+	if err != nil {
+		return placementFailure{err}
+	}
+	to := pc.agent
+	if s, pinned := where.(manifest.OnServer); pinned {
+		to = s.Server
+	}
+	for _, r := range byProj {
+		if r.Server != to {
+			return refuseMove(app, r.Server, to)
+		}
+	}
+	for _, r := range byApp {
+		if r.Kind == "compose" && r.Server != to {
+			return refuseMove(app, r.Server, to)
+		}
+	}
+	return nil
+}
+
+// accountedRetainedData returns the exact retained_data entries checked by the deploy's data-move rules for app in m:
+// each exact (Docker volume, server) mounted by an image release, or the (Compose project, server) of a Compose release.
+// An image release that mounts no volumes returns nil so Finish preserves any prior retained_data.
+func (c *Controller) accountedRetainedData(m manifest.Manifest, app string) []state.RetainedData {
+	a, ok := m.Apps[app]
+	if !ok {
+		return nil
+	}
+	agentSrv := ""
+	if c.hosts() != nil {
+		agentSrv = c.hosts().AgentServer()
+	}
+	resolve := func(w manifest.Where) string {
+		if s, pinned := w.(manifest.OnServer); pinned {
+			return s.Server
+		}
+		return agentSrv
+	}
+	switch a.Kind {
+	case "compose":
+		if srv := resolve(m.RoleWhere(app, "")); srv != "" {
+			return []state.RetainedData{{App: app, Server: srv, Kind: "compose", Project: m.ComposeProject(c.Environment, app)}}
+		}
+	case "image":
+		type key struct{ volume, server string }
+		seen := map[key]bool{}
+		var out []state.RetainedData
+		for _, role := range sortedKeys(a.Roles) {
+			srv := resolve(m.RoleWhere(app, role))
+			if srv == "" {
+				continue
+			}
+			for _, v := range m.RoleVolumes(app, role) {
+				volName := m.VolumeName(c.Environment, v)
+				k := key{volName, srv}
+				if seen[k] {
+					continue
+				}
+				seen[k] = true
+				out = append(out, state.RetainedData{App: app, Volume: volName, Server: srv, Kind: "image"})
+			}
+		}
+		slices.SortFunc(out, func(a, b state.RetainedData) int {
+			if a.Volume != b.Volume {
+				return strings.Compare(a.Volume, b.Volume)
+			}
+			return strings.Compare(a.Server, b.Server)
+		})
+		return out
+	}
+	return nil
+}
+
 // volumeStays refuses a role whose volume, by its Docker name, is on another server than the one its placement names, in
-// a cluster of several nodes. Every server is asked, because absence needs a complete answer: a listed node with no server
+// a cluster of several nodes, or has retained_data recorded on another server across any app (even if that server has
+// left the cluster). Every server is asked, because absence needs a complete answer: a listed node with no server
 // name fails the check, and a server that cannot answer refuses with its ServerError text. A server's node refuses an unlabelled volume with its scope fault. On the proposed
 // server that volume is never mounted; on another one it may be this role's data from before placement, so the deploy is
 // refused and the volume is never treated as absent.
-func (pc placementView) volumeStays(ctx context.Context, app, name string, where manifest.Where) error {
+func (c *Controller) volumeStays(ctx context.Context, pc placementView, app, name string, where manifest.Where) error {
+	if err := c.retainedVolumeStays(ctx, pc, app, name, where); err != nil {
+		return err
+	}
 	to, pinned := where.(manifest.OnServer)
 	if !pinned || len(pc.nodes) < 2 {
 		return nil
@@ -493,6 +607,10 @@ func (c *Controller) composeDataStays(ctx context.Context, pc placementView, m m
 		}
 		return nil
 	}
+	project := m.ComposeProject(c.Environment, app)
+	if err := c.retainedComposeStays(ctx, pc, app, project, where); err != nil {
+		return err
+	}
 	if len(pc.nodes) < 2 {
 		return nil
 	}
@@ -505,7 +623,6 @@ func (c *Controller) composeDataStays(ctx context.Context, pc placementView, m m
 			return errPlacementCheck
 		}
 	}
-	project := m.ComposeProject(c.Environment, app)
 	for _, s := range pc.servers() {
 		if s == to {
 			continue
@@ -586,6 +703,11 @@ type serviceModeSpec struct {
 		Replicated *struct{ Replicas *int }
 		Global     *struct{}
 	}
+}
+
+// ServiceDesiredTasks returns how many tasks Swarm should run for a live service snapshot.
+func ServiceDesiredTasks(snap engine.ServiceSnapshot) (int, error) {
+	return snapshotDesiredTasks(snap)
 }
 
 // snapshotDesiredTasks returns how many tasks Swarm should run for a live service snapshot: Replicas from the spec

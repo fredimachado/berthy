@@ -51,7 +51,7 @@ func (c *Controller) runAdoption(ctx context.Context, op state.Operation, req Re
 	if e != nil {
 		return outcome
 	}
-	outcome = state.Outcome{State: "succeeded", Protected: req.Manifest.Protected, Release: &state.Release{App: req.App, Digest: plan.Image, Commit: req.Commit, Modified: req.Modified, Manifest: raw, Bindings: bindings}, Settings: settings}
+	outcome = state.Outcome{State: "succeeded", Protected: req.Manifest.Protected, Release: &state.Release{App: req.App, Digest: plan.Image, Commit: req.Commit, Modified: req.Modified, Manifest: raw, Bindings: bindings, ClearedRetained: c.accountedRetainedData(req.Manifest, req.App)}, Settings: settings}
 	if ing == nil {
 		return outcome
 	}
@@ -508,6 +508,7 @@ func (c *Controller) crossDeployBarrier(ctx, verifyCtx context.Context, d *deplo
 		Release: &state.Release{
 			App: req.App, Digest: d.prepared.Image, Tag: tag, Commit: req.Commit, Modified: req.Modified,
 			Manifest: manifestJSON, Bindings: d.bindings,
+			ClearedRetained: c.accountedRetainedData(req.Manifest, req.App),
 		},
 		Settings: settings,
 	}

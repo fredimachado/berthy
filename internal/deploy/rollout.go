@@ -388,29 +388,49 @@ func readySlots(ctx context.Context, e healthReader, tasks []engine.ServiceTask,
 	return slots, next
 }
 
-func taskReady(ctx context.Context, e healthReader, t engine.ServiceTask, global bool, uptime time.Duration, now time.Time) (ready bool, next time.Time) {
+// TaskHealthReader reads the health status of a running task's container on the task's server.
+type TaskHealthReader interface {
+	TaskHealth(ctx context.Context, t engine.ServiceTask) (string, error)
+}
+
+// TaskReady reports whether task t is ready by the rollout's own rule: running with a container (and a node ID for a
+// global service, or a non-zero slot for a replicated one), and either healthy per TaskHealth in one inspect (when
+// uptime is 0) or running for at least uptime (when uptime > 0). When uptime > 0 and the task is not yet mature, next
+// is the instant it reaches uptime. err is any error returned by TaskHealth.
+func TaskReady(ctx context.Context, e TaskHealthReader, t engine.ServiceTask, global bool, uptime time.Duration, now time.Time) (ready bool, next time.Time, err error) {
 	if t.DesiredState != "running" || t.State != "running" || t.ContainerID == "" {
-		return false, time.Time{}
+		return false, time.Time{}, nil
 	}
 	if global {
 		if t.NodeID == "" {
-			return false, time.Time{}
+			return false, time.Time{}, nil
 		}
 	} else if t.Slot == 0 {
-		return false, time.Time{}
+		return false, time.Time{}, nil
 	}
 	if uptime == 0 {
 		health, err := e.TaskHealth(ctx, t)
-		return err == nil && health == "healthy", time.Time{}
+		if err != nil {
+			return false, time.Time{}, err
+		}
+		return health == "healthy", time.Time{}, nil
 	}
 	if t.ID == "" || t.RunningSince.IsZero() {
-		return false, time.Time{}
+		return false, time.Time{}, nil
 	}
 	eligible := t.RunningSince.Add(uptime)
 	if now.Before(eligible) {
-		return false, eligible
+		return false, eligible, nil
 	}
-	return true, time.Time{}
+	return true, time.Time{}, nil
+}
+
+func taskReady(ctx context.Context, e healthReader, t engine.ServiceTask, global bool, uptime time.Duration, now time.Time) (ready bool, next time.Time) {
+	ready, next, err := TaskReady(ctx, e, t, global, uptime, now)
+	if err != nil {
+		return false, time.Time{}
+	}
+	return ready, next
 }
 
 // Slot numbers are Swarm's names for replicas. A service scaled down to one replica can still be running slot 2.

@@ -469,12 +469,188 @@ func TestComposeForgetKeepsRetainedVolumeOwnership(t *testing.T) {
 		t.Fatalf("after redeploy: shop_data status = %d, want 200", got)
 	}
 
-	// 6. Remove WITH --volumes ends ownership of both container and volume completely.
+	// 6. Remove WITH --volumes ends ownership of both container and volume once all project volumes are gone.
+	docker.mu.Lock()
+	delete(docker.objects, "volumes/shop_data")
+	delete(docker.objects, "volumes/shop_untracked")
+	docker.mu.Unlock()
 	code, result, body = runCompose(t, h2, nodeproto.ComposeRequest{Project: "shop", Command: nodeproto.ComposeCommand{Kind: "down", Volumes: true, Forget: true}, Files: composeFiles()})
 	if code != http.StatusOK || result.Exit != 0 {
 		t.Fatalf("down --volumes: %d %+v %s", code, result, body)
 	}
+	docker.addVolume("shop_data", map[string]string{"com.docker.compose.project": "shop"})
 	if got := serve(h2, http.MethodGet, "/v1.44/volumes/shop_data", authorized()).Code; got != http.StatusForbidden {
 		t.Fatalf("after down --volumes: shop_data status = %d, want 403", got)
+	}
+}
+
+func TestComposeDownVolumesKeepsOwnershipWhileVolumeRemains(t *testing.T) {
+	root := t.TempDir()
+	docker := newFakeDocker(t)
+	docker.addVolume("shop_data", map[string]string{"com.docker.compose.project": "shop"})
+	h := composeHandler(t, docker, root)
+
+	run := func(command nodeproto.ComposeCommand) (int, nodeproto.ComposeResult, []byte) {
+		t.Helper()
+		return runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: command, Files: composeFiles()})
+	}
+
+	// Deploy then forget-down so shop.volumes holds shop_data.
+	if code, res, body := run(nodeproto.ComposeCommand{Kind: "up", Mode: "replace"}); code != http.StatusOK || res.Exit != 0 {
+		t.Fatalf("up: %d %+v %s", code, res, body)
+	}
+	if code, res, body := run(nodeproto.ComposeCommand{Kind: "down", Forget: true}); code != http.StatusOK || res.Exit != 0 {
+		t.Fatalf("forget down: %d %+v %s", code, res, body)
+	}
+	if got := serve(h, http.MethodGet, "/v1.44/volumes/shop_data", authorized()).Code; got != http.StatusOK {
+		t.Fatalf("after forget down: shop_data status = %d, want 200", got)
+	}
+
+	// down --volumes while shop_data still exists in Docker MUST keep shop.volumes ownership intact.
+	if code, res, body := run(nodeproto.ComposeCommand{Kind: "down", Volumes: true, Forget: true}); code != http.StatusOK || res.Exit != 0 {
+		t.Fatalf("down --volumes with surviving volume: %d %+v %s", code, res, body)
+	}
+	if got := serve(h, http.MethodGet, "/v1.44/volumes/shop_data", authorized()).Code; got != http.StatusOK {
+		t.Fatalf("after down --volumes with surviving volume: shop_data status = %d, want 200", got)
+	}
+
+	// down --volumes when Docker volume listing fails MUST fail closed and keep shop.volumes intact.
+	docker.mu.Lock()
+	docker.broken["volumes"] = true
+	docker.mu.Unlock()
+	if code, _, _ := run(nodeproto.ComposeCommand{Kind: "down", Volumes: true, Forget: true}); code == http.StatusOK {
+		t.Fatalf("down --volumes with broken volume list: code = %d, want non-200 failure", code)
+	}
+	docker.mu.Lock()
+	delete(docker.broken, "volumes")
+	docker.mu.Unlock()
+	if got := serve(h, http.MethodGet, "/v1.44/volumes/shop_data", authorized()).Code; got != http.StatusOK {
+		t.Fatalf("after broken volume list: shop_data status = %d, want 200", got)
+	}
+
+	// Once shop_data is actually gone, down --volumes clears shop.volumes ownership.
+	docker.mu.Lock()
+	delete(docker.objects, "volumes/shop_data")
+	docker.mu.Unlock()
+	if code, res, body := run(nodeproto.ComposeCommand{Kind: "down", Volumes: true, Forget: true}); code != http.StatusOK || res.Exit != 0 {
+		t.Fatalf("down --volumes after volume removed: %d %+v %s", code, res, body)
+	}
+	docker.addVolume("shop_data", map[string]string{"com.docker.compose.project": "shop"})
+	if got := serve(h, http.MethodGet, "/v1.44/volumes/shop_data", authorized()).Code; got != http.StatusForbidden {
+		t.Fatalf("after confirmed down --volumes: shop_data status = %d, want 403", got)
+	}
+}
+
+func TestComposeRemovalRefusesEmptyObjectVolumeInventory(t *testing.T) {
+	root := t.TempDir()
+	docker := newFakeDocker(t)
+	docker.addVolume("shop_data", map[string]string{"com.docker.compose.project": "shop"})
+	h := composeHandler(t, docker, root)
+	dir := filepath.Join(root, "shop")
+
+	run := func(command nodeproto.ComposeCommand) (int, nodeproto.ComposeResult, []byte) {
+		t.Helper()
+		return runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: command, Files: composeFiles()})
+	}
+
+	if code, res, body := run(nodeproto.ComposeCommand{Kind: "up", Mode: "replace"}); code != http.StatusOK || res.Exit != 0 {
+		t.Fatalf("up: %d %+v %s", code, res, body)
+	}
+
+	// Path 1: down Forget:true (ordinary removal without --volumes) must fail closed on {} and keep project ownership.
+	docker.mu.Lock()
+	docker.volumesRaw = `{}`
+	docker.mu.Unlock()
+	if code, _, _ := run(nodeproto.ComposeCommand{Kind: "down", Forget: true}); code == http.StatusOK {
+		t.Fatalf("forget down with {} volume inventory: code = %d, want non-200 failure", code)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("forget down with {} removed project dir: %v", err)
+	}
+
+	// Establish retained .volumes via normal forget-down.
+	docker.mu.Lock()
+	docker.volumesRaw = ""
+	docker.mu.Unlock()
+	if code, res, body := run(nodeproto.ComposeCommand{Kind: "down", Forget: true}); code != http.StatusOK || res.Exit != 0 {
+		t.Fatalf("normal forget down: %d %+v %s", code, res, body)
+	}
+
+	// Path 2: down --volumes with {} volume inventory must fail closed and preserve .volumes ownership.
+	docker.mu.Lock()
+	docker.volumesRaw = `{}`
+	docker.mu.Unlock()
+	if code, _, _ := run(nodeproto.ComposeCommand{Kind: "down", Volumes: true, Forget: true}); code == http.StatusOK {
+		t.Fatalf("down --volumes with {} volume inventory: code = %d, want non-200 failure", code)
+	}
+	docker.mu.Lock()
+	docker.volumesRaw = ""
+	docker.mu.Unlock()
+	if got := serve(h, http.MethodGet, "/v1.44/volumes/shop_data", authorized()).Code; got != http.StatusOK {
+		t.Fatalf("after down --volumes with {}: shop_data status = %d, want 200 (ownership preserved)", got)
+	}
+}
+
+func TestComposeRemovalRefusesIncompleteVolumeEntries(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"empty entry object", `{"Volumes":[{}]}`},
+		{"null entry", `{"Volumes":[null]}`},
+		{"missing labels", `{"Volumes":[{"Name":"shop_data"}]}`},
+		{"wrong project label", `{"Volumes":[{"Name":"shop_data","Labels":{"com.docker.compose.project":"other"}}]}`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			docker := newFakeDocker(t)
+			docker.addVolume("shop_data", map[string]string{"com.docker.compose.project": "shop"})
+			h := composeHandler(t, docker, root)
+			dir := filepath.Join(root, "shop")
+
+			run := func(command nodeproto.ComposeCommand) (int, nodeproto.ComposeResult, []byte) {
+				t.Helper()
+				return runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: command, Files: composeFiles()})
+			}
+
+			if code, res, body := run(nodeproto.ComposeCommand{Kind: "up", Mode: "replace"}); code != http.StatusOK || res.Exit != 0 {
+				t.Fatalf("up: %d %+v %s", code, res, body)
+			}
+
+			// Path 1: down Forget:true must refuse incomplete entry before changing project dir or .volumes.
+			docker.mu.Lock()
+			docker.volumesRaw = tc.raw
+			docker.mu.Unlock()
+			if code, _, _ := run(nodeproto.ComposeCommand{Kind: "down", Forget: true}); code == http.StatusOK {
+				t.Fatalf("forget down with %s: code = %d, want non-200 failure", tc.name, code)
+			}
+			if _, err := os.Stat(dir); err != nil {
+				t.Fatalf("forget down with %s removed project dir: %v", tc.name, err)
+			}
+
+			// Establish retained .volumes via normal forget-down.
+			docker.mu.Lock()
+			docker.volumesRaw = ""
+			docker.mu.Unlock()
+			if code, res, body := run(nodeproto.ComposeCommand{Kind: "down", Forget: true}); code != http.StatusOK || res.Exit != 0 {
+				t.Fatalf("normal forget down: %d %+v %s", code, res, body)
+			}
+
+			// Path 2: down --volumes must refuse incomplete entry and preserve retained .volumes ownership.
+			docker.mu.Lock()
+			docker.volumesRaw = tc.raw
+			docker.mu.Unlock()
+			if code, _, _ := run(nodeproto.ComposeCommand{Kind: "down", Volumes: true, Forget: true}); code == http.StatusOK {
+				t.Fatalf("down --volumes with %s: code = %d, want non-200 failure", tc.name, code)
+			}
+			docker.mu.Lock()
+			docker.volumesRaw = ""
+			docker.mu.Unlock()
+			if got := serve(h, http.MethodGet, "/v1.44/volumes/shop_data", authorized()).Code; got != http.StatusOK {
+				t.Fatalf("after down --volumes with %s: shop_data status = %d, want 200 (ownership preserved)", tc.name, got)
+			}
+		})
 	}
 }

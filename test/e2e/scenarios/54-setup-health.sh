@@ -173,7 +173,7 @@ expect_code "set up the second environment" 0 "$?"
 expect_eq "adding an environment keeps the cluster database and key" "$cluster_before" "$(cluster_identity)"
 check_scope() {
   local env_name=$1 setup_report=$2
-  jq -er '.token | strings' "$private/$setup_report.json" |
+  { jq -er '.token | strings' "$private/$setup_report.json"; printf '\0'; } |
     "$BIN" agent setup-probe doctor --listen "$ip:7710" --scope "$PROJECT/$env_name" |
     jq -e 'any(.checks[]; .name == "agent" and .ok)' >/dev/null
 }

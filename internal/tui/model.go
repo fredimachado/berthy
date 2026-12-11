@@ -45,6 +45,7 @@ const (
 	lockEvery      = 5 * time.Second
 	pendingEvery   = 5 * time.Second
 	approvalsEvery = 5 * time.Second
+	serversEvery   = 5 * time.Second
 	historyEvery   = 10 * time.Second
 	dfEvery        = 30 * time.Second
 	infoEvery      = 30 * time.Second
@@ -168,6 +169,7 @@ func (m *Model) setTheme(dark bool) {
 	del := m.logs.pickerDelegate(st)
 	m.logs.picker.SetDelegate(del)
 	m.server.table.SetStyles(st.tableStyles())
+	m.server.serverTable.SetStyles(st.tableStyles())
 	m.server.colors = ramp(st)
 	m.server.meters = map[string]*meter{}
 	m.approvals.list.Styles = st.listStyles()
@@ -204,6 +206,9 @@ func (m *Model) helpContext() helpView {
 		}
 		return helpLogs
 	case tabServer:
+		if m.server.hasMultipleServers() {
+			return helpServerList
+		}
 		return helpServer
 	}
 	switch {
@@ -350,12 +355,25 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.detail != nil && m.detail.path == msg.app {
 			m.detail.hist, m.detail.histLoaded, m.detail.histErr = msg.rows, true, ""
 		}
+	case serversMsg:
+		m.ok("servers")
+		changed := m.server.setServers(msg.rows)
+		m.layout()
+		if changed && m.active == tabServer {
+			add(m.startStats())
+		}
 	case dfMsg:
+		if msg.gen != 0 && msg.gen != m.server.gen {
+			break
+		}
 		m.ok("df")
-		for _, c := range m.server.setDF(m.st, dfInfo(msg)) {
+		for _, c := range m.server.setDF(m.st, msg.dfInfo) {
 			add(c)
 		}
 	case statsSeedMsg:
+		if msg.gen != 0 && msg.gen != m.server.gen {
+			break
+		}
 		m.ok("stats")
 		for _, c := range m.server.seed(m.st, msg.samples) {
 			add(c)
@@ -395,8 +413,15 @@ func (m *Model) ok(src string) {
 // failed records a request that did not work. A refusal goes to the status line; an agent that cannot be reached is retried
 // with a growing wait while the last data stays on the screen.
 func (m *Model) failed(e errMsg) {
+	if (e.src == "df" || e.src == "stats") && e.gen != 0 && e.gen != m.server.gen {
+		return
+	}
 	s := &m.status
 	delete(s.inflight, e.src)
+	if e.src == "servers" {
+		// The multi-server list is optional; keep the previous list and leave connection status alone.
+		return
+	}
 	if e.network {
 		s.failures++
 		s.unreachable = true
@@ -412,7 +437,7 @@ func (m *Model) failed(e errMsg) {
 		return
 	}
 	if e.src == "stats" {
-		// The seed of the sparkline is optional: the stream fills it.
+		// The seed of the sparkline is optional.
 		return
 	}
 	s.errs[e.src] = e.text
@@ -446,8 +471,13 @@ func (m *Model) poll(now time.Time) tea.Cmd {
 	if m.active == tabApprovals && due("approvals", approvalsEvery) {
 		cmds = append(cmds, m.start("approvals", m.c.fetchApprovals()))
 	}
-	if m.active == tabServer && due("df", dfEvery) {
-		cmds = append(cmds, m.start("df", m.c.fetchDF()))
+	if m.active == tabServer {
+		if due("servers", serversEvery) {
+			cmds = append(cmds, m.start("servers", m.c.fetchServers()))
+		}
+		if due("df", dfEvery) {
+			cmds = append(cmds, m.start("df", m.c.fetchDFFor(m.server.selected, m.server.gen)))
+		}
 	}
 	if m.active == tabApps && due("history", historyEvery) {
 		cmds = append(cmds, m.detailHistory())
@@ -533,7 +563,7 @@ func (m *Model) refreshNow() tea.Cmd {
 	case tabApprovals:
 		cmds = append(cmds, m.start("approvals", m.c.fetchApprovals()))
 	case tabServer:
-		cmds = append(cmds, m.start("df", m.c.fetchDF()))
+		cmds = append(cmds, m.start("servers", m.c.fetchServers()), m.start("df", m.c.fetchDFFor(m.server.selected, m.server.gen)))
 	}
 	return tea.Batch(cmds...)
 }
@@ -626,20 +656,24 @@ func (m *Model) stopLogs() {
 	m.logs.gen++
 }
 
-// startStats follows the host's samples and seeds the history.
+// startStats follows the selected host's samples and seeds the history.
 func (m *Model) startStats() tea.Cmd {
 	m.stopStats()
 	ctx, cancel := context.WithCancel(m.c.ctx)
 	m.server.cancel = cancel
 	m.server.gen++
-	gen := m.server.gen
+	gen, server := m.server.gen, m.server.selected
 	m.server.state, m.server.live = streamConnecting, false
 	ch := make(chan tea.Msg, 64)
 	go func() {
 		defer close(ch)
-		m.c.streamStats(ctx, gen, channelSender(ctx, ch))
+		m.c.streamStatsFor(ctx, server, gen, channelSender(ctx, ch))
 	}()
-	return tea.Batch(listen(ch, "stats", gen), m.start("stats", m.c.fetchStatsSeed()), m.start("df", m.c.fetchDF()))
+	return tea.Batch(
+		listen(ch, "stats", gen),
+		m.start("stats", m.c.fetchStatsSeedFor(server, gen)),
+		m.start("df", m.c.fetchDFFor(server, gen)),
+	)
 }
 
 func (m *Model) stopStats() {
@@ -649,6 +683,8 @@ func (m *Model) stopStats() {
 	}
 	m.server.live = false
 	m.server.gen++
+	delete(m.status.inflight, "df")
+	delete(m.status.inflight, "stats")
 }
 
 // shutdown ends the streams.
@@ -676,7 +712,7 @@ func (m *Model) setTab(t tab) tea.Cmd {
 			return m.startLogs()
 		}
 	case tabServer:
-		return m.startStats()
+		return tea.Batch(m.startStats(), m.start("servers", m.c.fetchServers()))
 	case tabApprovals:
 		return m.start("approvals", m.c.fetchApprovals())
 	}
@@ -734,9 +770,7 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 	case tabLogs:
 		return m.keyLogs(msg)
 	case tabServer:
-		var c tea.Cmd
-		m.server.table, c = m.server.table.Update(msg)
-		return c
+		return m.keyServer(msg)
 	}
 	return m.keyApprovals(msg)
 }
@@ -831,6 +865,20 @@ func (m *Model) keyLogs(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	c, _ := m.logs.updateView(msg, k)
+	return c
+}
+
+func (m *Model) keyServer(msg tea.KeyPressMsg) tea.Cmd {
+	if m.server.hasMultipleServers() {
+		var c tea.Cmd
+		m.server.serverTable, c = m.server.serverTable.Update(msg)
+		if row, ok := m.server.selectedServerRow(); ok && m.server.selectServer(row.Name) {
+			return tea.Batch(c, m.startStats())
+		}
+		return c
+	}
+	var c tea.Cmd
+	m.server.table, c = m.server.table.Update(msg)
 	return c
 }
 
@@ -1072,37 +1120,72 @@ func (m *Model) loadingView(w, h int, text string) string {
 	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, m.status.spin.View()+m.st.muted.Render(" "+text))
 }
 
-// viewServer draws the server tab: the host's meters, the disks and the containers.
+// viewServer draws the server tab: the cluster's server list (when there are two or more), the selected host's meters,
+// the disks and the containers.
 func (m *Model) viewServer(w, h int) string {
 	st := m.st
 	s := &m.server
 	spin := m.status.spin.View()
 	iw := max(w-2, 1)
+
+	prefix := ""
+	remH := h
+	hostTitle := "Host"
+	if s.hasMultipleServers() {
+		srvH := min(len(s.servers)+3, max(h-8, 4))
+		if h < 12 {
+			srvH = min(srvH, max(h/2, 4))
+		}
+		remH = max(h-srvH, 3)
+		cols := serverColumns(iw)
+		cursor := max(s.serverTable.Cursor(), 0)
+		rows := s.serverRows(st)
+		s.serverTable.SetRows(nil)
+		s.serverTable.SetColumns(cols)
+		s.serverTable.SetRows(rows)
+		s.serverTable.SetCursor(cursor)
+		s.serverTable.SetWidth(iw)
+		s.serverTable.SetHeight(max(srvH-2, 2))
+		s.serverTable.UpdateViewport()
+		srvRight := st.faint.Render(fmt.Sprintf("%d/%d", s.serverTable.Cursor()+1, len(s.servers)))
+		prefix = st.pane("Servers", srvRight, s.serverTable.View(), w, srvH) + "\n"
+		if s.selected != "" {
+			hostTitle = "Host · " + sanitize(s.selected)
+		}
+	}
+
 	if _, ok := s.latest(); !ok {
 		text := "Waiting for the first sample…"
 		if s.state == streamRetrying {
 			text = "No sample yet."
 		}
-		return st.pane("Server", s.status(st, spin), m.loadingView(iw, max(h-2, 1), text), w, h)
+		title := "Server"
+		if s.hasMultipleServers() {
+			title = hostTitle
+		}
+		return prefix + st.pane(title, s.status(st, spin), m.loadingView(iw, max(remH-2, 1), text), w, remH)
 	}
 	animate := !m.noAnim
-	const minTable = 6
+	minTable := 6
+	if remH < 9 {
+		minTable = 3
+	}
 	var top string
 	var topH int
 	if w >= 100 {
 		lw := w * 55 / 100
 		rw := w - lw
 		left, right := s.hostLines(st, lw-4, animate), s.diskLines(st, rw-4, animate)
-		topH = min(max(len(left), len(right))+2, max(h-minTable, 3))
+		topH = min(max(len(left), len(right))+2, max(remH-minTable, 3))
 		top = lipgloss.JoinHorizontal(lipgloss.Top,
-			st.pane("Host", s.status(st, spin), padLines(left), lw, topH),
+			st.pane(hostTitle, s.status(st, spin), padLines(left), lw, topH),
 			st.pane("Disks", "", padLines(right), rw, topH))
 	} else {
 		lines := append(s.hostLines(st, iw-2, animate), s.diskLines(st, iw-2, animate)...)
-		topH = min(len(lines)+2, max(h-minTable, 3))
-		top = st.pane("Host", s.status(st, spin), padLines(lines), w, topH)
+		topH = min(len(lines)+2, max(remH-minTable, 3))
+		top = st.pane(hostTitle, s.status(st, spin), padLines(lines), w, topH)
 	}
-	tableH := max(h-topH, 3)
+	tableH := max(remH-topH, 3)
 	cols := containerColumns(iw)
 	cursor := max(s.table.Cursor(), 0)
 	rows := s.containerRows(st)
@@ -1115,7 +1198,7 @@ func (m *Model) viewServer(w, h int) string {
 	s.table.UpdateViewport()
 	n := len(s.table.Rows())
 	right := st.faint.Render(fmt.Sprintf("%s, busiest first", plural(n, "container")))
-	return top + "\n" + st.pane("Containers", right, s.table.View(), w, tableH)
+	return prefix + top + "\n" + st.pane("Containers", right, s.table.View(), w, tableH)
 }
 
 // padLines joins lines with a margin of one cell on the left.

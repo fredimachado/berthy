@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sort"
+	"strings"
 	"sync"
 
 	"kedgr/internal/api"
@@ -125,4 +126,73 @@ func setNodeStates(ctx context.Context, hs *engine.Hosts, rows []api.Server) {
 		wg.Go(func() { rows[i].Node = nodeState(names.Protocol(ctx, rows[i].Name)) })
 	}
 	wg.Wait()
+}
+
+// serversDoctorCheck inspects each Swarm node's kedgr node state for doctor: ok when every node is agent or
+// current, warning when any is behind (and none has a fault), and critical when any node has a fault or the
+// cluster's node list cannot be read.
+func serversDoctorCheck(ctx context.Context, e *engine.Engine) (api.Check, bool) {
+	if e == nil || e.Cluster() == nil || e.Hosts() == nil {
+		return api.Check{}, false
+	}
+	host, err := agentHost(e)
+	if err != nil {
+		return api.Check{}, false
+	}
+	nodes, err := e.Cluster().Nodes(ctx)
+	if err != nil {
+		return api.Check{Name: "servers", OK: false, Critical: true, Detail: "unavailable"}, true
+	}
+	agentNode, err := host.NodeID(ctx)
+	if err != nil || agentNode == "" {
+		return api.Check{Name: "servers", OK: false, Critical: true, Detail: "unavailable"}, true
+	}
+	hs := e.Hosts()
+	names := engine.ServerNames(agentNode, hs.AgentServer(), nodes)
+	rows := make([]api.Server, 0, len(nodes))
+	for _, n := range nodes {
+		name, ok := names[n.ID]
+		if !ok {
+			continue
+		}
+		rows = append(rows, api.Server{Name: name, Agent: n.ID == agentNode, State: n.State})
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
+	setNodeStates(ctx, hs, rows)
+	parts := make([]string, 0, len(rows))
+	var hasBehind, hasFault bool
+	for _, r := range rows {
+		state := serverDoctorState(r.State)
+		if state != "ready" {
+			hasFault = true
+			parts = append(parts, r.Name+" "+state+" ("+r.Node+")")
+			continue
+		}
+		parts = append(parts, r.Name+" "+r.Node)
+		switch r.Node {
+		case "agent", "current":
+		case "behind":
+			hasBehind = true
+		default:
+			hasFault = true
+		}
+	}
+	detail := strings.Join(parts, ", ")
+	switch {
+	case hasFault:
+		return api.Check{Name: "servers", OK: false, Critical: true, Detail: detail}, true
+	case hasBehind:
+		return api.Check{Name: "servers", OK: false, Critical: false, Detail: detail}, true
+	default:
+		return api.Check{Name: "servers", OK: true, Critical: true, Detail: detail}, true
+	}
+}
+
+func serverDoctorState(state string) string {
+	switch state {
+	case "ready", "down", "disconnected", "unknown":
+		return state
+	default:
+		return "unknown"
+	}
 }

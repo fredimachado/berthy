@@ -79,11 +79,19 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 		"cli/update.go:updateReport:tag:path":                      1,
 		"cli/update.go:updateReport:tag:previous":                  1,
 		"cli/update.go:updateReport:tag:error":                     1,
+		"cli/server.go:serverOpReport:tag:action":                  1,
+		"cli/server.go:serverOpReport:tag:detail":                  1,
+		"cli/server.go:serverOpReport:tag:dry_run":                 1,
+		"cli/server.go:serverOpReport:tag:environment":             1,
+		"cli/server.go:serverOpReport:tag:error":                   1,
+		"cli/server.go:serverOpReport:tag:ok":                      1,
+		"cli/server.go:serverOpReport:tag:server":                  1,
 		"cli/setup.go:setupReport:tag:dry_run":                     1,
 		"cli/setup.go:setupReport:tag:environment":                 1,
 		"cli/setup.go:setupReport:tag:ok":                          1,
 		"cli/setup.go:setupReport:tag:project":                     1,
 		"cli/setup.go:setupReport:tag:remove":                      1,
+		"cli/setup.go:setupReport:tag:server":                      1,
 		"cli/setup.go:setupReport:tag:steps":                       1,
 		"cli/setup.go:setupReport:tag:target":                      1,
 		"cli/setup.go:setupReport:tag:token":                       1,
@@ -206,6 +214,11 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 		"setup/handoff_volumes.go:heldVolumesLine:tag:volumes": 1,
 		"setup/handoff_volumes.go:heldVolumeEntry:tag:name":    1,
 		"setup/handoff_volumes.go:heldVolumeEntry:tag:attempt": 1,
+		// The JSON kedgr agent applied-placements prints for setup on the same server: a helper's output, not the agent API.
+		"setup/node_join.go:decodeAppliedPlacements:tag:app":   1,
+		"setup/node_join.go:decodeAppliedPlacements:tag:apps":  1,
+		"setup/node_join.go:decodeAppliedPlacements:tag:kind":  1,
+		"setup/node_join.go:decodeAppliedPlacements:tag:roles": 1,
 	}
 
 	// The text log row is a second view of the same agent contract.

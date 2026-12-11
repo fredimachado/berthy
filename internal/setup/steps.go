@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,7 +59,19 @@ type Options struct {
 	DefaultListenIP net.IP
 	// Server is the manifest's servers key of the server being set up when the target came from the manifest's servers,
 	// and empty otherwise. The config step writes it to agent.json's server.
-	Server             string
+	Server string
+	// Labels are the manifest's servers.<name>.labels for the server being set up.
+	Labels map[string]string
+	// Manager is true when a non-agent server joins the Swarm as a manager (servers.<name>.manager).
+	Manager bool
+	// AgentServer and AgentAddress name the cluster's agent: true server for a non-agent server's join steps.
+	AgentServer  string
+	AgentAddress string
+	// NewAgentRunner opens a second Runner to the cluster's agent server for a non-agent server's join steps.
+	NewAgentRunner func() (Runner, error)
+	// CheckAgentProtocol enforces that the agent's server speaks at least this CLI's nodeproto.Protocol before
+	// mutating a joining box (used by --server <node>).
+	CheckAgentProtocol bool
 	Protected          bool
 	NoInstallDocker    bool
 	ClusterAlertsGiven bool
@@ -86,6 +99,10 @@ type Options struct {
 	Getenv func(string) string
 	// Doctor asks the agent for its doctor from this machine. Nil means an HTTP request.
 	Doctor DoctorFunc
+	// Servers asks the agent for GET servers from this machine. Nil means an HTTP request.
+	Servers ServersFunc
+	// AdminToken carries an admin token already obtained by the agent server's run in the same invocation.
+	AdminToken string
 	// Tokens is the credential store of this machine, already bounded by the run's context. Nil means none.
 	Tokens credstore.Store
 }
@@ -181,6 +198,17 @@ type Session struct {
 	serverVer        *string // the version the agent binary on the server reports; "" when it says none
 	// listenFromManifest is set when resolveListen took DefaultListenIP because there was no --listen and no agent config.
 	listenFromManifest bool
+
+	agentR               Runner      // second Runner to the agent's server, opened by nodeCheckStep or nodeClusterStep
+	agentLogin           Login       // SSH login established on the agent's server
+	agentFacts           *Facts      // cached Probe facts of the agent's server
+	agentCfg             *agent.File // decoded /etc/kedgr/agent.json on the agent's server
+	serversAccessChecked bool        // true once GET servers succeeded before mutating a non-agent server
+	joinedNodeID         string      // this server's Swarm node ID, recorded by nodeSwarmStep or leaveClusterStep
+	joinedSwarm          bool        // true when nodeSwarmStep joined the Swarm in this run
+	swarmRotatedRole     string      // non-empty when nodeSwarmStep already rotated and cleared this role's join token
+	swarmRotateFailed    bool        // true when nodeSwarmStep joined but could not immediately rotate the join token
+	leaveWorkerActive    bool        // true when the leaving server is still active in this Swarm
 }
 
 // StepResult is what a step reported.
@@ -206,6 +234,32 @@ type Step struct {
 func Steps() []Step {
 	return slices.Concat(PrepareSteps(), InstallSteps(),
 		[]Step{{"cli_config", cliConfigStep}, {"cli_token", tokenStoreStep}, VerifyStep(), {"cli_key", keyCopyStep}})
+}
+
+// AgentSteps is Steps with the Swarm node label step placed after binary (once Swarm is active and the helper binary is
+// staged, and before install steps mutate state or config).
+func AgentSteps() []Step {
+	return slices.Concat(PrepareSteps(), []Step{LabelStep()}, InstallSteps(),
+		[]Step{{"cli_config", cliConfigStep}, {"cli_token", tokenStoreStep}, VerifyStep(), {"cli_key", keyCopyStep}})
+}
+
+// NodeSteps are the steps of a server other than the agent's in a cluster.
+func NodeSteps() []Step {
+	return []Step{
+		{"connect", connectStep},
+		{"check", nodeCheckStep},
+		{"docker", dockerStep},
+		{"user", userStep},
+		{"binary", binaryStep},
+		{"cluster", nodeClusterStep},
+		{"preflight", nodePreflightStep},
+		{"placement", nodePlacementStep},
+		{"swarm", nodeSwarmStep},
+		{"label", nodeLabelStep},
+		{"rotate", nodeRotateStep},
+		{"node", nodeStep},
+		{"verify", nodeVerifyStep},
+	}
 }
 
 // ProbeSteps connect and read what the server holds. A move sets Opts.Network before them, since check is the first step
@@ -524,11 +578,17 @@ func lastLines(res Result, n int) string {
 	return strings.Join(lines, " | ")
 }
 
+var swarmTokenPattern = regexp.MustCompile(`SWMTKN-[^\s'"\\]+`)
+
+func redactSwarmTokens(s string) string {
+	return swarmTokenPattern.ReplaceAllString(s, "<token>")
+}
+
 // swarmInitScript turns on Swarm, advertising ip. The management port listens on the private address only, not on every address
-// of the server.
+// of the server. Stdout is discarded so Docker's initial join command and token never reach sudo-io or SSH stdout; stderr is kept.
 func swarmInitScript(ip string) string {
 	listen := net.JoinHostPort(ip, "2377")
-	return "docker swarm init --advertise-addr " + shellQuote(ip) + " --listen-addr " + shellQuote(listen) + " 2>&1"
+	return "docker swarm init --advertise-addr " + shellQuote(ip) + " --listen-addr " + shellQuote(listen) + " >/dev/null"
 }
 
 func swarmStep(ctx context.Context, s *Session) (string, string, error) {
@@ -557,8 +617,14 @@ func swarmStep(ctx context.Context, s *Session) (string, string, error) {
 			s.Log.Would(script)
 			return StatusWouldChange, advertise, nil
 		}
-		if _, err := s.change(ctx, "turning on Swarm", script); err != nil {
-			return "", "", err
+		res, err := s.R.Run(ctx, script, nil)
+		clear(res.Stdout)
+		if err != nil {
+			return "", "", fmt.Errorf("turning on Swarm: %w", err)
+		}
+		if res.Code != 0 {
+			safeStderr := []byte(redactSwarmTokens(string(res.Stderr)))
+			return "", "", fmt.Errorf("turning on Swarm: %s", failureText(Result{Stderr: safeStderr, Code: res.Code}))
 		}
 		if err := s.reprobe(ctx); err != nil {
 			return "", "", err

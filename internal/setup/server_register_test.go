@@ -28,7 +28,7 @@ type registerServerFake struct {
 
 func (f registerServerFake) Run(ctx context.Context, script string, stdin io.Reader) (Result, error) {
 	res, err := f.agentFake.Run(ctx, script, stdin)
-	if strings.Contains(script, " agent server-register ") {
+	if strings.Contains(script, " agent server-register ") || strings.Contains(script, " agent server-unregister ") {
 		return f.answer, f.err
 	}
 	return res, err
@@ -46,7 +46,7 @@ func TestRegisterServerReadsTheDigest(t *testing.T) {
 	if !ok || len(c.stdin) != 0 {
 		t.Fatal("RegisterServer did not send the writer without input")
 	}
-	for _, want := range []string{"systemctl stop kedgr", probeAsAgent + binPath + " agent server-register " + registerNodeID + " '10.0.0.5:7711' </dev/null 2>/dev/null;",
+	for _, want := range []string{"systemctl stop kedgr", "setpriv --reuid=kedgr --regid=kedgr --init-groups " + binPath + " agent server-register " + registerNodeID + " '10.0.0.5:7711' </dev/null 2>/dev/null;",
 		"systemctl start kedgr", "agent setup-probe health"} {
 		if !strings.Contains(c.script, want) {
 			t.Errorf("the maintenance script lacks %q", want)
@@ -123,6 +123,60 @@ func TestRegisterServerRefusesMissingCluster(t *testing.T) {
 	}
 }
 
+func TestUnregisterServerRunsTheMaintenanceScript(t *testing.T) {
+	server := registerServerFake{agentFake: setUpAgent(t, elfFile(t, emX86)), answer: Result{Code: 0}}
+	if err := UnregisterServer(context.Background(), server, registerNodeID); err != nil {
+		t.Fatalf("UnregisterServer: %v", err)
+	}
+	c, ok := server.find(" agent server-unregister ")
+	if !ok || len(c.stdin) != 0 {
+		t.Fatal("UnregisterServer did not send the writer without input")
+	}
+	for _, want := range []string{"systemctl stop kedgr", probeAsAgent + binPath + " agent server-unregister " + registerNodeID + " </dev/null >/dev/null 2>&1;",
+		"systemctl start kedgr", "agent setup-probe health"} {
+		if !strings.Contains(c.script, want) {
+			t.Errorf("the maintenance script lacks %q", want)
+		}
+	}
+}
+
+func TestUnregisterServerReportsEachOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		answer  Result
+		err     error
+		want    string
+		outcome UnregisterOutcome
+	}{
+		{"stop failed", Result{Code: 21}, nil, "could not stop kedgr.service; the server was not unregistered", UnregisterNotRemoved},
+		{"write failed", Result{Code: 22}, nil, "the server was not unregistered; kedgr.service is running", UnregisterNotRemoved},
+		{"start failed after the write", Result{Code: 23}, nil, "the server was unregistered, but kedgr.service did not come up", UnregisterRestartFailed},
+		{"write and start failed", Result{Code: 24}, nil, "the server was not unregistered and kedgr.service did not come up", UnregisterNotRemoved},
+		{"stopped before the write", Result{Code: 25}, nil, "kedgr.service stopped before the server could be unregistered", UnregisterNotRemoved},
+		{"other status", Result{Code: 1}, nil, "could not confirm the server removal or service startup", UnregisterUnconfirmed},
+		{"transport", Result{}, errors.New("ssh failed"), "could not confirm the server removal or service startup", UnregisterUnconfirmed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := registerServerFake{agentFake: setUpAgent(t, elfFile(t, emX86)), answer: tc.answer, err: tc.err}
+			err := UnregisterServer(context.Background(), server, registerNodeID)
+			var ue *UnregisterError
+			if err == nil || err.Error() != tc.want || !errors.As(err, &ue) || ue.Outcome != tc.outcome {
+				t.Fatalf("UnregisterServer = %v (outcome %v), want %q (%v)", err, ue, tc.want, tc.outcome)
+			}
+		})
+	}
+}
+
+func TestUnregisterServerChecksItsArgumentFirst(t *testing.T) {
+	for _, node := range []string{"", registerNodeID[:24], strings.ToUpper(registerNodeID)} {
+		server := registerServerFake{agentFake: setUpAgent(t, elfFile(t, emX86))}
+		err := UnregisterServer(context.Background(), server, node)
+		if err == nil || err.Error() != "the server needs a Swarm node ID" || len(server.calls) != 0 {
+			t.Errorf("%q: %v after %d calls", node, err, len(server.calls))
+		}
+	}
+}
+
 // The maintenance script passes the writer's digest line, and nothing else, to its standard output, and restores the
 // service in the same order as the cluster credential writer.
 func TestRegisterServerScriptPrintsOnlyTheDigest(t *testing.T) {
@@ -182,4 +236,61 @@ sleep() { exit 99; }
 			}
 		})
 	}
+}
+
+// server-register keeps the agent user's supplementary groups so it can query Docker for the local node ID;
+// setup-cluster-secret and server-unregister touch only SQLite and drop supplementary groups.
+func TestClusterWriterPrivilegeFlags(t *testing.T) {
+	t.Run("server-register keeps supplementary groups", func(t *testing.T) {
+		server := registerServerFake{agentFake: setUpAgent(t, elfFile(t, emX86)), answer: Result{Stdout: []byte("sha256:" + registerDigest + "\n")}}
+		if _, err := RegisterServer(context.Background(), server, registerNodeID, netip.MustParseAddrPort("10.0.0.5:7711")); err != nil {
+			t.Fatalf("RegisterServer: %v", err)
+		}
+		c, ok := server.find(" agent server-register ")
+		if !ok {
+			t.Fatal("RegisterServer did not send server-register")
+		}
+		want := "setpriv --reuid=kedgr --regid=kedgr --init-groups " + binPath + " agent server-register "
+		if !strings.Contains(c.script, want) {
+			t.Errorf("server-register script lacks %q:\n%s", want, c.script)
+		}
+		forbid := "--clear-groups " + binPath + " agent server-register "
+		if strings.Contains(c.script, forbid) {
+			t.Errorf("server-register script must not drop groups (%q):\n%s", forbid, c.script)
+		}
+	})
+	t.Run("setup-cluster-secret drops supplementary groups", func(t *testing.T) {
+		server := setUpAgent(t, elfFile(t, emX86))
+		if err := SetClusterSecret(context.Background(), server, "TELEGRAM_TOKEN", []byte("fixture-value")); err != nil {
+			t.Fatalf("SetClusterSecret: %v", err)
+		}
+		c, ok := server.find(" agent setup-cluster-secret ")
+		if !ok {
+			t.Fatal("SetClusterSecret did not send setup-cluster-secret")
+		}
+		want := "setpriv --reuid=kedgr --regid=kedgr --clear-groups " + binPath + " agent setup-cluster-secret "
+		if !strings.Contains(c.script, want) {
+			t.Errorf("setup-cluster-secret script lacks %q:\n%s", want, c.script)
+		}
+		if strings.Contains(c.script, "--init-groups") {
+			t.Errorf("setup-cluster-secret script must not use --init-groups:\n%s", c.script)
+		}
+	})
+	t.Run("server-unregister drops supplementary groups", func(t *testing.T) {
+		server := registerServerFake{agentFake: setUpAgent(t, elfFile(t, emX86)), answer: Result{Code: 0}}
+		if err := UnregisterServer(context.Background(), server, registerNodeID); err != nil {
+			t.Fatalf("UnregisterServer: %v", err)
+		}
+		c, ok := server.find(" agent server-unregister ")
+		if !ok {
+			t.Fatal("UnregisterServer did not send server-unregister")
+		}
+		want := "setpriv --reuid=kedgr --regid=kedgr --clear-groups " + binPath + " agent server-unregister "
+		if !strings.Contains(c.script, want) {
+			t.Errorf("server-unregister script lacks %q:\n%s", want, c.script)
+		}
+		if strings.Contains(c.script, "--init-groups") {
+			t.Errorf("server-unregister script must not use --init-groups:\n%s", c.script)
+		}
+	})
 }

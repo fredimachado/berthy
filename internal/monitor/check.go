@@ -196,11 +196,17 @@ const (
 // DiskCheck returns the check of one mount, named disk:<mount>. dockerData adds "(Docker data)" to the detail for the
 // mount that holds Docker's data root, so the Docker check can be skipped.
 func DiskCheck(samples Samples, mount string, dockerData bool) Check {
+	return NamedDiskCheck("disk:"+mount, samples, mount, dockerData)
+}
+
+// NamedDiskCheck returns the disk check for mount under an explicit check name, such as "disk:/" for the agent's
+// server or "disk:<server>:<mount>" for a remote server.
+func NamedDiskCheck(name string, samples Samples, mount string, dockerData bool) Check {
 	label := ""
 	if dockerData {
 		label = " (Docker data)"
 	}
-	return newPressureCheck("disk:"+mount, func(context.Context) Result {
+	return newPressureCheck(name, func(context.Context) Result {
 		return diskResult(samples, mount, label)
 	})
 }

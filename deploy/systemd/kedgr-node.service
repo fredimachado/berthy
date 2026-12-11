@@ -1,0 +1,20 @@
+[Unit]
+Description=Kedgr node
+After=network-online.target docker.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=kedgr
+Group=kedgr
+SupplementaryGroups=docker
+ExecStart=/usr/local/bin/kedgr node --config /etc/kedgr/node.json
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+StateDirectory=kedgr-node
+StateDirectoryMode=0700
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -30,9 +30,11 @@ type Cluster interface {
 	InventoryServices(ctx context.Context) ([]InventoryService, error)
 	InspectNetwork(ctx context.Context, name string) (Network, error)
 	Nodes(ctx context.Context) ([]Node, error)
-	// OwnNode and UpdateNode read and label the agent's own node.
+	// OwnNode, InspectNode, UpdateNode and RemoveNode read, update and remove Swarm nodes.
 	OwnNode(ctx context.Context) (NodeSnapshot, error)
+	InspectNode(ctx context.Context, id string) (NodeSnapshot, error)
 	UpdateNode(ctx context.Context, id string, version uint64, spec json.RawMessage) error
+	RemoveNode(ctx context.Context, id string) error
 	// SwarmApps is the Swarm part of Apps: each service with its active tasks, as replicas without container details, and
 	// the node ID of each listed task, empty while Swarm has not placed it.
 	SwarmApps(ctx context.Context) (apps []api.App, taskNodes map[string]string, err error)
@@ -122,6 +124,9 @@ type DaemonVersion struct{ APIVersion, MinAPIVersion, Arch string }
 type HostReplicas struct {
 	Compose        []api.App
 	TaskContainers map[string]string
+	// inspected holds container inspects already fetched by ReplicaInventory (for remote Compose ownership checks),
+	// so fillServer can apply their details without inspecting the same container twice.
+	inspected map[string]*inspect
 }
 
 // Hosts is the Docker host of each server of the agent's cluster, by server name, and the name of the server of each Swarm
@@ -259,6 +264,34 @@ func (hs *Hosts) names(ctx context.Context) (map[string]string, error) {
 
 // AgentServer names the server the agent runs on.
 func (hs *Hosts) AgentServer() string { return hs.agent }
+
+// RegisteredNodeIDs returns the Swarm node IDs of every registered remote server, sorted.
+func (hs *Hosts) RegisteredNodeIDs() []string {
+	ids := make([]string, 0, len(hs.remotes))
+	for id := range hs.remotes {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// NodeIDOf returns the Swarm node ID of the named server: the agent's own node for AgentServer, else the node
+// ServerNames maps to server, or *UnknownServerError when no node has that name.
+func (hs *Hosts) NodeIDOf(ctx context.Context, server string) (string, error) {
+	if server == hs.agent {
+		return hs.agentNodeID(ctx)
+	}
+	names, err := hs.names(ctx)
+	if err != nil {
+		return "", err
+	}
+	for id, name := range names {
+		if name == server {
+			return id, nil
+		}
+	}
+	return "", &UnknownServerError{Server: server}
+}
 
 // ServerOf names the server of the Swarm node with this ID: AgentServer for the agent's own node, without listing the nodes,
 // and the name ServerNames gives any other listed node. An ID the cluster does not list, or no ID, is an *UnknownNodeError,

@@ -122,7 +122,7 @@ func TestServerListUsage(t *testing.T) {
 	} {
 		var out, errs bytes.Buffer
 		code := Run(append(args, "-e", "dev", "--config", cfg), &out, &errs)
-		if code != 2 || !strings.Contains(errs.String(), "usage: server list") || out.Len() != 0 {
+		if code != 2 || !strings.Contains(errs.String(), "usage: kedgr server <list|drain|activate|remove>") || out.Len() != 0 {
 			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out.String(), errs.String())
 		}
 	}

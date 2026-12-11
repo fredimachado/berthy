@@ -48,6 +48,7 @@ type fakeDocker struct {
 	objects      map[string]fakeObject // "containers/NAME", "exec/NAME" or "volumes/NAME", for every name Docker resolves
 	broken       map[string]bool       // the same keys, whose inspect answers 500
 	malformed    map[string]bool       // the same keys, whose inspect answers 200 with a body that is not one JSON value
+	volumesRaw   string                // when non-empty, GET /v1.44/volumes answers 200 with this raw body
 	attach       http.HandlerFunc      // when set, it serves every request that asks to upgrade
 }
 
@@ -130,6 +131,7 @@ func (d *fakeDocker) addVolumeAnswer(key, name string, labels map[string]string,
 func (d *fakeDocker) listVolumes(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	broken := d.broken["volumes"]
+	rawBody := d.volumesRaw
 	objects := make([]fakeObject, 0, len(d.objects))
 	for k, o := range d.objects {
 		if strings.HasPrefix(k, "volumes/") {
@@ -140,6 +142,12 @@ func (d *fakeDocker) listVolumes(w http.ResponseWriter, r *http.Request) {
 	if broken {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = io.WriteString(w, `{"message":"boom"}`)
+		return
+	}
+	if rawBody != "" {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, rawBody)
 		return
 	}
 	var filters map[string][]string

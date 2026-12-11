@@ -354,37 +354,116 @@ func (rt *routeRuntime) handleAppLogs(call routeCall) {
 
 func (rt *routeRuntime) handleStats(call routeCall) {
 	w, r := call.w, call.r
-	var result any
-	if r.URL.Query().Get("watch") == "1" && rt.collector != nil {
-		streamStats(w, r, rt.collector, rt.withServers, rt.lim, rt.keep)
+	q, serverName, hasServer, errMsg := parseServerQuery(r.URL.RawQuery)
+	if errMsg != "" {
+		writeError(w, 400, "bad_request", errMsg)
 		return
 	}
-	if rt.collector == nil {
-		writeError(w, 503, "sample_not_ready", "sample not ready")
-		return
-	} else if value := r.URL.Query().Get("since"); value != "" {
-		d, parseErr := time.ParseDuration(value)
+	var sinceDur time.Duration
+	sinceRaw := q.Get("since")
+	if sinceRaw != "" && q.Get("watch") != "1" {
+		d, parseErr := time.ParseDuration(sinceRaw)
 		if parseErr != nil || d <= 0 || d > time.Hour {
 			writeError(w, 400, "bad_request", "invalid since duration")
 			return
 		}
-		samples := rt.collector.Since(d)
+		sinceDur = d
+	}
+	col := rt.collector
+	merge := rt.withServers
+	if hasServer {
+		var err error
+		col, merge, err = rt.resolveServerCollector(call.readCtx, serverName)
+		if err != nil {
+			writeAPIError(w, err)
+			return
+		}
+	}
+	if q.Get("watch") == "1" && col != nil {
+		streamStats(w, r, col, merge, rt.lim, rt.keep)
+		return
+	}
+	if col == nil {
+		writeError(w, 503, "sample_not_ready", "sample not ready")
+		return
+	}
+	var result any
+	if sinceRaw != "" {
+		samples := col.Since(sinceDur)
 		filter := snapshotKeep(rt.keep)
 		for i := range samples {
-			samples[i] = rt.agentServer(samples[i]).Only(filter)
+			if hasServer {
+				samples[i] = merge(call.readCtx, samples[i]).Only(filter)
+			} else {
+				samples[i] = rt.agentServer(samples[i]).Only(filter)
+			}
 		}
 		result = samples
 	} else {
-		var ready bool
-		var sample metrics.Sample
-		sample, ready = rt.collector.Latest()
+		sample, ready := col.Latest()
 		if !ready {
 			writeError(w, 503, "sample_not_ready", "sample not ready")
 			return
 		}
-		result = rt.withServers(call.readCtx, sample).Only(snapshotKeep(rt.keep))
+		result = merge(call.readCtx, sample).Only(snapshotKeep(rt.keep))
 	}
 	writeReadResult(w, result, nil)
+}
+
+var serverQueryHostname = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$`)
+
+// parseServerQuery parses RawQuery strictly (unlike URL.Query, which silently drops malformed pairs such as
+// ?server=%ZZ) and validates any ?server= selector against the server-name grammar.
+func parseServerQuery(rawQuery string) (url.Values, string, bool, string) {
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return nil, "", false, "invalid query"
+	}
+	vals, ok := q["server"]
+	if !ok {
+		return q, "", false, ""
+	}
+	if len(vals) != 1 || !validServerQuery(vals[0]) {
+		return nil, "", false, "invalid server name"
+	}
+	return q, vals[0], true, ""
+}
+
+// validServerQuery validates the ?server= query parameter against the server-name grammar (a manifest identifier or
+// a valid node hostname without "..") before any cluster or Docker lookup.
+func validServerQuery(name string) bool {
+	if name == "" || strings.Contains(name, "..") {
+		return false
+	}
+	return manifest.ValidServerName(name) || serverQueryHostname.MatchString(name)
+}
+
+func tagSampleServer(server string) func(context.Context, metrics.Sample) metrics.Sample {
+	return func(_ context.Context, s metrics.Sample) metrics.Sample {
+		for i := range s.Containers {
+			s.Containers[i].Server = server
+		}
+		return s
+	}
+}
+
+func (rt *routeRuntime) resolveServerCollector(ctx context.Context, server string) (*metrics.Collector, func(context.Context, metrics.Sample) metrics.Sample, error) {
+	if rt.e == nil || rt.e.Hosts() == nil {
+		return nil, nil, api.NewError(http.StatusNotFound, "not_found", "unknown server", nil)
+	}
+	hs := rt.e.Hosts()
+	if server == hs.AgentServer() {
+		return rt.collector, tagSampleServer(server), nil
+	}
+	nodeID, err := hs.NodeIDOf(ctx, server)
+	if err != nil {
+		var unknown *engine.UnknownServerError
+		if errors.As(err, &unknown) {
+			return nil, nil, api.NewError(http.StatusNotFound, "not_found", "unknown server", nil)
+		}
+		return nil, nil, dockerReadError(err)
+	}
+	return rt.remote[nodeID], tagSampleServer(server), nil
 }
 
 // agentServer is s, a sample of the agent's collector, with the agent's server named on each of its containers.
@@ -430,10 +509,72 @@ func (rt *routeRuntime) withServers(ctx context.Context, s metrics.Sample) metri
 
 func (rt *routeRuntime) handleDF(call routeCall) {
 	ctx, e := call.readCtx, rt.e
+	_, server, hasServer, errMsg := parseServerQuery(call.r.URL.RawQuery)
+	if errMsg != "" {
+		writeError(call.w, 400, "bad_request", errMsg)
+		return
+	}
+	if hasServer {
+		if e == nil || e.Hosts() == nil {
+			writeError(call.w, 404, "not_found", "unknown server")
+			return
+		}
+		if server != e.Hosts().AgentServer() {
+			rt.handleRemoteDF(call, server)
+			return
+		}
+	}
 	disk, diskErr := hostDisk()
 	var d dockerDisk
 	h, dockerErr := agentHost(e)
 	if dockerErr == nil {
+		d, dockerErr = h.DiskUsage(ctx)
+	}
+	status := "available"
+	if dockerErr != nil {
+		status = "unavailable"
+	}
+	hostStatus := diskStatus(disk, diskErr)
+	result := api.DiskUsage{Host: disk, HostStatus: hostStatus, Docker: d, DockerStatus: status}
+	if diskErr != nil {
+		result.HostError = diskErr.Error()
+	}
+	writeReadResult(call.w, result, nil)
+}
+
+func (rt *routeRuntime) handleRemoteDF(call routeCall, server string) {
+	ctx := call.readCtx
+	hs := rt.e.Hosts()
+	nodeID, err := hs.NodeIDOf(ctx, server)
+	if err != nil {
+		var unknown *engine.UnknownServerError
+		if errors.As(err, &unknown) {
+			writeError(call.w, 404, "not_found", "unknown server")
+			return
+		}
+		writeAPIError(call.w, dockerReadError(err))
+		return
+	}
+	var disk []metrics.Mount
+	var diskErr error
+	if col := rt.remote[nodeID]; col != nil {
+		if sample, ok := col.Latest(); ok && len(sample.Host.Mounts) > 0 {
+			disk = sample.Host.Mounts
+		} else {
+			diskErr = errors.New("host disk sample unavailable")
+		}
+	} else {
+		diskErr = errors.New("host disk sample unavailable")
+	}
+	var d dockerDisk
+	h, dockerErr := hs.Host(ctx, server)
+	if dockerErr != nil {
+		var unknown *engine.UnknownServerError
+		if errors.As(dockerErr, &unknown) {
+			writeError(call.w, 404, "not_found", "unknown server")
+			return
+		}
+	} else {
 		d, dockerErr = h.DiskUsage(ctx)
 	}
 	status := "available"
@@ -458,6 +599,7 @@ func (rt *routeRuntime) handleDoctor(call routeCall) {
 	mounts, _ := hostDisk() //nolint:errcheck // rootDiskCheck reports a missing root mount as unavailable.
 	checks = append(checks, rootDiskCheck(mounts))
 	var dockerVersion engine.DaemonVersion
+	var swarmControl bool
 	var h engine.Host
 	if h, err = agentHost(e); err == nil {
 		dockerVersion, err = h.Version(ctx)
@@ -474,6 +616,7 @@ func (rt *routeRuntime) handleDoctor(call routeCall) {
 			if info, infoErr := h.Info(ctx); infoErr != nil {
 				checks = append(checks, api.Check{Name: "swarm_manager", Critical: true, Detail: "unavailable"})
 			} else {
+				swarmControl = info.Swarm.ControlAvailable
 				checks = append(checks, api.Check{Name: "swarm_manager", OK: info.Swarm.ControlAvailable, Critical: true, Detail: info.Swarm.LocalNodeState})
 				if check, ok := memoryLimitCheck(info.MemoryLimit); ok {
 					checks = append(checks, check)
@@ -534,6 +677,13 @@ func (rt *routeRuntime) handleDoctor(call routeCall) {
 		}
 	}
 	checks = append(checks, hostDoctorChecks(r.Context(), e, c.Listen)...)
+	if swarmControl {
+		serversCtx, cancelServers := context.WithTimeout(r.Context(), doctorServersTimeout)
+		if check, ok := serversDoctorCheck(serversCtx, e); ok {
+			checks = append(checks, check)
+		}
+		cancelServers()
+	}
 	if c.clusterChecks != nil {
 		checks = append(checks, c.clusterChecks(r.Context())...)
 	}

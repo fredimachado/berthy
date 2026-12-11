@@ -433,20 +433,34 @@ func (e *daemon) ProjectVolumes(ctx context.Context, project string) ([]string, 
 	if err != nil {
 		return nil, err
 	}
-	var raw struct {
-		Volumes  []struct{ Name string }
-		Warnings []string
-	}
+	var raw map[string]json.RawMessage
 	if err = e.jsonRequest(ctx, "GET", "/volumes?"+url.Values{"filters": {string(f)}}.Encode(), nil, nil, &raw); err != nil {
 		return nil, err
 	}
-	if len(raw.Warnings) > 0 {
+	volsRaw, ok := raw["Volumes"]
+	if !ok {
 		return nil, errors.New("volume inventory unavailable")
 	}
-	out := make([]string, 0, len(raw.Volumes))
-	for _, v := range raw.Volumes {
+	if warnRaw, ok := raw["Warnings"]; ok {
+		var warnings []string
+		if err = json.Unmarshal(warnRaw, &warnings); err != nil || len(warnings) > 0 {
+			return nil, errors.New("volume inventory unavailable")
+		}
+	}
+	var volumes []*struct {
+		Name   string
+		Labels map[string]string
+	}
+	if err = json.Unmarshal(volsRaw, &volumes); err != nil {
+		return nil, errors.New("volume inventory unavailable")
+	}
+	out := make([]string, 0, len(volumes))
+	for _, v := range volumes {
+		if v == nil || v.Labels["com.docker.compose.project"] != project {
+			return nil, errors.New("volume inventory unavailable")
+		}
 		if _, err = pathID(v.Name); err != nil {
-			return nil, err
+			return nil, errors.New("volume inventory unavailable")
 		}
 		out = append(out, v.Name)
 	}

@@ -19,13 +19,14 @@ const (
 	doctorComposeTimeout = 5 * time.Second  // Compose version during doctor
 	doctorPeerTimeout    = 5 * time.Second  // one peer probe during doctor
 	doctorLogTimeout     = 10 * time.Second // compose log check during doctor
+	doctorServersTimeout = 5 * time.Second  // cluster servers check during doctor
 	doctorResponseMargin = 5 * time.Second  // connection and report delivery
 
 	// DoctorRequestTimeout is the CLI's HTTP budget for doctor: the agent's check budgets plus time to deliver the report.
 	DoctorRequestTimeout = readTimeout +
 		max(doctorIngressTimeout+doctorComposeTimeout, credentialDoctorTimeout) +
 		doctorPeerTimeout + driftTimeout + doctorLogTimeout +
-		hostDoctorTimeout + doctorResponseMargin
+		hostDoctorTimeout + doctorServersTimeout + doctorResponseMargin
 )
 
 // doctorNetwork returns the shared network the doctor checks: the configured one, else the network of the environment's
