@@ -221,37 +221,38 @@ func nodePlacementStep(ctx context.Context, s *Session) (string, string, error) 
 
 func decodeAppliedPlacements(raw []byte) (state.AppliedPlacementsReply, error) {
 	invalid := errors.New("invalid applied placements reply")
-	var top map[string]json.RawMessage
-	if err := strictjson.Unmarshal(raw, &top); err != nil {
+	type wireApp struct {
+		App         *string                      `json:"app"`
+		Kind        string                       `json:"kind,omitempty"`
+		HasData     *bool                        `json:"has_data"`
+		Pinned      *bool                        `json:"pinned"`
+		Servers     []string                     `json:"servers,omitempty"`
+		DataServers []string                     `json:"data_servers,omitempty"`
+		Roles       []state.AppliedRolePlacement `json:"roles,omitempty"`
+	}
+	var wire struct {
+		Apps     *[]wireApp           `json:"apps"`
+		Retained []state.RetainedData `json:"retained,omitempty"`
+	}
+	if err := strictjson.Unmarshal(raw, &wire); err != nil || wire.Apps == nil {
 		return state.AppliedPlacementsReply{}, invalid
 	}
-	appsRaw, ok := top["apps"]
-	if !ok || bytes.Equal(bytes.TrimSpace(appsRaw), []byte("null")) {
-		return state.AppliedPlacementsReply{}, invalid
-	}
-	var entries []json.RawMessage
-	if err := json.Unmarshal(appsRaw, &entries); err != nil {
-		return state.AppliedPlacementsReply{}, invalid
-	}
-	for _, entry := range entries {
-		var fields map[string]json.RawMessage
-		if err := strictjson.Unmarshal(entry, &fields); err != nil {
+	apps := make([]state.AppliedPlacement, len(*wire.Apps))
+	for i, a := range *wire.Apps {
+		if a.App == nil || *a.App == "" || a.HasData == nil || a.Pinned == nil {
 			return state.AppliedPlacementsReply{}, invalid
 		}
-		var req struct {
-			App     *string `json:"app"`
-			HasData *bool   `json:"has_data"`
-			Pinned  *bool   `json:"pinned"`
-		}
-		if err := json.Unmarshal(entry, &req); err != nil || req.App == nil || *req.App == "" || req.HasData == nil || req.Pinned == nil {
-			return state.AppliedPlacementsReply{}, invalid
+		apps[i] = state.AppliedPlacement{
+			App:         *a.App,
+			Kind:        a.Kind,
+			HasData:     *a.HasData,
+			Pinned:      *a.Pinned,
+			Servers:     a.Servers,
+			DataServers: a.DataServers,
+			Roles:       a.Roles,
 		}
 	}
-	var reply state.AppliedPlacementsReply
-	if err := json.Unmarshal(raw, &reply); err != nil {
-		return state.AppliedPlacementsReply{}, invalid
-	}
-	return reply, nil
+	return state.AppliedPlacementsReply{Apps: apps, Retained: wire.Retained}, nil
 }
 
 func readAppliedPlacements(ctx context.Context, r Runner, id scope.ID, stateDir string) (state.AppliedPlacementsReply, error) {
