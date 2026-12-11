@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -229,4 +230,127 @@ func TestRemovalRecordDeletionResponseLost(t *testing.T) {
 	if !errors.As(err, &transport) || base.record != nil || !strings.Contains(err.Error(), "unconfirmed") || !strings.Contains(err.Error(), removalRecordPath(id)) || !strings.Contains(err.Error(), "retry") || !strings.Contains(err.Error(), "if it remains") {
 		t.Fatalf("err=%v record=%q mutations=%v", err, base.record, base.mutations)
 	}
+}
+
+type joinTransportFake struct {
+	pubLine  []byte
+	failStep string // join-key | join-token | swarm-join | node-id | join-token-rotate
+	exitFail bool   // true -> nonzero exit with secret stderr instead of SSHTransportError
+}
+
+func (f *joinTransportFake) Target() string { return "ops@s1" }
+
+func (f *joinTransportFake) Run(_ context.Context, script string, _ io.Reader) (Result, error) {
+	fail := func() (Result, error) {
+		if f.exitFail {
+			return Result{Code: 1, Stdout: []byte("private-secret"), Stderr: []byte("private-secret")}, nil
+		}
+		return Result{Stdout: []byte("private-secret"), Stderr: []byte("private-secret")}, &SSHTransportError{Target: "ops@s1"}
+	}
+	switch {
+	case strings.Contains(script, "agent join-key"):
+		if f.failStep == "join-key" {
+			return fail()
+		}
+		return Result{Stdout: append(bytes.Clone(f.pubLine), '\n')}, nil
+	case strings.Contains(script, "# record pending join token rotation"):
+		return Result{}, nil
+	case strings.Contains(script, "agent join-token-rotate"):
+		if f.failStep == "join-token-rotate" {
+			return fail()
+		}
+		return Result{}, nil
+	case strings.Contains(script, "agent join-token "):
+		if f.failStep == "join-token" {
+			return fail()
+		}
+		return Result{Stdout: []byte(secretWrapReplyPrefix + "AAAA\n")}, nil
+	case strings.Contains(script, "agent swarm-join "):
+		if f.failStep == "swarm-join" {
+			return fail()
+		}
+		return Result{}, nil
+	case strings.Contains(script, "docker info --format '{{.Swarm.NodeID}}'"):
+		if f.failStep == "node-id" {
+			return fail()
+		}
+		return Result{Stdout: []byte("node000000000000000000001\n")}, nil
+	}
+	return Result{}, nil
+}
+
+func TestJoinHelpersPreserveSSHTransportError(t *testing.T) {
+	wrap, err := keywrap.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := wrap.PublicLine()
+
+	for _, step := range []string{"join-key", "join-token", "swarm-join", "node-id"} {
+		t.Run("transport/"+step, func(t *testing.T) {
+			r := &joinTransportFake{pubLine: pub, failStep: step}
+			s := &Session{
+				R:      r,
+				agentR: r,
+				F:      &Facts{SwarmState: "inactive"},
+				Opts:   Options{DefaultListenIP: net.ParseIP("172.31.250.11"), AgentAddress: "172.31.250.10"},
+			}
+			_, _, err := nodeSwarmStep(context.Background(), s)
+			var transport *SSHTransportError
+			if !errors.As(err, &transport) || !strings.Contains(err.Error(), "SSH connection to ops@s1 failed") || strings.Contains(err.Error(), "private-secret") {
+				t.Fatalf("step %s: err = %v, want *SSHTransportError without helper output", step, err)
+			}
+		})
+	}
+
+	t.Run("transport/active-node-id", func(t *testing.T) {
+		r := &joinTransportFake{pubLine: pub, failStep: "node-id"}
+		s := &Session{
+			R:      r,
+			agentR: r,
+			F:      &Facts{SwarmState: "active"},
+			Opts:   Options{DefaultListenIP: net.ParseIP("172.31.250.11"), AgentAddress: "172.31.250.10"},
+		}
+		_, _, err := nodeSwarmStep(context.Background(), s)
+		var transport *SSHTransportError
+		if !errors.As(err, &transport) || !strings.Contains(err.Error(), "SSH connection to ops@s1 failed") {
+			t.Fatalf("active node-id: err = %v, want *SSHTransportError", err)
+		}
+	})
+
+	t.Run("transport/join-token-rotate", func(t *testing.T) {
+		r := &joinTransportFake{pubLine: pub, failStep: "join-token-rotate"}
+		s := &Session{R: r, agentR: r, joinedSwarm: true}
+		_, _, err := nodeRotateStep(context.Background(), s)
+		var transport *SSHTransportError
+		if !errors.As(err, &transport) || !strings.Contains(err.Error(), "SSH connection to ops@s1 failed") || strings.Contains(err.Error(), "private-secret") {
+			t.Fatalf("rotate: err = %v, want *SSHTransportError without helper output", err)
+		}
+	})
+
+	for _, step := range []string{"join-key", "join-token", "swarm-join"} {
+		t.Run("exit/"+step, func(t *testing.T) {
+			r := &joinTransportFake{pubLine: pub, failStep: step, exitFail: true}
+			s := &Session{
+				R:      r,
+				agentR: r,
+				F:      &Facts{SwarmState: "inactive"},
+				Opts:   Options{DefaultListenIP: net.ParseIP("172.31.250.11"), AgentAddress: "172.31.250.10"},
+			}
+			_, _, err := nodeSwarmStep(context.Background(), s)
+			if err == nil || err.Error() != "could not join the Swarm" || strings.Contains(err.Error(), "private-secret") {
+				t.Fatalf("exit %s: err = %v, want fixed refusal without helper output", step, err)
+			}
+		})
+	}
+
+	t.Run("exit/join-token-rotate", func(t *testing.T) {
+		r := &joinTransportFake{pubLine: pub, failStep: "join-token-rotate", exitFail: true}
+		s := &Session{R: r, agentR: r, joinedSwarm: true}
+		_, _, err := nodeRotateStep(context.Background(), s)
+		want := "could not rotate the join token; rotate it with docker swarm join-token --rotate"
+		if err == nil || err.Error() != want || strings.Contains(err.Error(), "private-secret") {
+			t.Fatalf("exit rotate: err = %v, want %q", err, want)
+		}
+	})
 }
