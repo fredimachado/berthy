@@ -1,5 +1,5 @@
 #!/bin/bash
-# 104-placement runs one environment across three servers joined in one Swarm: s1 runs the agent (which labels its own
+# 105-placement runs one environment across three servers joined in one Swarm: s1 runs the agent (which labels its own
 # node kedgr.server=s1), s2 is labelled kedgr.server=db, and s3 is labelled kedgr.server=api and tier=api. A stateful
 # Postgres Compose app runs on db, a replicated image app runs on tier=api, and an image app with a named volume runs on
 # api (with Kedgr creating the volume labelled through the node). Volume backups of both data apps upload to fakes3, and
