@@ -156,6 +156,11 @@ func TestContextAddLeavesAnExistingDirectoryAsItIs(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cfg := filepath.Join(dir, "config.json")
 	t.Setenv("CTX_KEEP_TOKEN", "tok")
 	code, out, errs := runCLI("context", "add", "--project", "demo", "-e", "dev", "--url", "http://127.0.0.1:9", "--token-env", "CTX_KEEP_TOKEN", "--config", cfg)
