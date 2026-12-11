@@ -197,7 +197,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		}
 	}
 	var config, env, project string
-	var jsonOutput, watch, projectGiven, configGiven, envGiven bool
+	var jsonOutput, watch, projectGiven, configGiven, envGiven, serverGiven bool
 	var since, tail, grep, role, replica, server string
 	var follow, cluster, all bool
 	var positional []string
@@ -269,12 +269,16 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		case "--cluster":
 			cluster = true
 		case "--server":
-			server = value
+			server, serverGiven = value, true
 		}
 	}
 	if help {
 		printReadHelp(out, cmd)
 		return 0
+	}
+	if serverGiven && server == "" {
+		printRefusal(errout, "--server requires a server name", !jsonOutput)
+		return 2
 	}
 	if cmd == "server" && (len(positional) != 1 || positional[0] != "list") {
 		printRefusal(errout, serverUsage, !jsonOutput)
@@ -469,12 +473,12 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		if since != "" {
 			q.Set("since", since)
 		}
-		if server != "" {
+		if serverGiven {
 			q.Set("server", server)
 		}
 		u.RawQuery = q.Encode()
 	}
-	if cmd == "df" && server != "" {
+	if cmd == "df" && serverGiven {
 		q := u.Query()
 		q.Set("server", server)
 		u.RawQuery = q.Encode()

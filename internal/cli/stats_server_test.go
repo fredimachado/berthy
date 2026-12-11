@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -55,5 +56,50 @@ func TestStatsAndDFServerFlag(t *testing.T) {
 	}
 	if len(seen) != len(want) || seen[0] != want[0] || seen[1] != want[1] {
 		t.Fatalf("requests = %v, want %v", seen, want)
+	}
+}
+
+func TestStatsAndDFRefuseEmptyServerFlag(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		http.Error(w, "should not be called", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	raw, _ := json.Marshal(map[string]any{
+		"projects": map[string]any{
+			"shop": map[string]any{
+				"environments": map[string]any{
+					"prod": map[string]any{"url": srv.URL, "token_env": "KEDGR_TEST_TOKEN"},
+				},
+			},
+		},
+	})
+	if err := os.WriteFile(cfg, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
+
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"df empty --server with target", []string{"df", "--server", "", "-e", "prod", "--config", cfg, "--json"}},
+		{"stats empty --server with target", []string{"stats", "--server", "", "-e", "prod", "--config", cfg, "--json"}},
+		{"df --server= before target", []string{"df", "--server=", "--json"}},
+		{"stats --server= before target", []string{"stats", "--server=", "--json"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errout bytes.Buffer
+			code := Run(tc.args, &out, &errout)
+			if code != 2 || out.Len() != 0 || !strings.Contains(errout.String(), "--server") {
+				t.Fatalf("%v: exit %d, out=%q err=%q, want exit 2 mentioning --server", tc.args, code, out.String(), errout.String())
+			}
+			if calls != 0 {
+				t.Fatalf("%v sent %d HTTP requests, want 0", tc.args, calls)
+			}
+		})
 	}
 }
