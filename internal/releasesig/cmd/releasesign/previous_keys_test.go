@@ -22,20 +22,9 @@ func TestPreviousReleaseKeys(t *testing.T) {
 			t.Skip(tool + " is not on PATH")
 		}
 	}
-	tool := filepath.Join(t.TempDir(), "releasesign")
-	buildEnv := previousKeysEnv(t)
-	if os.Getenv("GOCACHE") == "" {
-		cache, err := os.UserCacheDir()
-		if err != nil {
-			t.Fatal(err)
-		}
-		buildEnv = append(buildEnv, "GOCACHE="+filepath.Join(cache, "go-build"))
-	}
-	buildEnv = append(buildEnv, "GOROOT="+runtime.GOROOT(), "GOTOOLCHAIN=local")
-	build := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-buildvcs=false", "-o", tool, ".")
-	build.Env = buildEnv
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build releasesign: %v\n%s", err, out)
+	tool, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
 	script, err := filepath.Abs("../../../../scripts/release/previous-release-keys.sh")
 	if err != nil {
@@ -85,7 +74,7 @@ func TestPreviousReleaseKeys(t *testing.T) {
 				dir := t.TempDir()
 				env := previousKeysEnv(t)
 				if !tc.noTool {
-					env = append(env, "RELEASESIGN="+tool)
+					env = append(env, "RELEASESIGN="+tool, "RELEASESIGN_TEST_HELPER=1")
 				}
 				git := func(args ...string) {
 					t.Helper()

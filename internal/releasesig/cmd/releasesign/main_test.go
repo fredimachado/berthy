@@ -15,6 +15,13 @@ import (
 // testSeed is a test-only signing seed; no release trusts it.
 var testSeed = bytes.Repeat([]byte{9}, ed25519.SeedSize)
 
+func TestMain(m *testing.M) {
+	if os.Getenv("RELEASESIGN_TEST_HELPER") == "1" {
+		os.Exit(run(os.Args[1:], os.Stdin, os.Getenv, os.Stdout, os.Stderr))
+	}
+	os.Exit(m.Run())
+}
+
 func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
 
 func testPublic(seed []byte) []byte {
