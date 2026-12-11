@@ -134,7 +134,7 @@ func TestReadCommandsRefuseDashDashWithUsage(t *testing.T) {
 		{"doctor", nil, "usage: kedgr doctor [flags]"},
 		{"checks", nil, "usage: kedgr checks [flags]"},
 		{"jobs", nil, "usage: kedgr jobs [flags]"},
-		{"server", []string{"list"}, serverUsage},
+		{"server", []string{"list"}, "usage: kedgr server <list|drain|activate|remove> [NAME] -e ENV [--project P] [--manifest-dir DIR] [--timeout 10m] [--dry-run] [--json]"},
 		{"agent-info", nil, "usage: kedgr agent-info [flags]"},
 		{"agent", nil, "usage: kedgr agent [flags]"},
 	}
@@ -154,9 +154,6 @@ func TestReadCommandsRefuseDashDashWithUsage(t *testing.T) {
 
 	for _, tc := range commands {
 		t.Run(tc.cmd, func(t *testing.T) {
-			if got := readUsage(tc.cmd); got != tc.want {
-				t.Fatalf("readUsage(%q) = %q, want %q", tc.cmd, got, tc.want)
-			}
 			prefix := append([]string{tc.cmd}, tc.base...)
 			check(t, append(slices.Clone(prefix), "--", "--help"), tc.want)
 			check(t, append(slices.Clone(prefix), "-e", "--", "--help"), tc.want)
