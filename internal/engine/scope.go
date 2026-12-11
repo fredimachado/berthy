@@ -124,6 +124,9 @@ type DaemonVersion struct{ APIVersion, MinAPIVersion, Arch string }
 type HostReplicas struct {
 	Compose        []api.App
 	TaskContainers map[string]string
+	// inspected holds container inspects already fetched by ReplicaInventory (for remote Compose ownership checks),
+	// so fillServer can apply their details without inspecting the same container twice.
+	inspected map[string]*inspect
 }
 
 // Hosts is the Docker host of each server of the agent's cluster, by server name, and the name of the server of each Swarm

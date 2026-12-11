@@ -9,8 +9,12 @@ import (
 	"maps"
 	"net/http"
 	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"kedgr/internal/api"
 	"kedgr/internal/logctx"
@@ -168,5 +172,311 @@ func TestAppsSurvivesAnUnreachableServer(t *testing.T) {
 		if apps, err := d.engine().Apps(context.Background()); err == nil || apps != nil {
 			t.Fatalf("Apps = %v, %v, want the agent's error", apps, err)
 		}
+	})
+}
+
+// Remote Compose ownership inspects are cached by container ID (evicting IDs absent from the latest list, never caching
+// failures), reused for ps details on the first read so no container is inspected twice, and bounded by Apps' remote
+// deadline when a node stalls.
+func TestRemoteComposeOwnershipCacheAndReuse(t *testing.T) {
+	t.Run("reuses ownership inspect on first ps and caches on second", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var mu sync.Mutex
+			hits := map[string]int{}
+			k2Restarts := 2
+			node := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				hits[r.URL.Path]++
+				restarts := k2Restarts
+				mu.Unlock()
+				switch r.URL.Path {
+				case nodeproto.HelloPath:
+					io.WriteString(w, `{"protocol":1,"node_id":"n2"}`) //nolint:errcheck // The agent's decode determines the result.
+				case "/v1.44/containers/json":
+					io.WriteString(w, `[{"Id":"c2","Labels":{"kedgr.project":"demo","kedgr.environment":"lab","com.docker.swarm.task.id":"T2"}},`+ //nolint:errcheck // The agent's decode determines the result.
+						`{"Id":"k2","Image":"img","State":"running","Labels":{"com.docker.compose.project":"shop","com.docker.compose.service":"db"}},`+
+						`{"Id":"f9","Image":"img","State":"running","Labels":{"com.docker.compose.project":"theirs","com.docker.compose.service":"db"}}]`)
+				case "/v1.44/containers/c2/json":
+					io.WriteString(w, `{"Id":"c2","RestartCount":4,"State":{"Health":{"Status":"healthy"}}}`) //nolint:errcheck // The agent's decode determines the result.
+				case "/v1.44/containers/k2/json":
+					io.WriteString(w, `{"Id":"k2","RestartCount":`+strconv.Itoa(restarts)+`,"State":{"Health":{"Status":"healthy"}}}`) //nolint:errcheck // The agent's decode determines the result.
+				case "/v1.44/containers/f9/json":
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusForbidden)
+					io.WriteString(w, `{"fault":"scope"}`) //nolint:errcheck // The agent's decode determines the result.
+				default:
+					http.Error(w, "{}", http.StatusInternalServerError)
+				}
+			})
+			d := appsCluster()
+			e := d.engine()
+			l := newPipeListener()
+			serveOn(t, l, node)
+			remote := newRemoteHost(Remote{NodeID: "n2", Token: []byte("token")}, l.connect)
+			t.Cleanup(remote.http.CloseIdleConnections)
+			e.Hosts().remotes = map[string]*daemon{"n2": remote}
+
+			// First ps: ownership inspect for k2 is reused for details (1 inspect total, not 2); f9 is refused once.
+			apps, err := e.Apps(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := appsReplicas(apps)
+			if got["shop/k2"] != "api2 healthy 2" {
+				t.Fatalf("first Apps shop/k2 = %q, want %q (all %v)", got["shop/k2"], "api2 healthy 2", got)
+			}
+			if _, leaked := got["theirs/f9"]; leaked {
+				t.Fatalf("first Apps leaked foreign Compose container: %v", got)
+			}
+			mu.Lock()
+			k2First, f9First := hits["/v1.44/containers/k2/json"], hits["/v1.44/containers/f9/json"]
+			k2Restarts = 5
+			mu.Unlock()
+			if k2First != 1 || f9First != 1 {
+				t.Fatalf("first Apps inspects: k2=%d f9=%d, want 1 and 1 (reuse inspect for details)", k2First, f9First)
+			}
+
+			// Direct second ReplicaInventory and Containers make zero new ownership inspects for cached IDs.
+			if _, err := remote.ReplicaInventory(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			refs, err := remote.Containers(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(refs) != 2 || refs[0].ID != "c2" || refs[1].ID != "k2" {
+				t.Fatalf("Containers = %+v, want [c2 k2]", refs)
+			}
+			mu.Lock()
+			k2AfterInv, f9AfterInv := hits["/v1.44/containers/k2/json"], hits["/v1.44/containers/f9/json"]
+			mu.Unlock()
+			if k2AfterInv != 1 || f9AfterInv != 1 {
+				t.Fatalf("cached inventory inspects: k2=%d f9=%d, want 1 and 1 (zero new ownership requests)", k2AfterInv, f9AfterInv)
+			}
+
+			// Second ps: zero new ownership inspects for f9, and one detail inspect for k2 reading updated RestartCount.
+			apps, err = e.Apps(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = appsReplicas(apps)
+			if got["shop/k2"] != "api2 healthy 5" {
+				t.Fatalf("second Apps shop/k2 = %q, want %q", got["shop/k2"], "api2 healthy 5")
+			}
+			mu.Lock()
+			k2Second, f9Second := hits["/v1.44/containers/k2/json"], hits["/v1.44/containers/f9/json"]
+			mu.Unlock()
+			if k2Second != 2 || f9Second != 1 {
+				t.Fatalf("second Apps inspects: k2=%d f9=%d, want 2 and 1", k2Second, f9Second)
+			}
+		})
+	})
+
+	t.Run("evicts vanished IDs from the cache", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var includeForeign atomic.Bool
+			includeForeign.Store(true)
+			var f9Hits atomic.Int32
+			node := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1.44/containers/json":
+					if includeForeign.Load() {
+						io.WriteString(w, `[{"Id":"k2","Image":"img","State":"running","Labels":{"com.docker.compose.project":"shop","com.docker.compose.service":"db"}},`+ //nolint:errcheck // The agent's decode determines the result.
+							`{"Id":"f9","Image":"img","State":"running","Labels":{"com.docker.compose.project":"theirs","com.docker.compose.service":"db"}}]`)
+					} else {
+						io.WriteString(w, `[{"Id":"k2","Image":"img","State":"running","Labels":{"com.docker.compose.project":"shop","com.docker.compose.service":"db"}}]`) //nolint:errcheck // The agent's decode determines the result.
+					}
+				case "/v1.44/containers/k2/json":
+					io.WriteString(w, `{"Id":"k2","State":{}}`) //nolint:errcheck // The agent's decode determines the result.
+				case "/v1.44/containers/f9/json":
+					f9Hits.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusForbidden)
+					io.WriteString(w, `{"fault":"scope"}`) //nolint:errcheck // The agent's decode determines the result.
+				default:
+					http.Error(w, "{}", http.StatusInternalServerError)
+				}
+			})
+			l := newPipeListener()
+			serveOn(t, l, node)
+			remote := newRemoteHost(Remote{NodeID: "n2", Token: []byte("token")}, l.connect)
+			t.Cleanup(remote.http.CloseIdleConnections)
+
+			if _, err := remote.ReplicaInventory(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := remote.ReplicaInventory(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if f9Hits.Load() != 1 {
+				t.Fatalf("cached f9 inspects = %d, want 1 before vanishing", f9Hits.Load())
+			}
+			// Vanish f9 so the cache drops it.
+			includeForeign.Store(false)
+			if _, err := remote.ReplicaInventory(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			// Reappear f9: because it was evicted, the client must ask the node again.
+			includeForeign.Store(true)
+			if _, err := remote.ReplicaInventory(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if f9Hits.Load() != 2 {
+				t.Fatalf("f9 inspects after eviction and reappearance = %d, want 2", f9Hits.Load())
+			}
+		})
+	})
+
+	t.Run("does not cache failures", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var failK2 atomic.Bool
+			failK2.Store(true)
+			node := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1.44/containers/json":
+					io.WriteString(w, `[{"Id":"k2","Image":"img","State":"running","Labels":{"com.docker.compose.project":"shop","com.docker.compose.service":"db"}}]`) //nolint:errcheck // The agent's decode determines the result.
+				case "/v1.44/containers/k2/json":
+					if failK2.Load() {
+						http.Error(w, "{}", http.StatusInternalServerError)
+						return
+					}
+					io.WriteString(w, `{"Id":"k2","State":{}}`) //nolint:errcheck // The agent's decode determines the result.
+				default:
+					http.Error(w, "{}", http.StatusInternalServerError)
+				}
+			})
+			l := newPipeListener()
+			serveOn(t, l, node)
+			remote := newRemoteHost(Remote{NodeID: "n2", Token: []byte("token")}, l.connect)
+			t.Cleanup(remote.http.CloseIdleConnections)
+
+			if _, err := remote.ReplicaInventory(t.Context()); err == nil {
+				t.Fatal("first ReplicaInventory succeeded despite 500 inspect")
+			}
+			failK2.Store(false)
+			inv, err := remote.ReplicaInventory(t.Context())
+			if err != nil || len(inv.Compose) != 1 || inv.Compose[0].Ref.Name != "shop" {
+				t.Fatalf("second ReplicaInventory = %+v, %v, want shop after transient failure", inv, err)
+			}
+		})
+	})
+
+	t.Run("delayed node lets ps finish within its deadline", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var list strings.Builder
+			list.WriteByte('[')
+			for i := range 20 {
+				if i > 0 {
+					list.WriteByte(',')
+				}
+				list.WriteString(`{"Id":"f` + strconv.Itoa(i) + `","Image":"img","State":"running","Labels":{"com.docker.compose.project":"other` + strconv.Itoa(i) + `","com.docker.compose.service":"db"}}`)
+			}
+			list.WriteByte(']')
+			listBody := list.String()
+			node := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == nodeproto.HelloPath:
+					io.WriteString(w, `{"protocol":1,"node_id":"n2"}`) //nolint:errcheck // The agent's decode determines the result.
+				case r.URL.Path == "/v1.44/containers/json":
+					io.WriteString(w, listBody) //nolint:errcheck // The agent's decode determines the result.
+				case strings.HasPrefix(r.URL.Path, "/v1.44/containers/"):
+					select {
+					case <-time.After(2 * time.Second):
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusForbidden)
+						io.WriteString(w, `{"fault":"scope"}`) //nolint:errcheck // The agent's decode determines the result.
+					case <-r.Context().Done():
+					}
+				default:
+					http.Error(w, "{}", http.StatusInternalServerError)
+				}
+			})
+			d := appsCluster()
+			e := d.engine()
+			l := newPipeListener()
+			serveOn(t, l, node)
+			remote := newRemoteHost(Remote{NodeID: "n2", Token: []byte("token")}, l.connect)
+			t.Cleanup(remote.http.CloseIdleConnections)
+			e.Hosts().remotes = map[string]*daemon{"n2": remote}
+
+			var log bytes.Buffer
+			start := time.Now()
+			ctx, cancel := context.WithTimeout(logctx.With(t.Context(), slog.New(slog.NewJSONHandler(&log, nil))), 3*time.Second)
+			defer cancel()
+			apps, err := e.Apps(ctx)
+			elapsed := time.Since(start)
+			if err != nil {
+				t.Fatalf("Apps: %v", err)
+			}
+			if elapsed >= 2*time.Second {
+				t.Fatalf("Apps took %v, want less than 2s (half of 3s caller deadline)", elapsed)
+			}
+			want := map[string]string{"web/T1": "agent healthy 1", "web/T2": "api2 unknown -", "web/T3": "api3 unknown -", "shop/k1": "agent none 0"}
+			if got := appsReplicas(apps); !maps.Equal(got, want) {
+				t.Fatalf("replicas %v, want %v", got, want)
+			}
+			if !strings.Contains(log.String(), "server unavailable for apps") {
+				t.Fatalf("log = %s, want api2 unavailable", log.String())
+			}
+		})
+	})
+
+	t.Run("parallel ownership checks finish within budget where serial would time out", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var list strings.Builder
+			list.WriteByte('[')
+			for i := range 16 {
+				if i > 0 {
+					list.WriteByte(',')
+				}
+				list.WriteString(`{"Id":"f` + strconv.Itoa(i) + `","Image":"img","State":"running","Labels":{"com.docker.compose.project":"other` + strconv.Itoa(i) + `","com.docker.compose.service":"db"}}`)
+			}
+			list.WriteString(`,{"Id":"k2","Image":"img","State":"running","Labels":{"com.docker.compose.project":"shop","com.docker.compose.service":"db"}}]`)
+			listBody := list.String()
+			node := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == nodeproto.HelloPath:
+					io.WriteString(w, `{"protocol":1,"node_id":"n2"}`) //nolint:errcheck // The agent's decode determines the result.
+				case r.URL.Path == "/v1.44/containers/json":
+					io.WriteString(w, listBody) //nolint:errcheck // The agent's decode determines the result.
+				case r.URL.Path == "/v1.44/containers/k2/json":
+					select {
+					case <-time.After(400 * time.Millisecond):
+						io.WriteString(w, `{"Id":"k2","State":{}}`) //nolint:errcheck // The agent's decode determines the result.
+					case <-r.Context().Done():
+					}
+				case strings.HasPrefix(r.URL.Path, "/v1.44/containers/"):
+					select {
+					case <-time.After(400 * time.Millisecond):
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusForbidden)
+						io.WriteString(w, `{"fault":"scope"}`) //nolint:errcheck // The agent's decode determines the result.
+					case <-r.Context().Done():
+					}
+				default:
+					http.Error(w, "{}", http.StatusInternalServerError)
+				}
+			})
+			d := appsCluster()
+			e := d.engine()
+			l := newPipeListener()
+			serveOn(t, l, node)
+			remote := newRemoteHost(Remote{NodeID: "n2", Token: []byte("token")}, l.connect)
+			t.Cleanup(remote.http.CloseIdleConnections)
+			e.Hosts().remotes = map[string]*daemon{"n2": remote}
+
+			// 17 candidates * 400ms would take 6.8s serially (> 2s half-budget of 4s caller deadline),
+			// but with inspectWorkers (8) in parallel it finishes in ~1.2s and returns shop/k2.
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			apps, err := e.Apps(ctx)
+			if err != nil {
+				t.Fatalf("Apps: %v", err)
+			}
+			got := appsReplicas(apps)
+			if got["shop/k2"] != "api2 none 0" {
+				t.Fatalf("shop/k2 = %q, want %q (all %v)", got["shop/k2"], "api2 none 0", got)
+			}
+		})
 	})
 }
