@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"kedgr/internal/api"
@@ -1440,4 +1441,84 @@ func TestRetainedComposeCleanupDeletesOnlyPlannedVolumesNotExtraProjectVolume(t 
 	if got, err := c.Store.RetainedData(ctx, "db"); err != nil || len(got) != 0 {
 		t.Fatalf("RetainedData after cleanup = %+v, err=%v, want empty", got, err)
 	}
+}
+
+func TestRetainedVolumePersistent409FailsAndKeepsRow(t *testing.T) {
+	t.Run("retained compose volume", func(t *testing.T) {
+		ctx := context.Background()
+		c, _, hs := newRetainedCluster(t)
+		hs.projectVolumes = map[string]map[string][]string{"b": {"shop-test-db": {"shop-test-db_data"}}}
+		hs.volumes = map[string]map[string]string{"b": {"shop-test-db_data": "yes"}}
+		hs.volumeLabels = map[string]map[string]map[string]string{"b": {
+			"shop-test-db_data": {"com.docker.compose.project": "shop-test-db"},
+		}}
+		seedComposeRelease(t, c.Store, placedCompose(onServer("b")))
+		if rm := runRemoveReq(t, c, "t51-cmp-keep", "db", false); rm.State != "succeeded" {
+			t.Fatalf("keep-remove db: state=%s err=%q", rm.State, rm.Err)
+		}
+		hb, err := hs.Host(ctx, "b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rhb := hb.(*retainedHost)
+		rhb.removeVolErr = &engine.StatusError{Code: http.StatusConflict}
+
+		const wantErr = "volume shop-test-db_data on b is in use; stop what uses it and run the removal again"
+		var op state.Operation
+		synctest.Test(t, func(t *testing.T) {
+			op = runRemoveReq(t, c, "t51-cmp-409", "db", true)
+		})
+		if op.State != "failed" || op.Err != wantErr {
+			t.Fatalf("persistent 409: state=%s err=%q, want failed %q", op.State, op.Err, wantErr)
+		}
+		if !PublicMessage(op.Err) {
+			t.Fatalf("PublicMessage(%q) = false, want true", op.Err)
+		}
+		if hasStep(steps(t, c.Store, op.ID), "removed volume shop-test-db_data") {
+			t.Fatal("reported removed volume shop-test-db_data despite persistent 409")
+		}
+		wantRow := []state.RetainedData{{App: "db", Volume: "shop-test-db_data", Server: "b", Kind: "compose", Project: "shop-test-db"}}
+		if got, err := c.Store.RetainedData(ctx, "db"); err != nil || !reflect.DeepEqual(got, wantRow) {
+			t.Fatalf("RetainedData after persistent 409 = %+v, err=%v, want %+v", got, err, wantRow)
+		}
+
+		rhb.removeVolErr = nil
+		if op := runRemoveReq(t, c, "t51-cmp-ok", "db", true); op.State != "succeeded" {
+			t.Fatalf("retry after 409 clears: state=%s err=%q", op.State, op.Err)
+		}
+		if got, err := c.Store.RetainedData(ctx, "db"); err != nil || len(got) != 0 {
+			t.Fatalf("RetainedData after retry = %+v, err=%v, want empty", got, err)
+		}
+	})
+
+	t.Run("retained image volume", func(t *testing.T) {
+		ctx := context.Background()
+		c, _, hs := newRetainedCluster(t)
+		hs.volumes = map[string]map[string]string{"b": {"proj-test_data": "yes"}}
+		if st, opErr, planErr := deployPlaced(t, c, "t51-img-dep", placedManifest(onServer("b"), true, "data:/data")); planErr != nil || st != "succeeded" {
+			t.Fatalf("deploy web: plan=%v state=%s err=%q", planErr, st, opErr)
+		}
+		if rm := runRemoveReq(t, c, "t51-img-keep", "web", false); rm.State != "succeeded" {
+			t.Fatalf("keep-remove web: state=%s err=%q", rm.State, rm.Err)
+		}
+		hb, err := hs.Host(ctx, "b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rhb := hb.(*retainedHost)
+		rhb.removeVolErr = &engine.StatusError{Code: http.StatusConflict}
+
+		const wantErr = "volume proj-test_data on b is in use; stop what uses it and run the removal again"
+		var op state.Operation
+		synctest.Test(t, func(t *testing.T) {
+			op = runRemoveReq(t, c, "t51-img-409", "web", true)
+		})
+		if op.State != "failed" || op.Err != wantErr {
+			t.Fatalf("persistent 409 image: state=%s err=%q, want failed %q", op.State, op.Err, wantErr)
+		}
+		wantRow := []state.RetainedData{{App: "web", Volume: "proj-test_data", Server: "b", Kind: "image"}}
+		if got, err := c.Store.RetainedData(ctx, "web"); err != nil || !reflect.DeepEqual(got, wantRow) {
+			t.Fatalf("RetainedData after persistent 409 = %+v, err=%v, want %+v", got, err, wantRow)
+		}
+	})
 }

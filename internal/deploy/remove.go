@@ -23,11 +23,21 @@ import (
 // retainedVolumeMessage is the public refusal text when retained-volume cleanup cannot reach a recorded server.
 var retainedVolumeMessage = regexp.MustCompile(`^retained volume [a-zA-Z0-9][a-zA-Z0-9_.-]{0,127} remains on server [A-Za-z0-9][A-Za-z0-9._-]{0,252} and could not be reached$`)
 
+// retainedVolumeInUseMessage is the public refusal text when a planned owned retained volume stays in use (409).
+var retainedVolumeInUseMessage = regexp.MustCompile(`^volume [a-zA-Z0-9][a-zA-Z0-9_.-]{0,127} on [A-Za-z0-9][A-Za-z0-9._-]{0,252} is in use; stop what uses it and run the removal again$`)
+
 func refuseRetainedVolume(volume, server string) error {
 	if !dockername.Valid(volume) || !resolvedServer.MatchString(server) {
 		return errRemoveVolume
 	}
 	return Refusal("retained volume " + volume + " remains on server " + server + " and could not be reached")
+}
+
+func refuseVolumeInUse(volume, server string) error {
+	if !dockername.Valid(volume) || !resolvedServer.MatchString(server) {
+		return errRemoveVolume
+	}
+	return Refusal("volume " + volume + " on " + server + " is in use; stop what uses it and run the removal again")
 }
 
 func keptUnownedVolumeText(name, server string) string {
@@ -995,6 +1005,7 @@ func (c *Controller) removeApp(ctx context.Context, opID string, req Request, r 
 // clears each row only once that volume's removal is confirmed on its recorded server.
 func (c *Controller) removeRetainedVolumes(ctx context.Context, opID string, req Request, r *removal, step func(string)) state.Outcome {
 	var kept, cleared []state.RetainedData
+	var inUseErr error
 	cleared = append(cleared, r.absentVolumes...)
 	var imageClaims []state.Claim
 	for _, row := range r.absentVolumes {
@@ -1016,6 +1027,9 @@ func (c *Controller) removeRetainedVolumes(ctx context.Context, opID string, req
 			imageClaims = append(imageClaims, state.Claim{Kind: state.ClaimVolume, Name: row.Volume})
 		} else {
 			kept = append(kept, row)
+			if inUseErr == nil {
+				inUseErr = refuseVolumeInUse(row.Volume, row.Server)
+			}
 		}
 	}
 	if len(imageClaims) > 0 {
@@ -1033,6 +1047,9 @@ func (c *Controller) removeRetainedVolumes(ctx context.Context, opID string, req
 				c.settle(ctx, []state.Claim{{Kind: state.ClaimVolume, Name: row.Volume}})
 			} else {
 				kept = append(kept, row)
+				if inUseErr == nil {
+					inUseErr = refuseVolumeInUse(row.Volume, row.Server)
+				}
 			}
 		}
 		for _, row := range target.unownedRows {
@@ -1042,6 +1059,9 @@ func (c *Controller) removeRetainedVolumes(ctx context.Context, opID string, req
 	}
 	if err := c.Store.ForgetAppRetaining(ctx, opID, req.App, kept, cleared); err != nil {
 		return state.Outcome{State: "failed", Err: string(errRemoveState)}
+	}
+	if inUseErr != nil {
+		return removeFailure(inUseErr, errRemoveVolume)
 	}
 	return state.Outcome{State: "succeeded"}
 }
