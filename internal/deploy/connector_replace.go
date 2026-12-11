@@ -50,7 +50,7 @@ func (c *Controller) planConnectorReplacement(ctx context.Context, req Request) 
 func (c *Controller) replaceConnectorRole(ctx context.Context, opID string, prior state.Intent) error {
 	// Removal has its own ordinal; the ordinary create keeps its role ordinal for verification and compensation.
 	i := state.Intent{Ordinal: 8000 + prior.Ordinal, Kind: connectorRemoveKind, Role: prior.Role, Name: prior.Name, ServiceID: prior.ServiceID, Generation: prior.Generation, Before: prior.Before, Desired: json.RawMessage(`{}`)}
-	if err := c.Store.RecordIntent(ctx, opID, i); err != nil {
+	if err := c.cross(ctx, opID, i, reasonConnectorReplace); err != nil {
 		return beforeServiceMutation{err}
 	}
 	return c.finishConnectorReplacement(ctx, opID, i)

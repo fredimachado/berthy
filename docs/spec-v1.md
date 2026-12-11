@@ -616,6 +616,7 @@ A new version can fail to start for reasons only its own output explains: a miss
 | Running a pre-deploy command (a `run` step or a `backup` step) | Accepted. The command's container is stopped, then the deploy ends `failed`. |
 | Running a migration (its `version` and `apply` commands, and the `version` that follows) | Refused: `a migration is running`. The schema may be half changed. The refusal lasts for as long as the migration runs. It is not a point of no return: once the migration is over, a cancel is accepted again. |
 | Waiting for the new version to become healthy, and the checks that follow it | Accepted. The previous version is restored as for a failed rollout. The deploy ends `rolled_back` when a service of the app was updated, and `failed` when the deploy only created services. A migration that already ran stays applied, as it does for a failed rollout, and its schema states stay recorded. |
+| Connector mode replacement, from the removal intent recorded before deleting the old service | Refused: `the connector is being replaced`. The removal cannot be undone by restoring the old service. |
 | After the new version is verified (the point of no return, recorded with the barrier step that records the release), while it publishes routes and runs post-deploy commands | Refused: `the deploy already switched traffic`. The deploy is done in every way that matters. |
 
 Other kinds:

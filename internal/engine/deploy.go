@@ -462,12 +462,13 @@ func (e *daemon) InspectImage(ctx context.Context, ref string) (Image, error) {
 	}
 	return image, err
 }
+
+// ServiceTasks reads the unfiltered manager list: Docker resolves a service filter before listing and refuses one
+// whose service was deleted, even while that service still has nonterminal tasks. Selection below uses the exact ID.
 func (e *manager) ServiceTasks(ctx context.Context, serviceID string) ([]ServiceTask, error) {
 	if _, err := pathID(serviceID); err != nil {
 		return nil, err
 	}
-	f, _ := json.Marshal(map[string][]string{"service": {serviceID}}) //nolint:errcheck // A map of strings always marshals successfully.
-	q := url.Values{"filters": {string(f)}}
 	var all []struct {
 		ID, ServiceID, NodeID, DesiredState string
 		Slot                                uint64
@@ -484,11 +485,14 @@ func (e *manager) ServiceTasks(ctx context.Context, serviceID string) ([]Service
 			}
 		}
 	}
-	if err := e.jsonRequest(ctx, "GET", "/tasks?"+q.Encode(), nil, nil, &all); err != nil {
+	if err := e.jsonRequest(ctx, "GET", "/tasks", nil, nil, &all); err != nil {
 		return nil, err
 	}
 	out := make([]ServiceTask, 0, len(all))
 	for _, t := range all {
+		if _, err := pathID(t.ServiceID); err != nil {
+			return nil, fmt.Errorf("invalid Docker response")
+		}
 		var spec struct {
 			ContainerSpec struct {
 				Labels map[string]string

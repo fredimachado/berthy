@@ -2243,6 +2243,7 @@ The operation id of the one that holds the lock is in `kedgr lock status`. `canc
 | Running a pre-deploy command | Stops the command's container, then stops. The deploy ends `failed`. |
 | Running a migration | Refused: `a migration is running`. The schema may be half changed. Try again when the migration is over. |
 | Waiting for the new version to become healthy | Puts the previous version back, as a failed rollout does. The deploy ends `rolled_back`. A migration that already ran stays applied. |
+| Rolling back a connector between fixed replicas and `every_server`, after replacement begins | Refused: `the connector is being replaced`. The old service is being removed and recreated. |
 | After traffic switched (publishing routes, post-deploy commands) | Refused: `the deploy already switched traffic`. The deploy is done in every way that matters. |
 
 Every operation has one **point of no return**. Before it, a cancel wins; after it, the cancel is refused with the reason, and nothing changes. Kedgr records the point with the operation, so the answer never depends on timing: if a cancel and the point meet, one of them comes first and the other sees it.

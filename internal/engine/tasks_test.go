@@ -38,7 +38,7 @@ const cannedRollingUpdate = `[
 func tasksEngine(t *testing.T, body string) *testDocker {
 	t.Helper()
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1.44/tasks" || !strings.Contains(r.URL.Query().Get("filters"), `"svc1"`) {
+		if r.URL.Path != "/v1.44/tasks" || r.URL.RawQuery != "" {
 			t.Errorf("request %s?%s", r.URL.Path, r.URL.RawQuery)
 		}
 		fmt.Fprint(w, body)

@@ -23,6 +23,7 @@ import (
 //
 //	deploy, rollback   the step that records the verified release, just before the routes are published and the post-deploy
 //	                   commands run. A Compose deploy: the step that journals the file it is about to bring up.
+//	                   A connector mode change: the removal intent, before deleting the old service.
 //	run                none. A run can be cancelled until it has ended.
 //	any other kind     they cannot be cancelled (restore, remove, destroy, exec, restart, scale, prune, ingress).
 //
@@ -53,8 +54,9 @@ const (
 	reasonNotRunning = "the operation is not running on this agent"
 	// reasonSwitched is recorded with the barrier of a deploy: from then on the release is verified, and the routes and the
 	// post-deploy commands follow.
-	reasonSwitched = "the deploy already switched traffic"
-	reasonCompose  = "the Compose project is being changed"
+	reasonSwitched         = "the deploy already switched traffic"
+	reasonCompose          = "the Compose project is being changed"
+	reasonConnectorReplace = "the connector is being replaced"
 )
 
 // opRun is the cancel state of one running operation. Every field is guarded by mu.

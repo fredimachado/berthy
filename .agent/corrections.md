@@ -449,3 +449,21 @@
 - Proven: The pre-change tests and mutations that make zero terminal, check health before drain, or restore initial-count refusal fail. The matrix covers create, update and final verification; the entry test covers restart with zero or missing initial counts.
 - Existing violations: separate global health/drain completion in rollout, restart and final verification replaced; replicated waits unchanged, no baseline.
 - Follow-up: none.
+
+## 2026-12-11: List remaining tasks without resolving a deleted service
+
+- Rule: In the manager's ServiceTasks request, list tasks without a service filter and select the exact ServiceID locally, because Docker cannot resolve that filter after deletion while assigned tasks can remain.
+- Level: 2. The real manager client is exercised against a Docker socket fake that returns 404 for service-filtered queries after deletion.
+- Enforced by: TestConnectorRemovalRecoversThroughUnfilteredTasks in internal/deploy/connector_removal_test.go and the existing engine task-list contract fixtures.
+- Proven: Original code and the service-filter mutation leave recovery stuck with two filtered 404 responses. Successful unfiltered observations keep the binding after failed, null, or missing-service-ID lists, wait through assigned/desired-remove, ignore an active task with a prefixed but different service ID, and let recovery and a fresh apply complete.
+- Existing violations: 1 shared production request site fixed, 0 baselined. All callers use that exact-ID selection, including post-delete waits.
+- Follow-up: none.
+
+## 2026-12-11: Seal connector replacement before deletion
+
+- Rule: In a connector mode change, journal removal through c.cross before issuing DeleteService, because a rollback cannot restore the deleted service after accepting a cancel.
+- Level: 2. c.cross serializes cancellation with the durable NoReturn intent; the operation-entry test checks both sides of that boundary.
+- Enforced by: TestConnectorRollbackCancellationAroundRemoval in internal/deploy/connector_removal_test.go.
+- Proven: Original code and the cross-after-delete mutation accept cancellation at the delete boundary. The fixed test preserves the old connector after an earlier accepted cancel and refuses the later cancel with a fixed public reason.
+- Existing violations: 1 shared replacement removal site fixed, 0 baselined.
+- Follow-up: none.
