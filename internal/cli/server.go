@@ -191,7 +191,7 @@ func printServerMutationHelp(out io.Writer, action string) {
 
 func runServerMutation(args []string, out, errout io.Writer) (code int) {
 	var env, project, dir, timeoutRaw string
-	var dryRun, asJSON, help, timeoutGiven, projectGiven bool
+	var dryRun, asJSON, help, envGiven, timeoutGiven, projectGiven bool
 	var positional []string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -216,7 +216,7 @@ func runServerMutation(args []string, out, errout io.Writer) (code int) {
 			}
 			switch arg {
 			case "-e":
-				env = args[i]
+				env, envGiven = args[i], true
 			case "--project":
 				project, projectGiven = args[i], true
 			case "--manifest-dir":
@@ -266,7 +266,7 @@ func runServerMutation(args []string, out, errout io.Writer) (code int) {
 		}
 		timeout = d
 	}
-	if env == "" {
+	if !envGiven {
 		env = strings.TrimSpace(os.Getenv("KEDGR_ENV"))
 	}
 	if !scope.ValidEnvironment(env) {

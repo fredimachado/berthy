@@ -114,6 +114,41 @@ func TestServerOpUsageFirst(t *testing.T) {
 	}
 }
 
+func TestServerOpEmptyEnvFlagRefusedEvenWithKEDGRENV(t *testing.T) {
+	mdir := writeServerOpClusterManifest(t)
+	t.Setenv("KEDGR_ENV", "prod")
+
+	saved := newSetupRunner
+	t.Cleanup(func() { newSetupRunner = saved })
+	var sshCalls int
+	r := &fakeServerCLIRunner{
+		target:   "ops@s1",
+		opResult: setup.Result{Stdout: []byte("activated api2\n")},
+	}
+	newSetupRunner = func(host string, local bool) (setup.Runner, error) {
+		sshCalls++
+		return r, nil
+	}
+
+	for _, action := range []string{"drain", "activate", "remove"} {
+		var out, errs bytes.Buffer
+		code := Run([]string{"server", action, "api2", "-e", "", "--manifest-dir", mdir}, &out, &errs)
+		if code != 2 || out.Len() != 0 || !strings.Contains(errs.String(), "usage: kedgr server <list|drain|activate|remove>") {
+			t.Fatalf("%s -e '': code=%d out=%q err=%q, want exit 2 usage", action, code, out.String(), errs.String())
+		}
+	}
+	if sshCalls != 0 {
+		t.Fatalf("explicit empty -e opened %d SSH runners, want 0", sshCalls)
+	}
+
+	// Omitting -e still falls back to KEDGR_ENV.
+	var out, errs bytes.Buffer
+	code := Run([]string{"server", "activate", "api2", "--manifest-dir", mdir}, &out, &errs)
+	if code != 0 || errs.Len() != 0 || out.String() != "activated api2\n" || sshCalls != 1 {
+		t.Fatalf("omitted -e with KEDGR_ENV=prod: code=%d out=%q err=%q sshCalls=%d", code, out.String(), errs.String(), sshCalls)
+	}
+}
+
 func TestServerDrainActivateRemoveEndToEnd(t *testing.T) {
 	mdir := writeServerOpClusterManifest(t)
 
