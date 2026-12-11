@@ -395,10 +395,7 @@ func (c *Controller) planRetainedCleanup(ctx context.Context, r *removal, retain
 	r.volumeServers = map[string]string{}
 	resolveHost := func(row state.RetainedData) (Host, bool, error) {
 		if c.hosts() == nil {
-			if c.engine() == nil {
-				return nil, false, refuseRetainedVolume(row.Volume, row.Server)
-			}
-			return c.agentHostOr(), false, nil
+			return nil, false, refuseRetainedVolume(row.Volume, row.Server)
 		}
 		h, err := c.hosts().Host(ctx, row.Server)
 		if err != nil {
