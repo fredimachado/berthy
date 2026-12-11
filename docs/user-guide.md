@@ -403,7 +403,7 @@ agents keep their version: run kedgr setup to upgrade one
 
 If this CLI is already the latest release, or is newer than it, nothing is installed. An agent keeps its version: use the newer CLI to run `kedgr setup` again to upgrade an agent.
 
-- `--check` reports whether a release is available and changes no file. For example, `kedgr update --check` can print `kedgr v2.2.0 is available; this CLI is v2.1.0`.
+- `--check` reports whether a release is available and changes no file. It also verifies the release's signed checksums and checks that it has a file for this platform, without downloading the binary. For example, `kedgr update --check` can print `kedgr v2.2.0 is available; this CLI is v2.1.0`.
 - `--version VERSION` chooses that release instead of the latest. Give the full version with its leading `v`, such as `v2.1.0`. It can choose an older release or a prerelease. If that exact version is already installed, nothing changes.
 - `--json` prints one indented object on stdout. On success it has `ok: true`, `status` (`updated`, `current`, `newer` or `available`), `current` and `version`. An update also includes `path` and `previous`. On failure it has `ok: false` and `error`; the message is also printed on stderr. Usage errors exit `2` with the message on stderr and nothing on stdout, so they print no JSON object.
 

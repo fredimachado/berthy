@@ -176,16 +176,16 @@ func Run(ctx context.Context, cfg Config, req Request) (Result, error) {
 		}
 	}
 
-	// 7. Check-only mode stops before fetching checksums or touching any file.
-	if req.Check {
-		return Result{Status: StatusAvailable, Current: cfg.Current, Version: resolved}, nil
-	}
-
-	// 8. Fetch and verify signed checksums for this platform's asset.
+	// 7. Fetch and verify signed checksums for this platform's asset.
 	asset := AssetName(cfg.OS, cfg.Arch)
 	wantDigest, err := verifiedAssetDigest(ctx, client, cfg, resolved, asset)
 	if err != nil {
 		return Result{}, err
+	}
+
+	// 8. Check-only mode stops after verifying signed checksums, without creating any file or downloading the binary.
+	if req.Check {
+		return Result{Status: StatusAvailable, Current: cfg.Current, Version: resolved}, nil
 	}
 
 	// 9. Create the staging temp file in the target's directory before downloading the binary.

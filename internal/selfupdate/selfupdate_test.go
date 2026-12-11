@@ -462,32 +462,131 @@ func TestCheckChangesNothing(t *testing.T) {
 	if bytesSHA256(prev) == bytesSHA256(served) {
 		t.Fatal("test fixture error: installed and served hashes match")
 	}
+	asset := AssetName(runtime.GOOS, runtime.GOARCH)
 
-	dir := t.TempDir()
-	target := installTestTarget(t, dir, targetName(), prev, 0o755)
-	beforeNames := dirNames(t, dir)
-	beforeHash := fileSHA256(t, target)
+	for _, tc := range []struct {
+		name     string
+		req      Request
+		wantReqs []string
+	}{
+		{"latest", Request{Check: true}, []string{"/latest", "/dl/v2.1.0/checksums.txt", "/dl/v2.1.0/checksums.txt.sig"}},
+		{"pinned", Request{Version: "v2.1.0", Check: true}, []string{"/dl/v2.1.0/checksums.txt", "/dl/v2.1.0/checksums.txt.sig"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			target := installTestTarget(t, dir, targetName(), prev, 0o755)
+			beforeNames := dirNames(t, dir)
+			beforeHash := fileSHA256(t, target)
 
-	site := selfupdatetest.NewSite(t)
-	site.Latest = "v2.1.0"
-	site.Publish("v2.1.0", AssetName(runtime.GOOS, runtime.GOARCH), served)
-	t.Setenv("KEDGR_SELFUPDATE_HELPER", "v2.1.0")
+			site := selfupdatetest.NewSite(t)
+			site.Latest = "v2.1.0"
+			site.Publish("v2.1.0", asset, served)
+			t.Setenv("KEDGR_SELFUPDATE_HELPER", "v2.1.0")
 
-	res, err := Run(context.Background(), baseConfig(site, target, "v2.0.0"), Request{Check: true})
-	if err != nil {
-		t.Fatalf("Run = %v", err)
+			res, err := Run(context.Background(), baseConfig(site, target, "v2.0.0"), tc.req)
+			if err != nil {
+				t.Fatalf("Run = %v", err)
+			}
+			if res.Status != StatusAvailable || res.Current != "v2.0.0" || res.Version != "v2.1.0" || res.Path != "" || res.Previous != "" {
+				t.Fatalf("Result = %+v", res)
+			}
+			if got := dirNames(t, dir); !slices.Equal(got, beforeNames) {
+				t.Fatalf("dir entries = %v, want %v", got, beforeNames)
+			}
+			if got := fileSHA256(t, target); got != beforeHash {
+				t.Fatalf("target hash changed: %s != %s", got, beforeHash)
+			}
+			if got := site.Requests(); !slices.Equal(got, tc.wantReqs) {
+				t.Fatalf("Requests() = %v, want %v", got, tc.wantReqs)
+			}
+			if slices.Contains(site.Requests(), "/dl/v2.1.0/"+asset) {
+				t.Fatalf("check downloaded asset: %v", site.Requests())
+			}
+		})
 	}
-	if res.Status != StatusAvailable || res.Current != "v2.0.0" || res.Version != "v2.1.0" || res.Path != "" || res.Previous != "" {
-		t.Fatalf("Result = %+v", res)
-	}
-	if got := dirNames(t, dir); !slices.Equal(got, beforeNames) {
-		t.Fatalf("dir entries = %v, want %v", got, beforeNames)
-	}
-	if got := fileSHA256(t, target); got != beforeHash {
-		t.Fatalf("target hash changed: %s != %s", got, beforeHash)
-	}
-	if got := site.Requests(); !slices.Equal(got, []string{"/latest"}) {
-		t.Fatalf("Requests() = %v, want [/latest]", got)
+}
+
+func TestCheckVerifiesRelease(t *testing.T) {
+	served := testBinaryBytes(t)
+	prev := []byte("previous kedgr binary")
+	asset := AssetName(runtime.GOOS, runtime.GOARCH)
+
+	t.Run("pinned missing release", func(t *testing.T) {
+		dir := t.TempDir()
+		target := installTestTarget(t, dir, targetName(), prev, 0o755)
+		beforeNames := dirNames(t, dir)
+		beforeHash := fileSHA256(t, target)
+
+		site := selfupdatetest.NewSite(t)
+		_, err := Run(context.Background(), baseConfig(site, target, "v2.0.0"), Request{Version: "v9.9.9", Check: true})
+		want := "downloading checksums.txt of release v9.9.9: HTTP 404"
+		if err == nil || err.Error() != want {
+			t.Fatalf("err = %v, want %q", err, want)
+		}
+		if got := dirNames(t, dir); !slices.Equal(got, beforeNames) {
+			t.Fatalf("dir entries = %v, want %v", got, beforeNames)
+		}
+		if got := fileSHA256(t, target); got != beforeHash {
+			t.Fatalf("target hash changed")
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		prepare func(site *selfupdatetest.Site)
+		want    string
+	}{
+		{
+			name: "missing signature",
+			prepare: func(site *selfupdatetest.Site) {
+				site.Publish("v2.1.0", asset, served)
+				delete(site.Files["v2.1.0"], "checksums.txt.sig")
+			},
+			want: "release v2.1.0 has no checksums.txt.sig, so it cannot be verified",
+		},
+		{
+			name: "bad signature",
+			prepare: func(site *selfupdatetest.Site) {
+				site.Publish("v2.1.0", asset, served)
+				site.Files["v2.1.0"]["checksums.txt"] = append(bytes.Clone(site.Files["v2.1.0"]["checksums.txt"]), []byte(strings.Repeat("a", 64)+"  extra\n")...)
+			},
+			want: "checksums.txt of release v2.1.0 is not signed by a release key this CLI knows: update to an earlier release first with --version, or install the release by hand",
+		},
+		{
+			name: "no entry for asset",
+			prepare: func(site *selfupdatetest.Site) {
+				site.Publish("v2.1.0", "kedgr-other-arch", served)
+			},
+			want: "release v2.1.0 has no file for " + runtime.GOOS + "/" + runtime.GOARCH,
+		},
+	} {
+		for _, pinned := range []bool{false, true} {
+			mode := "latest"
+			req := Request{Check: true}
+			if pinned {
+				mode = "pinned"
+				req.Version = "v2.1.0"
+			}
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				dir := t.TempDir()
+				target := installTestTarget(t, dir, targetName(), prev, 0o755)
+				beforeNames := dirNames(t, dir)
+				beforeHash := fileSHA256(t, target)
+
+				site := selfupdatetest.NewSite(t)
+				site.Latest = "v2.1.0"
+				tc.prepare(site)
+
+				_, err := Run(context.Background(), baseConfig(site, target, "v2.0.0"), req)
+				assertRefusal(t, err, tc.want)
+				if got := dirNames(t, dir); !slices.Equal(got, beforeNames) {
+					t.Fatalf("dir entries = %v, want %v", got, beforeNames)
+				}
+				if got := fileSHA256(t, target); got != beforeHash {
+					t.Fatalf("target hash changed")
+				}
+			})
+		}
 	}
 }
 

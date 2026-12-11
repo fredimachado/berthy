@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -140,11 +141,12 @@ func TestUpdateCheckAndCurrentOutput(t *testing.T) {
 		name, current string
 		args          []string
 		want          string
+		wantReqs      []string
 	}{
-		{"available", "v2.0.0", []string{"--check"}, "kedgr v2.1.0 is available; this CLI is v2.0.0\n"},
-		{"current latest", "v2.1.0", nil, "kedgr v2.1.0 is the latest release\n"},
-		{"current pinned", "v2.1.0", []string{"--version", "v2.1.0"}, "kedgr v2.1.0 is already installed\n"},
-		{"newer", "v2.2.0", nil, "kedgr v2.2.0 is newer than the latest release v2.1.0\n"},
+		{"available", "v2.0.0", []string{"--check"}, "kedgr v2.1.0 is available; this CLI is v2.0.0\n", []string{"/latest", "/dl/v2.1.0/checksums.txt", "/dl/v2.1.0/checksums.txt.sig"}},
+		{"current latest", "v2.1.0", nil, "kedgr v2.1.0 is the latest release\n", []string{"/latest"}},
+		{"current pinned", "v2.1.0", []string{"--version", "v2.1.0"}, "kedgr v2.1.0 is already installed\n", nil},
+		{"newer", "v2.2.0", nil, "kedgr v2.2.0 is newer than the latest release v2.1.0\n", []string{"/latest"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, site, binary := updateFixture(t)
@@ -161,10 +163,8 @@ func TestUpdateCheckAndCurrentOutput(t *testing.T) {
 			if !bytes.Equal(got, previousUpdateBinary(binary)) {
 				t.Fatal("target changed")
 			}
-			for _, req := range site.Requests() {
-				if req != "/latest" {
-					t.Fatalf("unexpected request %s", req)
-				}
+			if gotReqs := site.Requests(); !slices.Equal(gotReqs, tc.wantReqs) {
+				t.Fatalf("requests %v, want %v", gotReqs, tc.wantReqs)
 			}
 		})
 	}
