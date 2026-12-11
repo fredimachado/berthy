@@ -248,6 +248,20 @@ apps:
           retries: 3
 YML
 
+# Enable sudo I/O recording on all four servers (as in 44-setup-key-copy.sh) and send a control input
+# so step 4 proves every server's sudo I/O log actually captured relayed input.
+record_sudo() {
+  inside "$1" sh -ec 'printf "%s\n" "Defaults log_input" "Defaults log_output" "Defaults !compress_io" "Defaults iolog_dir=/var/log/sudo-io" > /etc/sudoers.d/topology-io && chmod 0440 /etc/sudoers.d/topology-io && visudo -cf /etc/sudoers.d/topology-io' </dev/null >/dev/null
+}
+stdin_control="kedgr-topology-control-$nonce"
+sudo_input_control() {
+  printf '%s' "$stdin_control" | ssh -o BatchMode=yes -T -- "ops@$1" "sudo -n sh -c 'cat >/dev/null'"
+}
+for box in "$pg_box" "$api1_box" "$api2_box" "$redis_box"; do
+  record_sudo "$box" || die "could not enable sudo I/O recording on $box"
+  sudo_input_control "$box" || die "could not send sudo input control to $box"
+done
+
 # Step 3: set up server by server, capturing every join token before each join (S35-22). T is never echoed.
 T=()
 "$BIN" setup -e "$ENVN" --server pg --binary "$BIN" --no-install-docker \
@@ -276,10 +290,15 @@ YML
 pass "cluster webhook alerts configured on pg"
 
 start_ps_sampler() {
-  local box=$1 outfile=$2 stopfile=$3
+  local box=$1 outfile=$2 okfile=$3 stopfile=$4
+  : >"$outfile"
+  rm -f "$okfile"
   (
     while [ ! -f "$stopfile" ]; do
-      inside "$box" ps -eo args </dev/null >>"$outfile" 2>/dev/null || :
+      if out=$(inside "$box" ps -eo args </dev/null 2>/dev/null) && [ -n "$out" ]; then
+        printf '%s\n' "$out" >>"$outfile"
+        printf 'ok\n' >>"$okfile"
+      fi
     done
   ) &
   ps_pids+=("$!")
@@ -303,8 +322,8 @@ for name in api1 api2 redis; do
   unset wtok mtok
 
   ps_stopfile="$private/ps-$name.stop"
-  start_ps_sampler "$pg_box" "$private/ps-$name-pg.log" "$ps_stopfile"
-  start_ps_sampler "$box" "$private/ps-$name-join.log" "$ps_stopfile"
+  start_ps_sampler "$pg_box" "$private/ps-$name-pg.log" "$private/ps-$name-pg.ok" "$ps_stopfile"
+  start_ps_sampler "$box" "$private/ps-$name-join.log" "$private/ps-$name-join.ok" "$ps_stopfile"
 
   out_code=0
   "$BIN" setup -e "$ENVN" --server "$name" --binary "$BIN" --no-install-docker \
@@ -314,6 +333,8 @@ for name in api1 api2 redis; do
     jq -r '.steps[]? | select(.status == "failed") | "\(.step): \(.detail)"' "$private/setup-$name.json" >&2
     die "setup --server $name failed (exit $out_code)"
   fi
+  [ -s "$private/ps-$name-pg.ok" ] || die "no successful ps -eo args sample captured on pg during $name setup"
+  [ -s "$private/ps-$name-join.ok" ] || die "no successful ps -eo args sample captured on $name during $name setup"
   expect_eq "setup --server $name reports ok" true "$(jq -r '.ok' "$private/setup-$name.json")"
   expect_eq "setup --server $name every step is ok or changed" true \
     "$(jq -r '(.steps | length > 0) and all(.steps[]; .status == "ok" or .status == "changed")' "$private/setup-$name.json")"
@@ -330,18 +351,36 @@ node_redis=$(inside "$redis_box" docker info --format '{{.Swarm.NodeID}}' </dev/
 
 gathered="$private/gathered.log"
 : >"$gathered"
-cat "$private"/setup-*.json "$private"/setup-*.stderr "$private"/ps-*.log >>"$gathered" 2>/dev/null || :
-for box in "$pg_box" "$api1_box" "$api2_box" "$redis_box"; do
-  inside "$box" journalctl -b --no-pager </dev/null >>"$gathered" 2>/dev/null || :
-  inside "$box" sh -c '
-    if [ -d /var/log/sudo-io ]; then
-      find /var/log/sudo-io -type f -exec cat {} + 2>/dev/null || true
-    fi
-    if [ -f /var/log/auth.log ]; then
-      cat /var/log/auth.log 2>/dev/null || true
-    fi
-  ' </dev/null >>"$gathered" 2>/dev/null || :
+for f in "$private/setup-pg.json" "$private/setup-pg.stderr" \
+  "$private/setup-pg-secret.json" "$private/setup-pg-secret.stderr" \
+  "$private/setup-pg-alerts.json" "$private/setup-pg-alerts.stderr"; do
+  cat -- "$f" >>"$gathered" || die "could not read captured CLI output $f"
 done
+for name in api1 api2 redis; do
+  for f in "$private/setup-$name.json" "$private/setup-$name.stderr" \
+    "$private/ps-$name-pg.log" "$private/ps-$name-join.log"; do
+    cat -- "$f" >>"$gathered" || die "could not read captured log $f"
+  done
+done
+for box in "$pg_box" "$api1_box" "$api2_box" "$redis_box"; do
+  inside "$box" journalctl -b --no-pager </dev/null >"$private/journal-$box.log" ||
+    die "could not read journalctl on $box"
+  [ -s "$private/journal-$box.log" ] || die "journalctl output on $box was empty"
+  cat -- "$private/journal-$box.log" >>"$gathered" || die "could not append journalctl from $box"
+
+  # sudo I/O recording was enabled above, so /var/log/sudo-io must exist, be readable and hold our control input.
+  inside "$box" sh -ec 'test -d /var/log/sudo-io && find /var/log/sudo-io -type f -exec cat -- {} +' </dev/null >"$private/sudo-io-$box.log" ||
+    die "could not read /var/log/sudo-io on $box"
+  grep -aFq -- "$stdin_control" "$private/sudo-io-$box.log" ||
+    die "sudo I/O recording on $box did not capture the control input"
+  cat -- "$private/sudo-io-$box.log" >>"$gathered" || die "could not append sudo-io from $box"
+
+  # /var/log/auth.log is optional on minimal Debian; fail if it exists and cannot be read.
+  inside "$box" sh -ec 'if [ -e /var/log/auth.log ]; then cat -- /var/log/auth.log; fi' </dev/null >"$private/auth-$box.log" ||
+    die "could not read existing /var/log/auth.log on $box"
+  cat -- "$private/auth-$box.log" >>"$gathered" || die "could not append auth.log from $box"
+done
+pass "gathered verified CLI output, ps samples, journalctl and sudo I/O logs from all four servers"
 
 # fixture-cluster opens the cluster SQLite store exclusively, so stop kedgr briefly to read the registered node tokens.
 inside "$pg_box" systemctl stop kedgr </dev/null || die "cannot stop agent to read node tokens"
@@ -357,15 +396,22 @@ inside "$pg_box" systemctl start kedgr </dev/null || die "cannot restart agent a
 wait_for "agent after reading node tokens" curl_local -fsS -o /dev/null "http://$ip_pg:7710/healthz" ||
   die "agent did not answer /healthz after reading node tokens"
 
-if grep -Fq -- "SWMTKN-1-" "$gathered"; then
-  fail "no gathered line contains SWMTKN-1-" "found SWMTKN-1- in gathered logs"
-else
+# Pass search patterns on stdin from printf so tokens never appear on grep's command line; only exit 1 (not found) passes.
+absent_in() {
+  local status=0
+  printf '%s\n' "$1" | grep -aFq -f - -- "$2" >/dev/null 2>&1 || status=$?
+  [ "$status" -eq 1 ]
+}
+
+if absent_in "SWMTKN-1-" "$gathered"; then
   pass "no gathered line contains SWMTKN-1-"
+else
+  fail "no gathered line contains SWMTKN-1-" "found SWMTKN-1- (or grep error) in gathered logs"
 fi
 
 join_leak=0
 for idx in "${!T[@]}"; do
-  if grep -Fq -- "${T[$idx]}" "$gathered"; then
+  if ! absent_in "${T[$idx]}" "$gathered"; then
     join_leak=$((join_leak + 1))
     fail "no gathered line contains captured join token #$idx" "captured join token #$idx appeared in gathered logs"
   fi
@@ -374,7 +420,7 @@ done
 
 node_leak=0
 for idx in "${!NODE_TOKENS[@]}"; do
-  if grep -Fq -- "${NODE_TOKENS[$idx]}" "$gathered"; then
+  if ! absent_in "${NODE_TOKENS[$idx]}" "$gathered"; then
     node_leak=$((node_leak + 1))
     fail "no gathered line contains node token #$idx" "node token #$idx appeared in gathered logs"
   fi
