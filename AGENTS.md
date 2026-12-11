@@ -14,7 +14,7 @@
 - Require the `CI result` check in branch protection; it includes all selected CI jobs.
 - CI runs the e2e smoke subset in two shards for relevant changes on ready
   (non-draft) pull requests and on every push to `main`.
-- The full suite runs in six shards nightly at 03:00 UTC on `main` and before
+- The full suite runs in seven shards nightly at 03:00 UTC on `main` and before
   a release. Add `full-e2e` to a ready pull request for a full run, or dispatch
   `ci.yml` with scope `full` (the default). Dispatch with `smoke` for smoke only.
 
@@ -169,7 +169,7 @@
   only after receiving the complete value. What the `cli_key` hand-over prints
   never reaches `failureText` or a step detail.
 - While `<key>.next` exists the key file may be stale. Code that takes a key off the server reads it with `state.ReadSettledKey`.
-- A file that holds a secret on the operator’s machine is written through `internal/keycopy`: pinned directories, checks on the opened handle, never replaced.
+- A file that holds a secret on the operatorÂ’s machine is written through `internal/keycopy`: pinned directories, checks on the opened handle, never replaced.
 - A repair copies a secret file aside with `O_EXCL` and syncs the copy before
   replacing the original atomically. The original stays in place until replacement.
 
