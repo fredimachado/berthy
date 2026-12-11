@@ -69,7 +69,11 @@ topology_cleanup() {
   [ -z "$pg_tagged" ] || d rmi "$pg_tag" >/dev/null 2>&1 || echo "could not remove the local tag $pg_tag" >&2
   [ -z "$redis_tagged" ] || d rmi "$redis_tag" >/dev/null 2>&1 || echo "could not remove the local tag $redis_tag" >&2
   [ -z "$alpine_tagged" ] || d rmi "$alpine_tag" >/dev/null 2>&1 || echo "could not remove the local tag $alpine_tag" >&2
-  [ -z "$cfd_tagged" ] || d rmi "$cfd_tag" >/dev/null 2>&1 || echo "could not remove the local tag $cfd_tag" >&2
+  if [ -n "$cfd_tagged" ]; then
+    if [ "$(d image inspect --format '{{index .Config.Labels "kedgr.e2e.ingress"}}' "$cfd_tag" 2>/dev/null)" = "$cfd_owner" ]; then
+      d rmi "$cfd_tag" >/dev/null 2>&1 || echo "could not remove the local tag $cfd_tag" >&2
+    fi
+  fi
   two_servers_cleanup "$rc"
 }
 trap topology_cleanup EXIT
@@ -87,18 +91,20 @@ wait_long() {
 }
 
 # Preload postgres, redis, alpine and fakecloudflared into the run's registry.
+# Ownership of each local tag is recorded only after d tag / d import creates it, so a pre-existing tag is never removed.
 push_local_image() {
-  local src=$1 dst=$2 existing
+  local src=$1 dst=$2 flag_var=$3 existing
   existing=$(complete_listing d image ls --filter "reference=$dst" --format '{{.Repository}}:{{.Tag}}') ||
     die "could not list local images for $dst"
   [ -z "$existing" ] || die "the local tag $dst already exists"
   d image inspect "$src" >/dev/null 2>&1 || die "source image $src is missing on the daemon"
   d tag "$src" "$dst" || die "could not tag $dst"
+  printf -v "$flag_var" yes
   d push -q "$dst" >/dev/null || die "could not push $dst"
 }
-pg_tagged=yes; push_local_image postgres:17-alpine "$pg_tag"
-redis_tagged=yes; push_local_image redis:7-alpine "$redis_tag"
-alpine_tagged=yes; push_local_image alpine:3.20 "$alpine_tag"
+push_local_image postgres:17-alpine "$pg_tag" pg_tagged
+push_local_image redis:7-alpine "$redis_tag" redis_tagged
+push_local_image alpine:3.20 "$alpine_tag" alpine_tagged
 
 existing_cfd=$(complete_listing d image ls --filter "reference=$cfd_tag" --format '{{.Repository}}:{{.Tag}}') ||
   die "could not list local images for $cfd_tag"
@@ -106,10 +112,10 @@ existing_cfd=$(complete_listing d image ls --filter "reference=$cfd_tag" --forma
 mkdir -p "$private/cfd-stage/usr/local/bin" || die "cannot stage fakecloudflared"
 install -m 755 "$CFD_BIN" "$private/cfd-stage/usr/local/bin/cloudflared" || die "cannot install fakecloudflared"
 tar -C "$private/cfd-stage" -cf "$private/connector.tar" usr/local/bin/cloudflared || die "cannot tar fakecloudflared"
-cfd_tagged=yes
 d import --change 'ENTRYPOINT ["cloudflared"]' \
   --change 'ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' \
   --change "LABEL kedgr.e2e.ingress=$cfd_owner" "$private/connector.tar" "$cfd_tag" >/dev/null || die "cannot import $cfd_tag"
+cfd_tagged=yes
 d push -q "$cfd_tag" >/dev/null || die "could not push $cfd_tag"
 cfd_pinned=$(d image inspect "$cfd_tag" | jq -er --arg prefix "$cfd_repo@sha256:" \
   '.[0].RepoDigests | map(select(startswith($prefix))) | select(length == 1) | .[0]') || die "cannot read digest for $cfd_tag"
