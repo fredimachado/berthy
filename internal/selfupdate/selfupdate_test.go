@@ -20,9 +20,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1222,5 +1224,116 @@ func TestDownloadErrorOmitsRedirectURL(t *testing.T) {
 		if _, err := Run(ctx, baseConfig(site, target, "v2.0.0"), Request{Version: "v2.1.0"}); !errors.Is(err, context.Canceled) {
 			t.Fatalf("fetchLimited with canceled ctx = %v, want context.Canceled", err)
 		}
+	})
+}
+
+type failingWriter struct {
+	err error
+}
+
+func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestDownloadWriteErrorKeepsLocalCause(t *testing.T) {
+	served := testBinaryBytes(t)
+	prev := []byte("previous kedgr binary")
+	asset := AssetName(runtime.GOOS, runtime.GOARCH)
+
+	t.Run("disk full keeps local write error", func(t *testing.T) {
+		dir := t.TempDir()
+		target := installTestTarget(t, dir, targetName(), prev, 0o755)
+		beforeHash := fileSHA256(t, target)
+
+		site := selfupdatetest.NewSite(t)
+		site.Latest = "v2.1.0"
+		site.Publish("v2.1.0", asset, served)
+		t.Setenv("KEDGR_SELFUPDATE_HELPER", "v2.1.0")
+
+		origWriter := stagingWriter
+		var stagedPath string
+		stagingWriter = func(f *os.File) io.Writer {
+			stagedPath = f.Name()
+			return failingWriter{err: &os.PathError{Op: "write", Path: f.Name(), Err: syscall.ENOSPC}}
+		}
+		t.Cleanup(func() { stagingWriter = origWriter })
+
+		_, err := Run(context.Background(), baseConfig(site, target, "v2.0.0"), Request{})
+		if err == nil {
+			t.Fatal("Run succeeded despite ENOSPC write failure")
+		}
+		if !errors.Is(err, syscall.ENOSPC) {
+			t.Fatalf("err = %q, want syscall.ENOSPC wrapped", err)
+		}
+		if !strings.Contains(err.Error(), stagedPath) || !strings.Contains(err.Error(), syscall.ENOSPC.Error()) {
+			t.Fatalf("err = %q, want staging path %q and %q", err, stagedPath, syscall.ENOSPC.Error())
+		}
+		if strings.Contains(err.Error(), "the response could not be used") {
+			t.Fatalf("err blamed site for local write error: %q", err)
+		}
+		if got := fileSHA256(t, target); got != beforeHash {
+			t.Fatalf("target hash changed")
+		}
+		assertNoUpdateLeftovers(t, dir, target)
+	})
+
+	t.Run("cut response body reports fixed cause", func(t *testing.T) {
+		site := selfupdatetest.NewSite(t)
+		site.Publish("v2.1.0", asset, served)
+		sums := bytes.Clone(site.Files["v2.1.0"]["checksums.txt"])
+		sig := bytes.Clone(site.Files["v2.1.0"]["checksums.txt.sig"])
+
+		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/latest":
+				w.Header().Set("Location", "/releases/tag/v2.1.0")
+				w.WriteHeader(http.StatusFound)
+			case "/dl/v2.1.0/checksums.txt":
+				_, _ = w.Write(sums)
+			case "/dl/v2.1.0/checksums.txt.sig":
+				_, _ = w.Write(sig)
+			case "/dl/v2.1.0/" + asset:
+				w.Header().Set("Content-Length", strconv.Itoa(len(served)))
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(served[:min(1024, len(served)/2)])
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				panic(http.ErrAbortHandler)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer front.Close()
+
+		dir := t.TempDir()
+		target := installTestTarget(t, dir, targetName(), prev, 0o755)
+		beforeHash := fileSHA256(t, target)
+
+		cfg := Config{
+			Current:    "v2.0.0",
+			OS:         runtime.GOOS,
+			Arch:       runtime.GOARCH,
+			Executable: target,
+			Base:       front.URL + "/dl",
+			LatestURL:  front.URL + "/latest",
+			Keys:       selfupdatetest.Keys(),
+			Client:     front.Client(),
+		}
+
+		_, err := Run(context.Background(), cfg, Request{})
+		if err == nil {
+			t.Fatal("Run succeeded despite aborted response body")
+		}
+		prefix := "downloading " + asset + " of release v2.1.0: "
+		cause, ok := strings.CutPrefix(err.Error(), prefix)
+		if !ok {
+			t.Fatalf("err = %q, want prefix %q", err, prefix)
+		}
+		if cause != "the response could not be used" && cause != "the connection failed" {
+			t.Fatalf("err = %q, want fixed cause after prefix", err)
+		}
+		if got := fileSHA256(t, target); got != beforeHash {
+			t.Fatalf("target hash changed")
+		}
+		assertNoUpdateLeftovers(t, dir, target)
 	})
 }

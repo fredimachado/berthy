@@ -81,6 +81,8 @@ var (
 	rename = fsretry.Rename
 	// maxDownloadBytes bounds the downloaded release binary; tests lower it to exercise the limit.
 	maxDownloadBytes int64 = 512 << 20
+	// stagingWriter wraps the staging file for download writes; tests replace it to simulate a write failure.
+	stagingWriter = func(f *os.File) io.Writer { return f }
 )
 
 // ParseVersion returns s and true when s starts with "v" and is a valid semantic release version.
@@ -204,7 +206,7 @@ func Run(ctx context.Context, cfg Config, req Request) (Result, error) {
 	}()
 
 	// 10. Download the binary through SHA-256, verify digest, sync, close, and apply target mode.
-	if err := downloadAsset(ctx, client, cfg.Base, resolved, asset, wantDigest, tempFile); err != nil {
+	if err := downloadAsset(ctx, client, cfg.Base, resolved, asset, wantDigest, stagingWriter(tempFile)); err != nil {
 		return Result{}, err
 	}
 	if err := tempFile.Sync(); err != nil {
@@ -338,6 +340,22 @@ func httpErrorCause(ctx context.Context, err error) (cause error, unusable bool)
 	return errUnusableResp, true
 }
 
+type responseBodyReader struct {
+	ctx  context.Context
+	r    io.Reader
+	file string
+	ver  string
+}
+
+func (b responseBodyReader) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err == nil || errors.Is(err, io.EOF) {
+		return n, err
+	}
+	cause, _ := httpErrorCause(b.ctx, err)
+	return n, fmt.Errorf("downloading %s of release %s: %w", b.file, b.ver, cause)
+}
+
 func fetchLimited(ctx context.Context, client *http.Client, rawURL, file, ver string, limit int64, isSig bool) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -357,10 +375,10 @@ func fetchLimited(ctx context.Context, client *http.Client, rawURL, file, ver st
 		}
 		return nil, fmt.Errorf("downloading %s of release %s: HTTP %d", file, ver, resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	body := responseBodyReader{ctx: ctx, r: resp.Body, file: file, ver: ver}
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
 	if err != nil {
-		cause, _ := httpErrorCause(ctx, err)
-		return nil, fmt.Errorf("downloading %s of release %s: %w", file, ver, cause)
+		return nil, err
 	}
 	if int64(len(data)) > limit {
 		if isSig {
@@ -404,10 +422,10 @@ func downloadAsset(ctx context.Context, client *http.Client, base, ver, asset, w
 		return fmt.Errorf("downloading %s of release %s: HTTP %d", asset, ver, resp.StatusCode)
 	}
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(resp.Body, maxDownloadBytes+1))
+	body := responseBodyReader{ctx: ctx, r: resp.Body, file: asset, ver: ver}
+	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(body, maxDownloadBytes+1))
 	if err != nil {
-		cause, _ := httpErrorCause(ctx, err)
-		return fmt.Errorf("downloading %s of release %s: %w", asset, ver, cause)
+		return err
 	}
 	if n > maxDownloadBytes || hex.EncodeToString(h.Sum(nil)) != wantDigest {
 		return &Refusal{Text: fmt.Sprintf("the downloaded %s does not match the signed checksum of release %s", asset, ver)}
