@@ -8,10 +8,11 @@ import (
 	"strings"
 
 	"kedgr/internal/api"
+	"kedgr/internal/keywrap"
 )
 
 // ClusterSecretEnd terminates the private writer's input. A credential cannot contain NUL.
-const ClusterSecretEnd = "\x00"
+const ClusterSecretEnd = keywrap.SecretEnd
 
 // PreviewClusterSecret checks the server and records the maintenance command without sending it.
 func (s *Session) PreviewClusterSecret(ctx context.Context, name string) error {
