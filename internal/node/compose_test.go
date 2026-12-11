@@ -102,6 +102,23 @@ type composeCall struct {
 	AuthMode     fs.FileMode `json:"auth_mode"`
 }
 
+// sameComposeDir reports whether got and want name the same directory under a Compose root. It resolves symlinks in
+// their parent directories so a root under a symlinked parent (such as macOS's /var -> /private/var) matches the child
+// process's os.Getwd() even after a transient directory such as P.stage has been removed.
+func sameComposeDir(t *testing.T, got, want string) bool {
+	t.Helper()
+	got, want = filepath.Clean(got), filepath.Clean(want)
+	gotParent, err := filepath.EvalSymlinks(filepath.Dir(got))
+	if err != nil {
+		return false
+	}
+	wantParent, err := filepath.EvalSymlinks(filepath.Dir(want))
+	if err != nil {
+		t.Fatalf("resolve %s: %v", filepath.Dir(want), err)
+	}
+	return filepath.Join(gotParent, filepath.Base(got)) == filepath.Join(wantParent, filepath.Base(want))
+}
+
 // composeHandler is a node whose Compose CLI is the helper and whose Compose root is root.
 func composeHandler(t *testing.T, docker *fakeDocker, root string) http.Handler {
 	t.Helper()
@@ -274,7 +291,11 @@ func TestComposeWithoutTheCLIIs503(t *testing.T) {
 // then refuses a container of that project. A failed one keeps it. restart and ps run in it, and answer "not deployed"
 // without it (4d).
 func TestComposeDirsAndOwnership(t *testing.T) {
-	root := t.TempDir()
+	checkComposeDirsAndOwnership(t, t.TempDir())
+}
+
+func checkComposeDirsAndOwnership(t *testing.T, root string) {
+	t.Helper()
 	docker := newFakeDocker(t)
 	const container = "c0ffee0000000000000000000000000000000000000000000000000000000001"
 	docker.addContainer(container, map[string]string{"com.docker.compose.project": "shop"})
@@ -309,7 +330,7 @@ func TestComposeDirsAndOwnership(t *testing.T) {
 			t.Errorf("%s before up: %+v, want not deployed", kind, r)
 		}
 	}
-	if c := call(run(nodeproto.ComposeCommand{Kind: "config"}, "s.txt")); c.Dir != stage || !slices.Equal(c.Files, []string{".env", "compose.yaml", "s.txt"}) {
+	if c := call(run(nodeproto.ComposeCommand{Kind: "config"}, "s.txt")); !sameComposeDir(t, c.Dir, stage) || !slices.Equal(c.Files, []string{".env", "compose.yaml", "s.txt"}) {
 		t.Errorf("config ran in %s with %q, want the stage directory with the request's files", c.Dir, c.Files)
 	}
 	if exists(dir) || owned() != http.StatusForbidden {
@@ -335,7 +356,7 @@ func TestComposeDirsAndOwnership(t *testing.T) {
 	if entries, _ := os.ReadDir(root); len(entries) != 1 { //nolint:errcheck // The listing is what the test reads.
 		t.Errorf("the root after hash holds %v, want the call log only", entries)
 	}
-	if c := call(run(nodeproto.ComposeCommand{Kind: "up", Mode: "replace"}, "s.txt", "fail-down")); c.Dir != dir || !slices.Equal(c.Files, []string{".env", "compose.yaml", "fail-down", "s.txt"}) {
+	if c := call(run(nodeproto.ComposeCommand{Kind: "up", Mode: "replace"}, "s.txt", "fail-down")); !sameComposeDir(t, c.Dir, dir) || !slices.Equal(c.Files, []string{".env", "compose.yaml", "fail-down", "s.txt"}) {
 		t.Errorf("up ran in %s with %q, want the project's directory with the request's files", c.Dir, c.Files)
 	}
 	if info, err := os.Stat(dir); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0700 {
@@ -345,7 +366,7 @@ func TestComposeDirsAndOwnership(t *testing.T) {
 		t.Fatal("the deployed project's container is not Kedgr's")
 	}
 	for _, kind := range []string{"restart", "ps"} {
-		if c := call(run(nodeproto.ComposeCommand{Kind: kind})); c.Dir != dir {
+		if c := call(run(nodeproto.ComposeCommand{Kind: kind})); !sameComposeDir(t, c.Dir, dir) {
 			t.Errorf("%s ran in %s, want the project's directory", kind, c.Dir)
 		}
 	}

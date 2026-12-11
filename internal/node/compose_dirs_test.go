@@ -266,7 +266,11 @@ func TestComposeRefusesAProjectEntryThatIsNotADirectory(t *testing.T) {
 // nothing: the project is Kedgr's afterwards and a restart runs in it. It replaces a previous directory whole (4d review
 // F7, r2 F14).
 func TestComposeInstallMakesTheProjectRestartable(t *testing.T) {
-	root := t.TempDir()
+	checkComposeInstallMakesTheProjectRestartable(t, t.TempDir())
+}
+
+func checkComposeInstallMakesTheProjectRestartable(t *testing.T, root string) {
+	t.Helper()
 	docker := newFakeDocker(t)
 	const container = "c0ffee0000000000000000000000000000000000000000000000000000000001"
 	docker.addContainer(container, map[string]string{"com.docker.compose.project": "shop"})
@@ -301,7 +305,7 @@ func TestComposeInstallMakesTheProjectRestartable(t *testing.T) {
 	}
 	code, result, body := runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: nodeproto.ComposeCommand{Kind: "restart"}, Files: composeFiles()})
 	var c composeCall
-	if code != http.StatusOK || result.Exit != 0 || json.Unmarshal(result.Stdout, &c) != nil || c.Dir != dir {
+	if code != http.StatusOK || result.Exit != 0 || json.Unmarshal(result.Stdout, &c) != nil || !sameComposeDir(t, c.Dir, dir) {
 		t.Fatalf("restart after install: %d %s, want a run in the project's directory", code, body)
 	}
 }
@@ -584,4 +588,58 @@ func TestComposeInstallChecksTheFilesItKeeps(t *testing.T) {
 	if files, owned := projectState(t, h, root); !slices.Equal(files, want) || owned != http.StatusOK {
 		t.Errorf("after the rejected installs the project holds %q, owned %d; want %q, still Kedgr's", files, owned, want)
 	}
+}
+
+// A Compose root sitting under a symlinked parent (such as macOS's /var -> /private/var or an operator-symlinked parent
+// directory on Linux) works for staging, commit, ownership, restart, ps, down, and install, while a symlink at a project's
+// own entry under that root is still refused.
+func TestComposeUnderSymlinkedRootParent(t *testing.T) {
+	base := t.TempDir()
+	realParent := filepath.Join(base, "real")
+	if err := os.Mkdir(realParent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	linkParent := filepath.Join(base, "link")
+	if err := os.Symlink(realParent, linkParent); err != nil {
+		t.Skipf("cannot make a symlink here: %v", err)
+	}
+	makeRoot := func(t *testing.T, name string) string {
+		t.Helper()
+		if err := os.Mkdir(filepath.Join(realParent, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(linkParent, name)
+	}
+	t.Run("dirs and ownership", func(t *testing.T) {
+		checkComposeDirsAndOwnership(t, makeRoot(t, "dirs"))
+	})
+	t.Run("install and restart", func(t *testing.T) {
+		checkComposeInstallMakesTheProjectRestartable(t, makeRoot(t, "install"))
+	})
+	t.Run("absent root", func(t *testing.T) {
+		root := filepath.Join(linkParent, "absent")
+		checkComposeInstallMakesTheProjectRestartable(t, root)
+	})
+	t.Run("symlinked project entry still refused", func(t *testing.T) {
+		root := makeRoot(t, "refuse")
+		target := filepath.Join(base, "foreign")
+		if err := writeDir(target, composeFiles()); err != nil {
+			t.Fatal(err)
+		}
+		if err := commit(target); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(root, "shop")); err != nil {
+			t.Fatal(err)
+		}
+		docker := newFakeDocker(t)
+		docker.addContainer(committedContainer, map[string]string{"com.docker.compose.project": "shop"})
+		h := composeHandler(t, docker, root)
+		if code, _, body := runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: nodeproto.ComposeCommand{Kind: "restart"}, Files: composeFiles()}); code != http.StatusInternalServerError {
+			t.Fatalf("restart on symlinked project under symlinked parent: %d %s, want 500", code, body)
+		}
+		if code := serve(h, http.MethodGet, "/v1.44/containers/"+committedContainer+"/json", authorized()).Code; code != http.StatusForbidden {
+			t.Fatalf("container of symlinked project under symlinked parent: %d, want 403", code)
+		}
+	})
 }
