@@ -28,7 +28,7 @@ type registerServerFake struct {
 
 func (f registerServerFake) Run(ctx context.Context, script string, stdin io.Reader) (Result, error) {
 	res, err := f.agentFake.Run(ctx, script, stdin)
-	if strings.Contains(script, " agent server-register ") {
+	if strings.Contains(script, " agent server-register ") || strings.Contains(script, " agent server-unregister ") {
 		return f.answer, f.err
 	}
 	return res, err
@@ -120,6 +120,58 @@ func TestRegisterServerRefusesMissingCluster(t *testing.T) {
 	}
 	if server.ran("systemctl stop kedgr") {
 		t.Fatal("RegisterServer sent a service stop command")
+	}
+}
+
+func TestUnregisterServerRunsTheMaintenanceScript(t *testing.T) {
+	server := registerServerFake{agentFake: setUpAgent(t, elfFile(t, emX86)), answer: Result{Code: 0}}
+	if err := UnregisterServer(context.Background(), server, registerNodeID); err != nil {
+		t.Fatalf("UnregisterServer: %v", err)
+	}
+	c, ok := server.find(" agent server-unregister ")
+	if !ok || len(c.stdin) != 0 {
+		t.Fatal("UnregisterServer did not send the writer without input")
+	}
+	for _, want := range []string{"systemctl stop kedgr", probeAsAgent + binPath + " agent server-unregister " + registerNodeID + " </dev/null >/dev/null 2>&1;",
+		"systemctl start kedgr", "agent setup-probe health"} {
+		if !strings.Contains(c.script, want) {
+			t.Errorf("the maintenance script lacks %q", want)
+		}
+	}
+}
+
+func TestUnregisterServerReportsEachOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer Result
+		err    error
+		want   string
+	}{
+		{"stop failed", Result{Code: 21}, nil, "could not stop kedgr.service; the server was not unregistered"},
+		{"write failed", Result{Code: 22}, nil, "the server was not unregistered; kedgr.service is running"},
+		{"start failed after the write", Result{Code: 23}, nil, "the server was unregistered, but kedgr.service did not come up"},
+		{"write and start failed", Result{Code: 24}, nil, "the server was not unregistered and kedgr.service did not come up"},
+		{"stopped before the write", Result{Code: 25}, nil, "kedgr.service stopped before the server could be unregistered"},
+		{"other status", Result{Code: 1}, nil, "could not confirm the server removal or service startup"},
+		{"transport", Result{}, errors.New("ssh failed"), "could not confirm the server removal or service startup"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := registerServerFake{agentFake: setUpAgent(t, elfFile(t, emX86)), answer: tc.answer, err: tc.err}
+			err := UnregisterServer(context.Background(), server, registerNodeID)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("UnregisterServer = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestUnregisterServerChecksItsArgumentFirst(t *testing.T) {
+	for _, node := range []string{"", registerNodeID[:24], strings.ToUpper(registerNodeID)} {
+		server := registerServerFake{agentFake: setUpAgent(t, elfFile(t, emX86))}
+		err := UnregisterServer(context.Background(), server, node)
+		if err == nil || err.Error() != "the server needs a Swarm node ID" || len(server.calls) != 0 {
+			t.Errorf("%q: %v after %d calls", node, err, len(server.calls))
+		}
 	}
 }
 

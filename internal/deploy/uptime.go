@@ -17,11 +17,11 @@ func appliedRoleUptime(app manifest.App, role string, spec json.RawMessage) (tim
 	return retainedUptime(r.Health, spec)
 }
 
-// retainedUptime requires both a threshold and an explicit Docker health override in the retained spec.
-func retainedUptime(health *manifest.Health, spec json.RawMessage) (time.Duration, error) {
-	threshold, err := health.UptimeThreshold()
-	if err != nil || threshold == 0 {
-		return 0, err
+// RetainedUptime returns threshold when spec explicitly disables Docker's healthcheck (Healthcheck.Test == ["NONE"]),
+// and 0 otherwise.
+func RetainedUptime(threshold time.Duration, spec json.RawMessage) (time.Duration, error) {
+	if threshold == 0 {
+		return 0, nil
 	}
 	var service struct {
 		TaskTemplate struct {
@@ -37,6 +37,15 @@ func retainedUptime(health *manifest.Health, spec json.RawMessage) (time.Duratio
 		return threshold, nil
 	}
 	return 0, nil
+}
+
+// retainedUptime requires both a threshold and an explicit Docker health override in the retained spec.
+func retainedUptime(health *manifest.Health, spec json.RawMessage) (time.Duration, error) {
+	threshold, err := health.UptimeThreshold()
+	if err != nil || threshold == 0 {
+		return 0, err
+	}
+	return RetainedUptime(threshold, spec)
 }
 
 func deployStartupBudget(app manifest.App) (time.Duration, error) {

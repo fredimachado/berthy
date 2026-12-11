@@ -47,6 +47,39 @@ func RegisterServer(ctx context.Context, r Runner, nodeID string, address netip.
 	}
 }
 
+// UnregisterServer removes nodeID from the agent's cluster store, stopping and restarting kedgr.service once through
+// the RegisterServer maintenance script family.
+func UnregisterServer(ctx context.Context, r Runner, nodeID string) error {
+	if !state.ValidNodeID(nodeID) {
+		return errors.New("the server needs a Swarm node ID")
+	}
+	script, err := clusterWriterCommand(ctx, r, "# unregister server", "server removal requires an installed and running kedgr.service",
+		binPath+" agent server-unregister "+nodeID+" </dev/null >/dev/null 2>&1")
+	if err != nil {
+		return err
+	}
+	res, err := r.Run(ctx, script, nil)
+	if err != nil {
+		return errors.New("could not confirm the server removal or service startup")
+	}
+	switch res.Code {
+	case 0:
+		return nil
+	case 21:
+		return errors.New("could not stop kedgr.service; the server was not unregistered")
+	case 22:
+		return errors.New("the server was not unregistered; kedgr.service is running")
+	case 23:
+		return errors.New("the server was unregistered, but kedgr.service did not come up")
+	case 24:
+		return errors.New("the server was not unregistered and kedgr.service did not come up")
+	case 25:
+		return errors.New("kedgr.service stopped before the server could be unregistered")
+	default:
+		return errors.New("could not confirm the server removal or service startup")
+	}
+}
+
 // digestLine reads the one line kedgr agent server-register prints: sha256: and 64 lowercase hex digits.
 func digestLine(out []byte) (string, bool) {
 	digest, ok := strings.CutPrefix(string(out), "sha256:")

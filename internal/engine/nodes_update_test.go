@@ -57,3 +57,29 @@ func TestOwnNodeAndItsUpdate(t *testing.T) {
 		})
 	}
 }
+
+func TestInspectNodeAndRemoveNode(t *testing.T) {
+	var sent []string
+	e := fakeEngine(func(r *http.Request) (*http.Response, error) {
+		sent = append(sent, r.Method+" "+r.URL.RequestURI())
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1.44/nodes/worker1":
+			return response(200, `{"ID":"worker1","Version":{"Index":7},"Spec":{"Availability":"active","Role":"worker"}}`), nil
+		case "DELETE /v1.44/nodes/worker1":
+			return response(200, ``), nil
+		}
+		return response(404, `{}`), nil
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	snap, err := e.InspectNode(ctx, "worker1")
+	if err != nil || snap.ID != "worker1" || snap.Version != 7 || string(snap.Spec) != `{"Availability":"active","Role":"worker"}` {
+		t.Fatalf("InspectNode = %+v, %v", snap, err)
+	}
+	if err := e.RemoveNode(ctx, "worker1"); err != nil {
+		t.Fatalf("RemoveNode: %v", err)
+	}
+	if len(sent) != 2 || sent[0] != "GET /v1.44/nodes/worker1" || sent[1] != "DELETE /v1.44/nodes/worker1" {
+		t.Fatalf("sent = %q, want GET then non-force DELETE", sent)
+	}
+}

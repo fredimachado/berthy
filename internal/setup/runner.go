@@ -320,7 +320,7 @@ func Connect(ctx context.Context, r Runner) (Login, error) {
 		return Login{}, fmt.Errorf("could not run commands on %s: %s", r.Target(), failureText(res))
 	}
 	lines := strings.Split(strings.TrimSuffix(string(res.Stdout), "\n"), "\n")
-	if len(lines) != 2 || lines[0] == "" || strings.Trim(lines[0], "0123456789") != "" || lines[1] == "" || len(strings.Fields(lines[1])) != 1 || strings.Fields(lines[1])[0] != lines[1] || clean(lines[1]) != lines[1] {
+	if len(lines) != 2 || lines[0] == "" || strings.Trim(lines[0], "0123456789") != "" || !ValidLogin(lines[1]) {
 		return Login{}, fmt.Errorf("could not tell which account runs on %s", r.Target())
 	}
 	uid, err := strconv.ParseUint(lines[0], 10, 64)
@@ -353,6 +353,15 @@ func nonEmptyLines(b []byte) []string {
 		}
 	}
 	return out
+}
+
+// ValidLogin reports whether s is a single non-empty login name with no whitespace, control characters or leading dash.
+func ValidLogin(s string) bool {
+	if s == "" || len(s) > 64 || strings.HasPrefix(s, "-") {
+		return false
+	}
+	fields := strings.Fields(s)
+	return len(fields) == 1 && fields[0] == s && clean(s) == s
 }
 
 // clean makes text from the server safe to print: control characters become spaces.

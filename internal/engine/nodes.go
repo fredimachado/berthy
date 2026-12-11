@@ -62,6 +62,11 @@ func (e *manager) OwnNode(ctx context.Context) (NodeSnapshot, error) {
 	if err != nil {
 		return NodeSnapshot{}, err
 	}
+	return e.InspectNode(ctx, id)
+}
+
+// InspectNode reads a Swarm node's version and full spec by node ID.
+func (e *manager) InspectNode(ctx context.Context, id string) (NodeSnapshot, error) {
 	p, err := pathID(id)
 	if err != nil {
 		return NodeSnapshot{}, err
@@ -78,6 +83,15 @@ func (e *manager) OwnNode(ctx context.Context) (NodeSnapshot, error) {
 		return NodeSnapshot{}, fmt.Errorf("invalid Docker response")
 	}
 	return NodeSnapshot{ID: x.ID, Version: x.Version.Index, Spec: x.Spec}, nil
+}
+
+// RemoveNode removes a down or left Swarm node without forcing.
+func (e *manager) RemoveNode(ctx context.Context, id string) error {
+	p, err := pathID(id)
+	if err != nil {
+		return err
+	}
+	return e.jsonRequestAt(ctx, dockerAPI, "DELETE", "/nodes/"+p, nil, nil, nil, serviceMutationDeadline)
 }
 
 // UpdateNode replaces the node's spec at version. A version that is no longer the node's is ErrNodeVersionConflict.

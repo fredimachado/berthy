@@ -631,6 +631,11 @@ type serviceModeSpec struct {
 	}
 }
 
+// ServiceDesiredTasks returns how many tasks Swarm should run for a live service snapshot.
+func ServiceDesiredTasks(snap engine.ServiceSnapshot) (int, error) {
+	return snapshotDesiredTasks(snap)
+}
+
 // snapshotDesiredTasks returns how many tasks Swarm should run for a live service snapshot: Replicas from the spec
 // for a replicated service, or Docker's ServiceStatus.DesiredTasks for a global service. A missing ServiceStatus on a
 // global service returns errServiceStatusUnavailable, never 0 or 1. Any other mode returns errUnsupportedServiceMode.
