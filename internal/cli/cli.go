@@ -211,9 +211,9 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			help = true
 			continue
 		}
-		if name == "--" && cmd == "server" {
-			// server runs no command, so -- and anything after it is a usage mistake, help included.
-			printRefusal(errout, serverUsage, !jsonOutput)
+		if name == "--" {
+			// None of these commands run a command after --, so -- and anything after it is a usage mistake, help included.
+			printRefusal(errout, readUsage(cmd), !jsonOutput)
 			return 2
 		}
 		option, known := readFlags[name]
@@ -238,9 +238,9 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			}
 			i++
 			value = args[i]
-			if value == "--" && cmd == "server" {
+			if value == "--" {
 				// -- ends the arguments wherever it stands, so it is never a flag's value.
-				printRefusal(errout, serverUsage, !jsonOutput)
+				printRefusal(errout, readUsage(cmd), !jsonOutput)
 				return 2
 			}
 		}

@@ -456,8 +456,8 @@ func TestAliasRefusesProjectOrConfigChangedAfterExpansion(t *testing.T) {
 	}
 }
 
-// The alias ends in --grep with no value. Lookup leaves "-- --project other" in the tail, and the read parser takes "--" as
-// the grep value, so --project other becomes a real selector. The read-side intent check must refuse that.
+// The alias ends in --grep with no value. Lookup leaves "-- --project other" in the tail, and the read parser refuses "--"
+// even in a flag's value position, so "--project other" is never parsed and neither agent is contacted.
 func TestAliasRefusesProjectChangedThroughReadGrepValue(t *testing.T) {
 	demo, demoReqs := aliasAgent(t)
 	other, otherReqs := aliasAgent(t)
@@ -471,7 +471,7 @@ func TestAliasRefusesProjectChangedThroughReadGrepValue(t *testing.T) {
 	t.Chdir(writeAliasDir(t, aliasManifest+"  peek: logs api --grep\n"))
 	var out, errs bytes.Buffer
 	code := Run([]string{"peek", "--config", cfg, "--", "--project", "other"}, &out, &errs)
-	if code == 0 || out.Len() != 0 || !strings.Contains(errs.String(), "alias peek targets a different project") {
+	if code != 2 || out.Len() != 0 || errs.String() != "usage: kedgr logs APP [flags]\n" {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
 	}
 	if len(demoReqs()) != 0 || len(otherReqs()) != 0 {
