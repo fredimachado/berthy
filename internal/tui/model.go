@@ -418,6 +418,10 @@ func (m *Model) failed(e errMsg) {
 	}
 	s := &m.status
 	delete(s.inflight, e.src)
+	if e.src == "servers" {
+		// The multi-server list is optional; keep the previous list and leave connection status alone.
+		return
+	}
 	if e.network {
 		s.failures++
 		s.unreachable = true
@@ -432,8 +436,8 @@ func (m *Model) failed(e errMsg) {
 		m.detail.histErr = e.text
 		return
 	}
-	if e.src == "stats" || e.src == "servers" {
-		// The seed of the sparkline and the multi-server list are optional: older agents may not expose GET servers.
+	if e.src == "stats" {
+		// The seed of the sparkline is optional.
 		return
 	}
 	s.errs[e.src] = e.text

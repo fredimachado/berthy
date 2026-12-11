@@ -434,3 +434,35 @@ func TestStaleServerResponseDoesNotAffectCurrentServer(t *testing.T) {
 		}
 	})
 }
+
+func TestOptionalServersFailureLeavesConnectionStatusAndListAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  errMsg
+	}{
+		{"transport failure", errMsg{src: "servers", text: "agent unreachable", network: true}},
+		{"HTTP refusal", errMsg{src: "servers", text: "agent returned HTTP 503"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := loadedModel(t, 120, 40)
+			t.Cleanup(m.shutdown)
+			keys(m, "3")
+			send(m, serversMsg{rows: fixtureServersTwo()})
+			m.status.inflight["servers"] = true
+
+			send(m, tc.err)
+			if m.status.inflight["servers"] {
+				t.Fatal("optional servers failure left request inflight")
+			}
+			if m.status.unreachable || m.status.failures != 0 {
+				t.Fatalf("optional servers failure changed connection status: unreachable=%v failures=%d", m.status.unreachable, m.status.failures)
+			}
+			if m.status.errs["servers"] != "" {
+				t.Fatalf("optional servers failure recorded status error: %q", m.status.errs["servers"])
+			}
+			if len(m.server.servers) != 2 {
+				t.Fatalf("optional servers failure lost previous server list: %+v", m.server.servers)
+			}
+		})
+	}
+}
