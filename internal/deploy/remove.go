@@ -646,10 +646,20 @@ func (c *Controller) removeApp(ctx context.Context, opID string, req Request, r 
 		if srv == "" && c.hosts() != nil {
 			srv = c.hosts().AgentServer()
 		}
-		if srv != "" {
-			if req.Volumes {
+		if req.Volumes {
+			if srv != "" {
 				cleared = append(cleared, state.RetainedData{App: req.App, Server: srv, Kind: "compose"})
-			} else {
+			}
+		} else {
+			keepCompose := true
+			if pe, ok := r.site.host.(projectVolumeEngine); ok {
+				remaining, err := pe.ProjectVolumes(ctx, r.plan.Project)
+				if err != nil {
+					return removeFailure(r.site.failure(err, errRemoveCompose), errRemoveCompose)
+				}
+				keepCompose = len(remaining) > 0
+			}
+			if keepCompose && srv != "" {
 				kept = append(kept, state.RetainedData{App: req.App, Server: srv, Kind: "compose"})
 			}
 		}

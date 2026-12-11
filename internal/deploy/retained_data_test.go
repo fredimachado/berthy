@@ -15,8 +15,11 @@ import (
 // flows run end-to-end against a multi-server placementCluster.
 type retainedHost struct {
 	composeVolumeHost
-	removed []string
-	downs   []engine.ComposeRun
+	removed          []string
+	downs            []engine.ComposeRun
+	keepVolsOnDown   bool
+	postDownVolErr   error
+	downRan          bool
 }
 
 func (h *retainedHost) RemoveVolume(_ context.Context, name string) error {
@@ -37,12 +40,26 @@ func (h *retainedHost) ProjectNetworks(context.Context, string) ([]string, error
 	return nil, nil
 }
 
+func (h *retainedHost) ProjectVolumes(ctx context.Context, project string) ([]string, error) {
+	h.mu.Lock()
+	downRan := h.downRan
+	err := h.postDownVolErr
+	h.mu.Unlock()
+	if downRan && err != nil {
+		return nil, err
+	}
+	return h.composeVolumeHost.ProjectVolumes(ctx, project)
+}
+
 func (h *retainedHost) RunCompose(_ context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.downs = append(h.downs, r)
-	if down, ok := r.Command.(engine.ComposeDown); ok && down.Volumes && h.projectVolumes != nil {
-		delete(h.projectVolumes, r.Project)
+	if down, ok := r.Command.(engine.ComposeDown); ok {
+		h.downRan = true
+		if down.Volumes && !h.keepVolsOnDown && h.projectVolumes != nil {
+			delete(h.projectVolumes, r.Project)
+		}
 	}
 	return nil, nil, nil
 }
@@ -297,4 +314,55 @@ func TestRetainedDataSurvivesVolumeFreeRedeployAndRemoval(t *testing.T) {
 	if got, err := c.Store.RetainedData(ctx, "web"); err != nil || len(got) != 0 {
 		t.Fatalf("RetainedData after redeploy on b with volume = %+v, err=%v, want empty", got, err)
 	}
+}
+
+func TestComposeRemoveWithoutVolumesWritesRetainedDataOnlyWhenVolumesExist(t *testing.T) {
+	t.Run("no project volumes writes no retention row", func(t *testing.T) {
+		ctx := context.Background()
+		c, _, hs := newRetainedCluster(t)
+		hs.projectVolumes = map[string]map[string][]string{"b": {}}
+		seedComposeRelease(t, c.Store, placedCompose(onServer("b")))
+
+		if op := runRemoveReq(t, c, "c9-rm-empty", "db", false); op.State != "succeeded" {
+			t.Fatalf("remove compose with no volumes: state=%s err=%q", op.State, op.Err)
+		}
+		if got, err := c.Store.RetainedData(ctx, "db"); err != nil || len(got) != 0 {
+			t.Fatalf("RetainedData(db) = %+v, err=%v, want empty", got, err)
+		}
+	})
+
+	t.Run("existing project volume writes retention row", func(t *testing.T) {
+		ctx := context.Background()
+		c, _, hs := newRetainedCluster(t)
+		hs.projectVolumes = map[string]map[string][]string{"b": {"shop-test-db": {"shop-test-db_data"}}}
+		seedComposeRelease(t, c.Store, placedCompose(onServer("b")))
+
+		if op := runRemoveReq(t, c, "c9-rm-vols", "db", false); op.State != "succeeded" {
+			t.Fatalf("remove compose with volumes: state=%s err=%q", op.State, op.Err)
+		}
+		want := []state.RetainedData{{App: "db", Server: "b", Kind: "compose"}}
+		if got, err := c.Store.RetainedData(ctx, "db"); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("RetainedData(db) = %+v, err=%v, want %+v", got, err, want)
+		}
+	})
+
+	t.Run("post-removal volume inventory error fails closed", func(t *testing.T) {
+		ctx := context.Background()
+		c, _, hs := newRetainedCluster(t)
+		hs.projectVolumes = map[string]map[string][]string{"b": {}}
+		h, err := hs.Host(ctx, "b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.(*retainedHost).postDownVolErr = &engine.ServerError{Server: "b", Fault: engine.ServerUnreachable}
+		seedComposeRelease(t, c.Store, placedCompose(onServer("b")))
+
+		op := runRemoveReq(t, c, "c9-rm-err", "db", false)
+		if op.State != "failed" {
+			t.Fatalf("remove compose when post-removal inventory fails: state=%s err=%q, want failed", op.State, op.Err)
+		}
+		if _, err := c.Store.Applied(ctx, "db"); err != nil {
+			t.Fatalf("app should remain applied after failed post-removal inventory: %v", err)
+		}
+	})
 }
