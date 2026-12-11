@@ -596,7 +596,12 @@ func composeRemoveFixtureWithStore(t *testing.T, stateful bool, store *state.Sto
 	runner := &fakeCompose{config: configOne, hashes: hashOne}
 	docker := newComposeDocker(keptComposeContainer("c1", "database", "hash-0000000000000001"))
 	docker.projectVolumes = []string{"shop-test-db_data"}
-	runner.onDown = func(r engine.ComposeRun) { docker.containers = nil }
+	runner.onDown = func(r engine.ComposeRun) {
+		docker.containers = nil
+		if down, ok := r.Command.(engine.ComposeDown); ok && down.Volumes {
+			docker.projectVolumes = nil
+		}
+	}
 	c, s := composeControllerWithStore(t, runner, docker, store)
 	m := composeApp(stateful)
 	op, _, err := admit(t, c, context.Background(), Actor{ID: "ci", Admin: true}, composeReq("deploy", composeFileOne, m))

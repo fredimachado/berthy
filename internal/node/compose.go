@@ -257,6 +257,14 @@ func (n *node) runCompose(ctx context.Context, req composeRequest) (result nodep
 	if down, ok := req.command.(engine.ComposeDown); ok {
 		switch {
 		case down.Volumes:
+			remaining, err := n.composeProjectVolumes(ctx, req.Project)
+			if err != nil {
+				return nodeproto.ComposeResult{}, err
+			}
+			if len(remaining) > 0 {
+				// Volumes survived down --volumes: keep project and retained-volume ownership until absence is confirmed.
+				break
+			}
 			if deployed {
 				// The project and its volumes are gone, so it is no longer Kedgr's here, and its files and
 				// .env do not outlive it. The rename ends its ownership at once; a removal cut short leaves only P.trash.

@@ -1092,6 +1092,19 @@ func (c *Controller) composeDownWithTargets(ctx context.Context, site composeSit
 	if len(containers) > 0 {
 		return errors.New("project containers remain")
 	}
+	if volumes {
+		pe, ok := site.host.(projectVolumeEngine)
+		if !ok {
+			return errComposeUnavailable
+		}
+		remaining, err := pe.ProjectVolumes(ctx, project)
+		if err != nil {
+			return site.failure(err, err)
+		}
+		if len(remaining) > 0 {
+			return errors.New("project volumes remain")
+		}
+	}
 	if c.Reserve == nil {
 		c.settle(ctx, append(settleClaims, state.Claim{Kind: state.ClaimComposeProject, Name: project}))
 	}

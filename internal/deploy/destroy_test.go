@@ -25,9 +25,10 @@ type destroyDocker struct {
 	*volumeDocker
 	bound      *boundFake
 	imu        sync.Mutex
-	containers []engine.InventoryContainer
-	images     []engine.InventoryImage
-	project    []engine.ComposeContainer
+	containers     []engine.InventoryContainer
+	images         []engine.InventoryImage
+	project        []engine.ComposeContainer
+	projectVolumes []string
 	// laggards maps a service name to the task containers Docker removes shortly after the service is deleted.
 	laggards map[string][]string
 }
@@ -144,7 +145,9 @@ func (d *destroyDocker) InspectVolume(context.Context, string) (engine.VolumeInf
 }
 
 func (d *destroyDocker) ProjectVolumes(context.Context, string) ([]string, error) {
-	return []string{"shop-db_data"}, nil
+	d.imu.Lock()
+	defer d.imu.Unlock()
+	return append([]string(nil), d.projectVolumes...), nil
 }
 
 const (
@@ -203,9 +206,16 @@ func newDestroyFixtureWithStore(t *testing.T, adoptRecord bool, s *state.Store) 
 	f := newIngressFixtureWithStore(t, s)
 	f.ctrl.Project = "demo"
 	vd := &volumeDocker{loggedEngine: f.docker, volumes: map[string]string{"demo-test_data": ""}}
-	d := &destroyDocker{volumeDocker: vd, bound: f.bound}
+	d := &destroyDocker{volumeDocker: vd, bound: f.bound, projectVolumes: []string{"shop-db_data"}}
 	runner := &fakeCompose{config: configOne, hashes: hashOne}
-	runner.onDown = func(engine.ComposeRun) { d.imu.Lock(); d.project = nil; d.imu.Unlock() }
+	runner.onDown = func(r engine.ComposeRun) {
+		d.imu.Lock()
+		d.project = nil
+		if down, ok := r.Command.(engine.ComposeDown); ok && down.Volumes {
+			d.projectVolumes = nil
+		}
+		d.imu.Unlock()
+	}
 	f.ctrl.Engine, f.ctrl.Compose, f.ctrl.StateDir = d, runner, t.TempDir()
 	f.ctrl.Hosts = hostOf(d)
 	m := withIngress(t, removeApps("api.example.com", "b.example.com"))

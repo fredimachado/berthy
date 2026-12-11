@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"kedgr/internal/api"
@@ -363,6 +364,114 @@ func TestComposeRemoveWithoutVolumesWritesRetainedDataOnlyWhenVolumesExist(t *te
 		}
 		if _, err := c.Store.Applied(ctx, "db"); err != nil {
 			t.Fatalf("app should remain applied after failed post-removal inventory: %v", err)
+		}
+	})
+}
+
+func TestComposeDownVolumesConfirmsVolumeAbsence(t *testing.T) {
+	hasRemovedStep := func(t *testing.T, c *Controller, opID, vol string) bool {
+		t.Helper()
+		events, err := c.Store.EventsAfter(context.Background(), opID, 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := `"removed volume ` + vol + `"`
+		for _, ev := range events {
+			if strings.Contains(string(ev.Data), want) {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("initial remove --volumes fails when volume survives", func(t *testing.T) {
+		ctx := context.Background()
+		c, _, hs := newRetainedCluster(t)
+		hs.projectVolumes = map[string]map[string][]string{"b": {"shop-test-db": {"shop-test-db_data"}}}
+		h, err := hs.Host(ctx, "b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.(*retainedHost).keepVolsOnDown = true
+		seedComposeRelease(t, c.Store, placedCompose(onServer("b")))
+
+		op := runRemoveReq(t, c, "c3-init-keep", "db", true)
+		if op.State != "failed" {
+			t.Fatalf("remove --volumes when volume survives: state=%s err=%q, want failed", op.State, op.Err)
+		}
+		if hasRemovedStep(t, c, op.ID, "shop-test-db_data") {
+			t.Fatal("reported removed volume shop-test-db_data even though it survived")
+		}
+		if _, err := c.Store.Applied(ctx, "db"); err != nil {
+			t.Fatalf("app should remain applied when volume survives: %v", err)
+		}
+	})
+
+	t.Run("retained remove --volumes keeps retention while volume survives", func(t *testing.T) {
+		ctx := context.Background()
+		c, _, hs := newRetainedCluster(t)
+		hs.projectVolumes = map[string]map[string][]string{"b": {"shop-test-db": {"shop-test-db_data"}}}
+		seedComposeRelease(t, c.Store, placedCompose(onServer("b")))
+
+		if op := runRemoveReq(t, c, "c3-keep", "db", false); op.State != "succeeded" {
+			t.Fatalf("remove keeping volumes: state=%s err=%q", op.State, op.Err)
+		}
+		want := []state.RetainedData{{App: "db", Server: "b", Kind: "compose"}}
+		if got, err := c.Store.RetainedData(ctx, "db"); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("RetainedData = %+v, err=%v, want %+v", got, err, want)
+		}
+
+		h, err := hs.Host(ctx, "b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rh := h.(*retainedHost)
+		rh.keepVolsOnDown = true
+
+		op := runRemoveReq(t, c, "c3-ret-survive", "db", true)
+		if op.State != "failed" {
+			t.Fatalf("retained remove --volumes when volume survives: state=%s err=%q, want failed", op.State, op.Err)
+		}
+		if hasRemovedStep(t, c, op.ID, "shop-test-db_data") {
+			t.Fatal("reported removed volume shop-test-db_data even though it survived")
+		}
+		if got, err := c.Store.RetainedData(ctx, "db"); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("RetainedData after surviving volume = %+v, err=%v, want %+v", got, err, want)
+		}
+
+		// Once volume actually disappears, retry succeeds and clears retained_data.
+		rh.keepVolsOnDown = false
+		if op := runRemoveReq(t, c, "c3-ret-clear", "db", true); op.State != "succeeded" {
+			t.Fatalf("retry retained remove --volumes: state=%s err=%q", op.State, op.Err)
+		}
+		if got, err := c.Store.RetainedData(ctx, "db"); err != nil || len(got) != 0 {
+			t.Fatalf("RetainedData after confirmed removal = %+v, err=%v, want empty", got, err)
+		}
+	})
+
+	t.Run("post-down volume inventory error fails closed", func(t *testing.T) {
+		ctx := context.Background()
+		c, _, hs := newRetainedCluster(t)
+		hs.projectVolumes = map[string]map[string][]string{"b": {"shop-test-db": {"shop-test-db_data"}}}
+		seedComposeRelease(t, c.Store, placedCompose(onServer("b")))
+		if op := runRemoveReq(t, c, "c3-err-keep", "db", false); op.State != "succeeded" {
+			t.Fatalf("remove keeping volumes: state=%s err=%q", op.State, op.Err)
+		}
+		h, err := hs.Host(ctx, "b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rh := h.(*retainedHost)
+		rh.downRan = false
+		rh.postDownVolErr = &engine.ServerError{Server: "b", Fault: engine.ServerUnreachable}
+
+		op := runRemoveReq(t, c, "c3-err-vols", "db", true)
+		if op.State != "failed" {
+			t.Fatalf("remove --volumes when post-down inventory fails: state=%s err=%q, want failed", op.State, op.Err)
+		}
+		want := []state.RetainedData{{App: "db", Server: "b", Kind: "compose"}}
+		if got, err := c.Store.RetainedData(ctx, "db"); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("RetainedData after inventory error = %+v, err=%v, want %+v", got, err, want)
 		}
 	})
 }
