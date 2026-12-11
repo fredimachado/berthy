@@ -866,3 +866,108 @@ func TestRemoveWithVolumesRemovesTheEnvironmentsVolumeOnly(t *testing.T) {
 		t.Fatal("removed the unscoped volume")
 	}
 }
+
+type twoHostVolumeRemove struct {
+	agent  Host
+	worker Host
+}
+
+func (h twoHostVolumeRemove) Host(_ context.Context, name string) (Host, error) {
+	switch name {
+	case "a":
+		return h.agent, nil
+	case "b":
+		return h.worker, nil
+	default:
+		return nil, &engine.UnknownServerError{Server: name}
+	}
+}
+func (twoHostVolumeRemove) Servers(context.Context) ([]string, error) { return []string{"a", "b"}, nil }
+func (twoHostVolumeRemove) AgentServer() string                       { return "a" }
+func (twoHostVolumeRemove) ServerOf(_ context.Context, node string) (string, error) {
+	if node == "n2" {
+		return "b", nil
+	}
+	return "a", nil
+}
+
+type twoNodeVolumeDocker struct{ *volumeDocker }
+
+func (twoNodeVolumeDocker) Nodes(context.Context) ([]engine.Node, error) {
+	return []engine.Node{
+		{ID: "n1", Labels: map[string]string{"kedgr.server": "a"}, State: "ready", Availability: "active"},
+		{ID: "n2", Labels: map[string]string{"kedgr.server": "b"}, State: "ready", Availability: "active"},
+	}, nil
+}
+
+// An image app pinned to worker b inventories and deletes its declared volumes on b via volumeHost, leaving a
+// same-named volume on the agent untouched (L1).
+func TestRemoveImageVolumesUsesVolumeHost(t *testing.T) {
+	ctx := context.Background()
+	f := newRemoveFixture(t)
+	agentVol := f.docker
+	workerVol := &volumeDocker{
+		loggedEngine: f.ingressFixture.docker,
+		volumes: map[string]string{
+			"demo-test_cachedata":  "",
+			"demo-test_workeronly": "",
+		},
+	}
+	// Same-named volume also exists on the agent and must not be touched.
+	agentVol.volumes["demo-test_cachedata"] = ""
+
+	f.ctrl.Engine = twoNodeVolumeDocker{agentVol}
+	f.ctrl.Hosts = twoHostVolumeRemove{agent: agentVol, worker: workerVol}
+
+	raw := `{"project":"demo","network":"overlay","servers":{"a":{"ssh":"ops@10.0.0.1","address":"10.0.0.1","agent":true},"b":{"ssh":"ops@10.0.0.2","address":"10.0.0.2"}},"apps":{"cache":{"kind":"image","image":"ghcr.io/acme/cache","placement":{"server":"b"},"roles":{"cache":{"replicas":1,"volumes":["cachedata:/data","workeronly:/extra"],"health":{"test":["CMD","true"]}}}}}}`
+	m, err := manifest.DecodeJSON([]byte(raw))
+	if err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+	rawM, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := json.RawMessage(`{"Name":"demo-test-cache-cache","Labels":{"kedgr.project":"demo","kedgr.environment":"test","kedgr.app":"cache","kedgr.role":"cache"},"Mode":{"Replicated":{"Replicas":1}},"TaskTemplate":{"ContainerSpec":{"Image":"ghcr.io/acme/cache@sha256:` + strings.Repeat("1", 64) + `","Labels":{"kedgr.project":"demo","kedgr.environment":"test","kedgr.app":"cache","kedgr.role":"cache"}}}}`)
+	f.bound.add("cache-svc-id", spec)
+
+	seedOp, _, err := f.store.Admit(ctx, state.Admission{RequestID: "seed-cache", ActorID: "admin", Kind: "deploy", App: "cache", PublicRequest: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.Finish(ctx, seedOp.ID, state.Outcome{
+		State: "succeeded",
+		Release: &state.Release{
+			App:      "cache",
+			Digest:   "ghcr.io/acme/cache@sha256:" + strings.Repeat("1", 64),
+			Manifest: rawM,
+			Bindings: []state.Binding{{App: "cache", Role: "cache", Name: "demo-test-cache-cache", ServiceID: "cache-svc-id"}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	admin := Actor{ID: "admin", Admin: true}
+	plan, err := f.ctrl.Plan(ctx, admin, Request{DeployRequest: api.DeployRequest{Kind: "remove", App: "cache", Volumes: true, DryRun: true}})
+	if err != nil {
+		t.Fatalf("Plan remove --volumes: %v", err)
+	}
+	wantVols := []string{"demo-test_cachedata", "demo-test_workeronly"}
+	if plan.Remove == nil || !reflect.DeepEqual(plan.Remove.Volumes, wantVols) {
+		t.Fatalf("plan volumes = %+v, want %v", plan.Remove, wantVols)
+	}
+
+	op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "rm-cache-vols", Kind: "remove", App: "cache", Volumes: true}})
+	if op.State != "succeeded" {
+		t.Fatalf("remove cache --volumes state=%s err=%q", op.State, op.Err)
+	}
+	if !reflect.DeepEqual(workerVol.removed, wantVols) {
+		t.Fatalf("worker removed = %v, want %v", workerVol.removed, wantVols)
+	}
+	if len(agentVol.removed) != 0 {
+		t.Fatalf("agent removed = %v, want none", agentVol.removed)
+	}
+	if _, ok := agentVol.volumes["demo-test_cachedata"]; !ok {
+		t.Fatal("agent's same-named volume demo-test_cachedata was deleted")
+	}
+}

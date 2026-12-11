@@ -91,13 +91,14 @@ func projectNetworks(ctx context.Context, host Host, project string) ([]state.Cl
 
 // removal is everything a removal needs to know, read once: the plan, and what the run acts on.
 type removal struct {
-	plan   RemovePlan
-	gone   bool // the app has no applied release and was deployed once, so it is already removed
-	app    manifest.App
-	m      manifest.Manifest
-	live   []liveBinding // image apps: the bound services that still exist
-	routes []state.IngressRoute
-	site   composeSite // Compose apps: the server the project runs on
+	plan        RemovePlan
+	gone        bool // the app has no applied release and was deployed once, so it is already removed
+	app         manifest.App
+	m           manifest.Manifest
+	live        []liveBinding   // image apps: the bound services that still exist
+	volumeHosts map[string]Host // image apps: Host resolved via volumeHost for each existing declared volume
+	routes      []state.IngressRoute
+	site        composeSite // Compose apps: the server the project runs on
 }
 
 type liveBinding struct {
@@ -206,10 +207,11 @@ func (c *Controller) removalImage(ctx context.Context, req Request, r *removal) 
 		r.live = append(r.live, liveBinding{b: b, live: live})
 		r.plan.Services = append(r.plan.Services, b.Name)
 	}
-	volumes, err := c.existingVolumes(ctx, declaredVolumes(r.app, func(v string) string { return r.m.VolumeName(c.Environment, v) }))
+	volumes, volumeHosts, err := c.existingVolumesFor(ctx, r.m, r.app)
 	if err != nil {
 		return err
 	}
+	r.volumeHosts = volumeHosts
 	if req.Volumes {
 		r.plan.Volumes = volumes
 	} else {
@@ -321,6 +323,60 @@ func declaredVolumes(app manifest.App, name func(string) string) []string {
 		}
 	}
 	return sortedKeys(seen)
+}
+
+type declaredVolume struct {
+	key  string
+	name string
+}
+
+// declaredVolumeEntries lists the named volumes an image app's roles mount, once each, ordered by Docker volume name.
+func declaredVolumeEntries(app manifest.App, name func(string) string) []declaredVolume {
+	byName := map[string]string{}
+	for _, role := range app.Roles {
+		for _, v := range role.Volumes {
+			if m, err := manifest.ParseMount(v); err == nil {
+				byName[name(m.Source)] = m.Source
+			}
+		}
+	}
+	out := make([]declaredVolume, 0, len(byName))
+	for _, dockerName := range sortedKeys(byName) {
+		out = append(out, declaredVolume{key: byName[dockerName], name: dockerName})
+	}
+	return out
+}
+
+// existingVolumesFor resolves each declared volume of app through volumeHost using the applied manifest m, keeps those
+// that exist on their resolved Host (or all of them when the Host cannot report existence), and returns the same Host
+// map so deletion targets the exact daemon that inventoried each volume.
+func (c *Controller) existingVolumesFor(ctx context.Context, m manifest.Manifest, app manifest.App) ([]string, map[string]Host, error) {
+	entries := declaredVolumeEntries(app, func(v string) string { return m.VolumeName(c.Environment, v) })
+	var out []string
+	hosts := make(map[string]Host, len(entries))
+	for _, entry := range entries {
+		host, _, err := c.volumeHost(ctx, m, entry.key)
+		if err != nil {
+			return nil, nil, err
+		}
+		ve, ok := host.(interface {
+			VolumeExists(context.Context, string) (bool, error)
+		})
+		if !ok {
+			out = append(out, entry.name)
+			hosts[entry.name] = host
+			continue
+		}
+		found, err := ve.VolumeExists(ctx, entry.name)
+		if err != nil {
+			return nil, nil, errors.New("volume inventory unavailable")
+		}
+		if found {
+			out = append(out, entry.name)
+			hosts[entry.name] = host
+		}
+	}
+	return out, hosts, nil
 }
 
 // existingVolumes keeps the named volumes Docker holds. An engine that cannot say keeps them all.
@@ -472,7 +528,14 @@ func (c *Controller) removeApp(ctx context.Context, opID string, req Request, r 
 		}
 		if req.Volumes {
 			for _, name := range r.plan.Volumes {
-				if err := c.removeVolume(ctx, name, step); err != nil {
+				host := r.volumeHosts[name]
+				if host == nil {
+					var err error
+					if host, _, err = c.volumeHost(ctx, r.m, name); err != nil {
+						return removeFailure(err, errRemoveVolume)
+					}
+				}
+				if err := c.removeVolumeOn(ctx, host, name, step); err != nil {
 					return removeFailure(err, errRemoveVolume)
 				}
 			}
@@ -636,10 +699,15 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// removeVolume deletes one named volume. Docker refuses a volume a container holds, and the containers of a service that
-// was just deleted take a moment to go, so the removal is tried again for a while. A volume that stays in use is kept and
-// reported; it is not an error.
+// removeVolume deletes one named volume on the agent's host.
 func (c *Controller) removeVolume(ctx context.Context, name string, step func(string)) error {
+	return c.removeVolumeOn(ctx, c.agentHostOr(), name, step)
+}
+
+// removeVolumeOn deletes one named volume on host. Docker refuses a volume a container holds, and the containers of a
+// service that was just deleted take a moment to go, so the removal is tried again for a while. A volume that stays in
+// use is kept and reported; it is not an error.
+func (c *Controller) removeVolumeOn(ctx context.Context, host Host, name string, step func(string)) error {
 	claim := state.Claim{Kind: state.ClaimVolume, Name: name}
 	if c.Reserve != nil {
 		reserved, err := c.reserveClaims(ctx, []state.Claim{claim})
@@ -651,7 +719,7 @@ func (c *Controller) removeVolume(ctx context.Context, name string, step func(st
 	} else if err := c.notForeign(ctx, claim); err != nil {
 		return err
 	}
-	ve, ok := c.agentHostOr().(volumeEngine)
+	ve, ok := host.(volumeEngine)
 	if !ok {
 		return errRemoveVolume
 	}
