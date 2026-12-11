@@ -1656,11 +1656,11 @@ The agent is on a private network and a CI runner usually is not, so the deploy 
 
 A Git provider integration, starting with a GitHub App, that lets the agent read the repository and deploy on push without a pipeline step. It is not needed while CI does the pushing.
 
-## Multi-server clusters
+## Optional multi-node mode
 
 One Kedgr agent can manage a multi-server Docker Swarm cluster. One server (`servers.<name>.agent: true`) runs the control agent and is a Swarm manager; every other server in the cluster runs `kedgr node`, a small proxy that serves that server's Docker daemon and host metrics to the agent only. `kedgr setup -e ENV` sets up the agent's server first and then joins, labels, registers and verifies each other server in name order.
 
-### Scopes and topology
+### What it takes
 
 - **One control agent per cluster.** The agent on the `agent: true` manager hosts any number of `(project, environment)` pairs. Other servers in the cluster run `kedgr node`, never a second control agent for the same cluster.
 - **Swarm for image apps, Compose on the target server for stateful apps.** Image apps run as Swarm services placed by `placement.server` or `placement.labels`; managed ingress connectors also support `every_server: true` (Swarm global mode). Compose apps pin to one server (`placement.server`) and `kedgr node` runs every Compose command on that server.
