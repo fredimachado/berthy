@@ -121,6 +121,14 @@ func leaveClusterStep(ctx context.Context, s *Session) (string, string, error) {
 		if m.Role == "manager" {
 			return "", "", fmt.Errorf("%s is a Swarm manager; demote it with docker node demote before leaving", s.Opts.Server)
 		}
+		if m.InSwarm && m.State != "down" {
+			s.joinedNodeID = m.NodeID
+			stillUpMsg := fmt.Sprintf("%s is still up in the Swarm but its SSH host is in no Swarm; check servers.%s.ssh", s.Opts.Server, s.Opts.Server)
+			if _, err := waitForVerifiedNodeDownWithMessage(ctx, s, stillUpMsg); err != nil {
+				s.joinedNodeID = ""
+				return "", "", err
+			}
+		}
 		s.joinedNodeID = m.NodeID
 		s.leaveWorkerActive = false
 		return status, detail, nil
@@ -322,6 +330,11 @@ func leaveRemoveStep(ctx context.Context, s *Session) (string, string, error) {
 }
 
 func waitForVerifiedNodeDown(ctx context.Context, s *Session) (bool, error) {
+	timeoutMsg := fmt.Sprintf("the Swarm manager did not mark %s down after leaving; retry setup --leave once it marks it down", s.Opts.Server)
+	return waitForVerifiedNodeDownWithMessage(ctx, s, timeoutMsg)
+}
+
+func waitForVerifiedNodeDownWithMessage(ctx context.Context, s *Session, timeoutMsg string) (bool, error) {
 	deadline := time.Now().Add(leaveDownTimeout)
 	for {
 		reply, err := resolveManagerNode(ctx, s.agentR, s.Opts.Server, s.nodeAdvertiseAddr())
@@ -345,7 +358,7 @@ func waitForVerifiedNodeDown(ctx context.Context, s *Session) (bool, error) {
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return false, fmt.Errorf("the Swarm manager did not mark %s down after leaving; retry setup --leave once it marks it down", s.Opts.Server)
+			return false, errors.New(timeoutMsg)
 		}
 		wait := min(remaining, leaveDownInterval)
 		timer := time.NewTimer(wait)

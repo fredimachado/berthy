@@ -30,6 +30,7 @@ type leaveFakeHost struct {
 	nodeRoles      map[string]string
 	resolveNodes   []engine.Node
 	resolveRemotes []engine.Remote
+	onResolve      func()
 	peerLeft       *bool
 	leftDownAt     int
 	unregisteredID string
@@ -130,6 +131,9 @@ func (h *leaveFakeHost) Run(ctx context.Context, script string, stdin io.Reader)
 		if !ok {
 			h.mu.Unlock()
 			return setup.Result{Code: 2, Stderr: []byte(nodeResolveUsage + "\n")}, nil
+		}
+		if h.onResolve != nil {
+			h.onResolve()
 		}
 		var nodes []engine.Node
 		if h.resolveNodes != nil {
@@ -787,6 +791,143 @@ func TestLeaveWaitsForNodeDownBeforeRemove(t *testing.T) {
 		}
 		if !mgr.managerRemoved || !slices.Equal(*events, []string{"drain", "swarm-leave", "disable-node", "unregister", "remove"}) {
 			t.Fatalf("managerRemoved=%v events=%v", mgr.managerRemoved, *events)
+		}
+	})
+}
+
+func TestLeaveInactiveBranchRequiresDownNode(t *testing.T) {
+	const (
+		api1NodeID = "nodeapi100000000000000001"
+		api2NodeID = "nodeapi200000000000000002"
+	)
+	dir := writeClusterManifest(t, twoServerNodeOverlay)
+
+	t.Run("live ready node with inactive SSH host is refused before unregister", func(t *testing.T) {
+		for _, dry := range []bool{false, true} {
+			mode := "real"
+			if dry {
+				mode = "dry-run"
+			}
+			t.Run(mode, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					mgr, box, _, events, _ := makeLeavePair(t, api1NodeID)
+					// SSH host is in no Swarm, while Swarm still reports api1 as ready.
+					box.base.probe = strings.ReplaceAll(box.base.probe, "swarm=active false", "swarm=inactive false")
+					mgr.resolveNodes = []engine.Node{
+						{ID: mgr.nodeID, Hostname: "pg", Role: "manager", State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": "pg"}},
+						{ID: api1NodeID, Hostname: "api1", Role: "worker", State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": "api1"}},
+					}
+
+					args := []string{"-e", "p5", "--server", "api1", "--leave", "--manifest-dir", dir, "--json"}
+					if dry {
+						args = append(args, "--dry-run")
+					}
+					code, out, errout := runSetupCtx(t.Context(), args...)
+					if code != 1 || errout != "" {
+						t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+					}
+					var report setupReport
+					if err := json.Unmarshal([]byte(out), &report); err != nil {
+						t.Fatalf("decode: %v\n%s", err, out)
+					}
+					last := report.Steps[len(report.Steps)-1]
+					want := "api1 is still up in the Swarm but its SSH host is in no Swarm; check servers.api1.ssh"
+					if last.Step != "cluster" || last.Status != setup.StatusFailed || last.Detail != want {
+						t.Fatalf("last step = %+v, want failed cluster %q", last, want)
+					}
+					if len(*events) != 0 || mgr.unregistered || mgr.managerRemoved || box.unitDisabled {
+						t.Fatalf("mutations ran while node was still up: events=%v unreg=%v removed=%v disabled=%v",
+							*events, mgr.unregistered, mgr.managerRemoved, box.unitDisabled)
+					}
+				})
+			})
+		}
+	})
+
+	t.Run("inactive host waits for node to become down with same ID then completes cleanup", func(t *testing.T) {
+		for _, dry := range []bool{false, true} {
+			mode := "real"
+			if dry {
+				mode = "dry-run"
+			}
+			t.Run(mode, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					mgr, box, _, events, _ := makeLeavePair(t, api1NodeID)
+					box.base.probe = strings.ReplaceAll(box.base.probe, "swarm=active false", "swarm=inactive false")
+					// Simulate node that just left and transitions ready -> down after 2 polls.
+					*mgr.peerLeft = true
+					mgr.leftDownAt = 2
+
+					args := []string{"-e", "p5", "--server", "api1", "--leave", "--manifest-dir", dir, "--json"}
+					if dry {
+						args = append(args, "--dry-run")
+					}
+					code, out, errout := runSetupCtx(t.Context(), args...)
+					if code != 0 || errout != "" {
+						t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+					}
+					if dry {
+						if len(*events) != 0 || mgr.unregistered || mgr.managerRemoved {
+							t.Fatalf("dry-run mutated: events=%v unreg=%v removed=%v", *events, mgr.unregistered, mgr.managerRemoved)
+						}
+					} else {
+						if mgr.unregisteredID != api1NodeID || !mgr.managerRemoved || !slices.Equal(*events, []string{"disable-node", "unregister", "remove"}) {
+							t.Fatalf("unregID=%q removed=%v events=%v", mgr.unregisteredID, mgr.managerRemoved, *events)
+						}
+					}
+				})
+			})
+		}
+	})
+
+	t.Run("inactive host refuses if node ID changes while waiting for down", func(t *testing.T) {
+		for _, dry := range []bool{false, true} {
+			mode := "real"
+			if dry {
+				mode = "dry-run"
+			}
+			t.Run(mode, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					mgr, box, _, events, _ := makeLeavePair(t, api1NodeID)
+					box.base.probe = strings.ReplaceAll(box.base.probe, "swarm=active false", "swarm=inactive false")
+					polls := 0
+					mgr.onResolve = func() {
+						polls++
+						if polls == 1 {
+							mgr.resolveNodes = []engine.Node{
+								{ID: mgr.nodeID, Hostname: "pg", Role: "manager", State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": "pg"}},
+								{ID: api1NodeID, Hostname: "api1", Role: "worker", State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": "api1"}},
+							}
+						} else {
+							mgr.resolveNodes = []engine.Node{
+								{ID: mgr.nodeID, Hostname: "pg", Role: "manager", State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": "pg"}},
+								{ID: api2NodeID, Hostname: "api1", Role: "worker", State: "down", Availability: "active", Labels: map[string]string{"kedgr.server": "api1"}},
+							}
+						}
+					}
+
+					args := []string{"-e", "p5", "--server", "api1", "--leave", "--manifest-dir", dir, "--json"}
+					if dry {
+						args = append(args, "--dry-run")
+					}
+					code, out, errout := runSetupCtx(t.Context(), args...)
+					if code != 1 || errout != "" {
+						t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+					}
+					var report setupReport
+					if err := json.Unmarshal([]byte(out), &report); err != nil {
+						t.Fatalf("decode: %v\n%s", err, out)
+					}
+					last := report.Steps[len(report.Steps)-1]
+					want := "server api1 no longer resolves to its verified Swarm node"
+					if last.Step != "cluster" || last.Status != setup.StatusFailed || last.Detail != want {
+						t.Fatalf("last step = %+v, want failed cluster %q", last, want)
+					}
+					if len(*events) != 0 || mgr.unregistered || mgr.managerRemoved {
+						t.Fatalf("mutations ran after node ID changed: events=%v", *events)
+					}
+				})
+			})
 		}
 	})
 }
