@@ -523,9 +523,21 @@ func collectMovedServices(ctx context.Context, cluster serverOpCluster, target e
 	}
 	var moved []movedService
 	for _, svc := range services {
-		var parsed struct {
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(svc.Spec, &raw); err != nil || raw == nil {
+			return nil, fmt.Errorf("cannot decode service spec for %s", svc.ID)
+		}
+		var meta struct {
 			Labels map[string]string
-			Mode   struct {
+		}
+		if err := json.Unmarshal(svc.Spec, &meta); err != nil {
+			return nil, fmt.Errorf("cannot decode service labels for %s", svc.ID)
+		}
+		if !isKedgrLabelledService(meta.Labels) {
+			continue
+		}
+		var parsed struct {
+			Mode struct {
 				Global *struct{}
 			}
 			TaskTemplate struct {
@@ -534,16 +546,13 @@ func collectMovedServices(ctx context.Context, cluster serverOpCluster, target e
 				}
 			}
 		}
-		if json.Unmarshal(svc.Spec, &parsed) != nil {
-			continue
+		if err := json.Unmarshal(svc.Spec, &parsed); err != nil {
+			return nil, fmt.Errorf("cannot decode service placement for %s", svc.ID)
 		}
-		if !isKedgrLabelledService(parsed.Labels) {
-			continue
-		}
-		project := parsed.Labels[scope.LabelProject]
-		env := parsed.Labels[scope.LabelEnvironment]
-		app := parsed.Labels["kedgr.app"]
-		role := parsed.Labels["kedgr.role"]
+		project := meta.Labels[scope.LabelProject]
+		env := meta.Labels[scope.LabelEnvironment]
+		app := meta.Labels["kedgr.app"]
+		role := meta.Labels["kedgr.role"]
 		validIdentity := validMovedServiceIdentity(project, env, app, role)
 		if alreadyDrained {
 			// On a node that is already drained, task history may have been pruned; check every Kedgr service whose

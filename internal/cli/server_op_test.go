@@ -1134,3 +1134,43 @@ func TestServerDrainLabelConstraintUsesActualLabelsNotDisplayName(t *testing.T) 
 		}
 	})
 }
+
+func TestServerDrainFailsClosedOnUndecodableServiceSpec(t *testing.T) {
+	badPlacementSpec := json.RawMessage(`{"Labels":{"kedgr.project":"shop","kedgr.environment":"prod","kedgr.app":"worker","kedgr.role":"worker"},"Mode":{"Replicated":{"Replicas":1}},"TaskTemplate":{"Placement":{"Constraints":"not-an-array"}}}`)
+
+	t.Run("already drained node reports unconfirmed", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			cluster := newFakeServerOpCluster()
+			cluster.nodes[2].Availability = "drain"
+			cluster.specs[opAPI2NodeID] = json.RawMessage(`{"Role":"worker","Availability":"drain","Labels":{"kedgr.server":"api2","tier":"api"}}`)
+			hosts := newFakeServerOpHosts()
+			cluster.services = []engine.InventoryService{
+				{ID: "svc-bad", Spec: badPlacementSpec},
+			}
+			var journals []string
+			deps := newTestServerOpDeps(cluster, hosts, nil, nil, &journals)
+			var out, errs bytes.Buffer
+			want := "drained api2, but moved tasks could not be confirmed ready elsewhere\n"
+			if code := execServerOp(context.Background(), serverOpOptions{action: "drain", name: "api2", login: "ops", timeout: 10 * time.Second}, deps, &out, &errs); code != 1 || out.Len() != 0 || errs.String() != want {
+				t.Fatalf("already-drained with bad placement spec: code=%d out=%q err=%q, want exit 1 %q", code, out.String(), errs.String(), want)
+			}
+		})
+	})
+
+	t.Run("active node refuses before draining", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			cluster := newFakeServerOpCluster()
+			hosts := newFakeServerOpHosts()
+			cluster.services = []engine.InventoryService{
+				{ID: "svc-bad", Spec: badPlacementSpec},
+			}
+			var journals []string
+			deps := newTestServerOpDeps(cluster, hosts, nil, nil, &journals)
+			var out, errs bytes.Buffer
+			want := "server-op: cannot list Swarm services\n"
+			if code := execServerOp(context.Background(), serverOpOptions{action: "drain", name: "api2", login: "ops", timeout: 10 * time.Second}, deps, &out, &errs); code != 1 || out.Len() != 0 || errs.String() != want || len(cluster.updates) != 0 {
+				t.Fatalf("active node with bad placement spec: code=%d out=%q err=%q updates=%v, want exit 1 %q and no updates", code, out.String(), errs.String(), cluster.updates, want)
+			}
+		})
+	})
+}
