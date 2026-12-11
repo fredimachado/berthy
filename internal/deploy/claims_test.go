@@ -434,7 +434,7 @@ func TestRemoveWithVolumesReleasesTheVolumesClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	journal := 0
-	out := c.removeApp(ctx, op.ID, Request{DeployRequest: api.DeployRequest{App: "app", Volumes: true}}, &removal{plan: RemovePlan{Kind: "image", Volumes: []string{"data"}}}, func(string) {}, &journal)
+	out := c.removeApp(ctx, op.ID, Request{DeployRequest: api.DeployRequest{App: "app", Volumes: true}}, &removal{plan: RemovePlan{Kind: "image", Volumes: []string{"data"}}, volumeHosts: map[string]Host{"data": docker}}, func(string) {}, &journal)
 	if out.State != "succeeded" {
 		t.Fatalf("remove: %+v", out)
 	}

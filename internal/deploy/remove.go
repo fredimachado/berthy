@@ -530,10 +530,7 @@ func (c *Controller) removeApp(ctx context.Context, opID string, req Request, r 
 			for _, name := range r.plan.Volumes {
 				host := r.volumeHosts[name]
 				if host == nil {
-					var err error
-					if host, _, err = c.volumeHost(ctx, r.m, name); err != nil {
-						return removeFailure(err, errRemoveVolume)
-					}
+					return removeFailure(errRemoveVolume, errRemoveVolume)
 				}
 				if err := c.removeVolumeOn(ctx, host, name, step); err != nil {
 					return removeFailure(err, errRemoveVolume)

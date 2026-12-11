@@ -971,3 +971,30 @@ func TestRemoveImageVolumesUsesVolumeHost(t *testing.T) {
 		t.Fatal("agent's same-named volume demo-test_cachedata was deleted")
 	}
 }
+
+// A removal plan naming a volume with no recorded Host in r.volumeHosts fails closed with errRemoveVolume and removes
+// nothing instead of falling back to volumeHost with a Docker volume name (A2-1).
+func TestRemoveFailsWhenPlannedVolumeHasNoRecordedHost(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	docker := &volumeDocker{
+		loggedEngine: &loggedEngine{calls: &callLog{}},
+		volumes:      map[string]string{"demo-test_data": ""},
+	}
+	c := Controller{Store: s, Engine: docker, Hosts: hostOf(docker)}
+	op, _, err := s.Admit(ctx, state.Admission{RequestID: "rm-missing-host", ActorID: "admin", Kind: "remove", App: "app", PublicRequest: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := 0
+	out := c.removeApp(ctx, op.ID, Request{DeployRequest: api.DeployRequest{App: "app", Volumes: true}}, &removal{plan: RemovePlan{Kind: "image", Volumes: []string{"demo-test_data"}}}, func(string) {}, &journal)
+	if out.State != "failed" || out.Err != string(errRemoveVolume) {
+		t.Fatalf("remove with missing volumeHost = %+v, want failed %q", out, errRemoveVolume)
+	}
+	if len(docker.removed) != 0 {
+		t.Fatalf("removed volumes = %v, want none", docker.removed)
+	}
+	if _, ok := docker.volumes["demo-test_data"]; !ok {
+		t.Fatal("volume demo-test_data was removed despite missing recorded host")
+	}
+}
