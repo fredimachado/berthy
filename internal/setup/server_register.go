@@ -17,7 +17,7 @@ func RegisterServer(ctx context.Context, r Runner, nodeID string, address netip.
 	if !state.ValidNodeID(nodeID) || !state.ValidServerAddress(address) {
 		return "", errors.New("the server needs a Swarm node ID and a private ADDRESS:PORT")
 	}
-	script, err := clusterWriterCommand(ctx, r, "# register server", "server registration requires an installed and running kedgr.service",
+	script, err := clusterWriterCommandAs(ctx, r, agentWithGroups, "# register server", "server registration requires an installed and running kedgr.service",
 		binPath+" agent server-register "+nodeID+" "+shellQuote(address.String())+" </dev/null 2>/dev/null")
 	if err != nil {
 		return "", err

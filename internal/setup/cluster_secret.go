@@ -63,10 +63,17 @@ func clusterSecretCommand(ctx context.Context, r Runner, name string) (string, e
 		binPath+" agent setup-cluster-secret "+shellQuote(name)+" >/dev/null 2>&1")
 }
 
+// agentWithGroups runs a maintenance writer as the agent user while keeping its supplementary groups (such as docker).
+const agentWithGroups = "setpriv --reuid=kedgr --regid=kedgr --init-groups "
+
 // clusterWriterCommand checks that kedgr.service is installed and running with a cluster store, and returns the script
-// that stops it, runs writer as the agent user, starts it again and waits until it answers. notReady is the error when the
-// service is not running.
+// that stops it, runs writer as the agent user without supplementary groups, starts it again and waits until it answers.
+// notReady is the error when the service is not running.
 func clusterWriterCommand(ctx context.Context, r Runner, comment, notReady, writer string) (string, error) {
+	return clusterWriterCommandAs(ctx, r, probeAsAgent, comment, notReady, writer)
+}
+
+func clusterWriterCommandAs(ctx context.Context, r Runner, asAgent, comment, notReady, writer string) (string, error) {
 	if _, err := Connect(ctx, r); err != nil {
 		return "", err
 	}
@@ -83,13 +90,13 @@ func clusterWriterCommand(ctx context.Context, r Runner, comment, notReady, writ
 		return "", err
 	}
 	wait := wholeSeconds((Options{}).healthTimeout(len(f.Environments)))
-	return clusterWriterScript(comment, ready, f.Listen, writer, wait), nil
+	return clusterWriterScript(comment, ready, f.Listen, asAgent, writer, wait), nil
 }
 
 // clusterWriterScript exits 0 when writer succeeded and the service came up again, 21 when the service did not stop, 22
 // when writer failed, 23 when writer succeeded but the service did not come up, 24 when both failed, and 25 when the
 // service was not running. Only writer's standard output reaches the script's.
-func clusterWriterScript(comment, ready, listen, writer string, wait int) string {
+func clusterWriterScript(comment, ready, listen, asAgent, writer string, wait int) string {
 	return comment + "\n" + ready + " || exit 25\n" + `
 status=21
 restore_service() {
@@ -105,7 +112,7 @@ restore_service() {
 trap 'restore_service </dev/null' EXIT HUP INT TERM
 if systemctl stop kedgr </dev/null >/dev/null 2>&1; then
   status=22
-  if ` + probeAsAgent + writer + `; then
+  if ` + asAgent + writer + `; then
     status=0
   fi
 fi

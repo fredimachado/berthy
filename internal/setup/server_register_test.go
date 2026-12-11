@@ -46,7 +46,7 @@ func TestRegisterServerReadsTheDigest(t *testing.T) {
 	if !ok || len(c.stdin) != 0 {
 		t.Fatal("RegisterServer did not send the writer without input")
 	}
-	for _, want := range []string{"systemctl stop kedgr", probeAsAgent + binPath + " agent server-register " + registerNodeID + " '10.0.0.5:7711' </dev/null 2>/dev/null;",
+	for _, want := range []string{"systemctl stop kedgr", "setpriv --reuid=kedgr --regid=kedgr --init-groups " + binPath + " agent server-register " + registerNodeID + " '10.0.0.5:7711' </dev/null 2>/dev/null;",
 		"systemctl start kedgr", "agent setup-probe health"} {
 		if !strings.Contains(c.script, want) {
 			t.Errorf("the maintenance script lacks %q", want)
@@ -236,4 +236,61 @@ sleep() { exit 99; }
 			}
 		})
 	}
+}
+
+// server-register keeps the agent user's supplementary groups so it can query Docker for the local node ID;
+// setup-cluster-secret and server-unregister touch only SQLite and drop supplementary groups.
+func TestClusterWriterPrivilegeFlags(t *testing.T) {
+	t.Run("server-register keeps supplementary groups", func(t *testing.T) {
+		server := registerServerFake{agentFake: setUpAgent(t, elfFile(t, emX86)), answer: Result{Stdout: []byte("sha256:" + registerDigest + "\n")}}
+		if _, err := RegisterServer(context.Background(), server, registerNodeID, netip.MustParseAddrPort("10.0.0.5:7711")); err != nil {
+			t.Fatalf("RegisterServer: %v", err)
+		}
+		c, ok := server.find(" agent server-register ")
+		if !ok {
+			t.Fatal("RegisterServer did not send server-register")
+		}
+		want := "setpriv --reuid=kedgr --regid=kedgr --init-groups " + binPath + " agent server-register "
+		if !strings.Contains(c.script, want) {
+			t.Errorf("server-register script lacks %q:\n%s", want, c.script)
+		}
+		forbid := "--clear-groups " + binPath + " agent server-register "
+		if strings.Contains(c.script, forbid) {
+			t.Errorf("server-register script must not drop groups (%q):\n%s", forbid, c.script)
+		}
+	})
+	t.Run("setup-cluster-secret drops supplementary groups", func(t *testing.T) {
+		server := setUpAgent(t, elfFile(t, emX86))
+		if err := SetClusterSecret(context.Background(), server, "TELEGRAM_TOKEN", []byte("fixture-value")); err != nil {
+			t.Fatalf("SetClusterSecret: %v", err)
+		}
+		c, ok := server.find(" agent setup-cluster-secret ")
+		if !ok {
+			t.Fatal("SetClusterSecret did not send setup-cluster-secret")
+		}
+		want := "setpriv --reuid=kedgr --regid=kedgr --clear-groups " + binPath + " agent setup-cluster-secret "
+		if !strings.Contains(c.script, want) {
+			t.Errorf("setup-cluster-secret script lacks %q:\n%s", want, c.script)
+		}
+		if strings.Contains(c.script, "--init-groups") {
+			t.Errorf("setup-cluster-secret script must not use --init-groups:\n%s", c.script)
+		}
+	})
+	t.Run("server-unregister drops supplementary groups", func(t *testing.T) {
+		server := registerServerFake{agentFake: setUpAgent(t, elfFile(t, emX86)), answer: Result{Code: 0}}
+		if err := UnregisterServer(context.Background(), server, registerNodeID); err != nil {
+			t.Fatalf("UnregisterServer: %v", err)
+		}
+		c, ok := server.find(" agent server-unregister ")
+		if !ok {
+			t.Fatal("UnregisterServer did not send server-unregister")
+		}
+		want := "setpriv --reuid=kedgr --regid=kedgr --clear-groups " + binPath + " agent server-unregister "
+		if !strings.Contains(c.script, want) {
+			t.Errorf("server-unregister script lacks %q:\n%s", want, c.script)
+		}
+		if strings.Contains(c.script, "--init-groups") {
+			t.Errorf("server-unregister script must not use --init-groups:\n%s", c.script)
+		}
+	})
 }
