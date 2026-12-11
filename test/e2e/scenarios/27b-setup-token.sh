@@ -27,11 +27,12 @@ if ! bash "$fixture" start "$server" >/dev/null; then
   exit 1
 fi
 ip=$(bash "$fixture" ip "$server") || exit 1
-cfg="$RUN/setup-cli.json"
+cfg="$RUN/setup-cli/config.json"
 mkdir -p "$RUN/setup-empty"
 # Capture the generated token only in memory. Never include setup output in a failure log.
 out=$("$BIN" setup -e "$ENVN" --project "$PROJECT" --host "ops@$server" --listen "$ip:7710" --manifest-dir "$RUN/setup-empty" --config "$cfg" --json 2>/dev/null); code=$?
 expect_code "setup on a fresh server" 0 "$code"
+expect_eq "setup created the folder --config names" "700" "$(stat -c '%a' "$RUN/setup-cli" 2>/dev/null)"
 if [ "$code" -eq 0 ]; then
   jq -e --arg prefix "$FS_HOME/.kedgr/keys/kedgr.$PROJECT.$ENVN." '.ok and (.key_copy | startswith($prefix)) and ([.steps[] | select(.step == "cli_key" and .status == "changed")] | length == 1) and (.next_steps[0] | contains("keep the copy of the encryption key")) and (.token | startswith("bty.")) and ([.steps[] | select(.step == "cli_token" and .status == "skipped" and (.detail | contains("no credential store on this machine")))] | length == 1) and ([.next_steps[] | select(contains("store the admin token above"))] | length == 1)' <<<"$out" >/dev/null || {
     echo "setup did not report the unstored token" >&2

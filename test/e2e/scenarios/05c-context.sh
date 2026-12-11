@@ -54,6 +54,12 @@ expect_eq "the new file is private" "600" "$(stat -c '%a' "$fresh")"
 out=$(KEDGR_CONFIG="$fresh" "$BIN" agent-info -e "$ENVN" 2>&1); code=$?
 expect_code "agent-info through the new file" 0 "$code" "$out"
 
+flagged="$RUN/fresh-flag/sub/config.json"
+out=$("$BIN" context add --project "$PROJECT" -e "$ENVN" --url "http://$AGENT_LISTEN" --token-env KEDGR_ADMIN_TOKEN --config "$flagged" 2>&1); code=$?
+expect_code "add through --config creates a missing folder" 0 "$code" "$out"
+expect_eq "the new folder is private" "700" "$(stat -c '%a' "$RUN/fresh-flag/sub" 2>/dev/null)"
+expect_eq "the file in it is private" "600" "$(stat -c '%a' "$flagged" 2>/dev/null)"
+
 sum=$(sha256sum "$RUN/ctx.json" | awk '{print $1}')
 out=$("$BIN" context add --project "$PROJECT" -e "$ENVN" --url https://example.com --token-env KEDGR_ADMIN_TOKEN --config "$RUN/ctx.json" 2>&1); code=$?
 expect_code "add with https is refused with exit 2" 2 "$code" "$out"
