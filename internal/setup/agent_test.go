@@ -1928,6 +1928,21 @@ func TestVerifyStep(t *testing.T) {
 			t.Fatalf("verify = %+v", r)
 		}
 	})
+	t.Run("a critical servers check warns rather than failing agent verify", func(t *testing.T) {
+		f := setUpAgent(t, exe)
+		r, _ := runVerify(f, func(o *Options) {
+			withToken(o)
+			o.Doctor = func(context.Context, string, string, string, string) ([]api.Check, error) {
+				return []api.Check{
+					{Name: "agent", OK: true, Critical: true, Detail: "v1"},
+					{Name: "servers", OK: false, Critical: true, Detail: "api unregistered, pg agent"},
+				}, nil
+			}
+		})
+		if r.Status != StatusOK || r.Detail != "agent v1, 1 of 2 checks ok (not ok: servers: api unregistered, pg agent)" {
+			t.Fatalf("verify = %+v", r)
+		}
+	})
 	t.Run("a refused token fails the step", func(t *testing.T) {
 		f := setUpAgent(t, exe)
 		r, _ := runVerify(f, func(o *Options) {

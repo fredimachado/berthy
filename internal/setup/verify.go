@@ -120,7 +120,10 @@ func (s *Session) existingCredential() (string, agentclient.TokenSource, error) 
 	return token, source, nil
 }
 
-// summarize turns the checks into the step's result: every critical check must be ok.
+// summarize turns the checks into the step's result: every critical check of the agent's own server must be ok.
+// The cluster-wide servers check reports other servers' kedgr nodes, which may be down, behind or not yet registered
+// while setting up or upgrading the agent's server first, so a non-ok servers check is reported as a note rather than
+// failing verify.
 func summarize(checks []api.Check) (string, error) {
 	version := "unknown version"
 	var failed, warned []string
@@ -135,7 +138,7 @@ func summarize(checks []api.Check) (string, error) {
 		if c.Detail != "" {
 			item += ": " + c.Detail
 		}
-		if c.Critical {
+		if c.Critical && c.Name != "servers" {
 			failed = append(failed, item)
 		} else {
 			warned = append(warned, item)
