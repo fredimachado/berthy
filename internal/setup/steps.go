@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -575,11 +576,17 @@ func lastLines(res Result, n int) string {
 	return strings.Join(lines, " | ")
 }
 
+var swarmTokenPattern = regexp.MustCompile(`SWMTKN-[^\s'"\\]+`)
+
+func redactSwarmTokens(s string) string {
+	return swarmTokenPattern.ReplaceAllString(s, "<token>")
+}
+
 // swarmInitScript turns on Swarm, advertising ip. The management port listens on the private address only, not on every address
-// of the server.
+// of the server. Stdout is discarded so Docker's initial join command and token never reach sudo-io or SSH stdout; stderr is kept.
 func swarmInitScript(ip string) string {
 	listen := net.JoinHostPort(ip, "2377")
-	return "docker swarm init --advertise-addr " + shellQuote(ip) + " --listen-addr " + shellQuote(listen) + " 2>&1"
+	return "docker swarm init --advertise-addr " + shellQuote(ip) + " --listen-addr " + shellQuote(listen) + " >/dev/null"
 }
 
 func swarmStep(ctx context.Context, s *Session) (string, string, error) {
@@ -608,8 +615,14 @@ func swarmStep(ctx context.Context, s *Session) (string, string, error) {
 			s.Log.Would(script)
 			return StatusWouldChange, advertise, nil
 		}
-		if _, err := s.change(ctx, "turning on Swarm", script); err != nil {
-			return "", "", err
+		res, err := s.R.Run(ctx, script, nil)
+		clear(res.Stdout)
+		if err != nil {
+			return "", "", fmt.Errorf("turning on Swarm: %w", err)
+		}
+		if res.Code != 0 {
+			safeStderr := []byte(redactSwarmTokens(string(res.Stderr)))
+			return "", "", fmt.Errorf("turning on Swarm: %s", failureText(Result{Stderr: safeStderr, Code: res.Code}))
 		}
 		if err := s.reprobe(ctx); err != nil {
 			return "", "", err
