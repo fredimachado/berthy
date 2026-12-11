@@ -2,6 +2,8 @@
 # Exercise CLI self-update and agent-host refusal; part A needs to reach github.com.
 set -euo pipefail
 . "$(dirname "$0")/../lib.sh"
+private=
+build_dir=
 . "$REPO/test/e2e/setup-v080-fixture.sh"
 umask 077
 unset KEDGR_RELEASE_URL
@@ -57,6 +59,8 @@ label="part A update --check reports availability without changing files"
 printf 'kedgr %s is available; this CLI is v0.0.1\n' "$tag" | cmp -s - "$build_dir/stdout" || die "unexpected stdout: $(cat "$build_dir/stdout")"
 after=$(file_hash "$copy" command) || die "could not hash the checked CLI"
 [ "$before" = "$after" ] || die "update --check changed the CLI"
+mode=$(stat -c %a "$copy") || die "could not read the checked CLI mode"
+[ "$mode" = 751 ] || die "update --check changed mode 0751 to $mode"
 names=$(LC_ALL=C ls -1A "$build_dir/copy") || die "could not list the checked CLI directory"
 [ "$names" = kedgr ] || die "unexpected files after update --check: $names"
 pass "$label"
@@ -91,6 +95,8 @@ for flag in '' --check; do
   [ ! -s "$build_dir/stderr" ] || die "unexpected stderr: $(cat "$build_dir/stderr")"
   after=$(file_hash "$current" command) || die "could not hash the current CLI"
   [ "$after" = "$current_hash" ] || die "${args[*]} changed the current CLI"
+  mode=$(stat -c %a "$current") || die "could not read the current CLI mode"
+  [ "$mode" = 751 ] || die "${args[*]} changed mode 0751 to $mode"
   names=$(LC_ALL=C ls -1A "$current_dir") || die "could not list the current CLI directory"
   [ "$names" = kedgr ] || die "unexpected files after ${args[*]}: $names"
   pass "$label"
@@ -108,6 +114,8 @@ pass "$label"
 label="part B records exactly one installed agent hash"
 agent_bin=/usr/local/bin/kedgr
 before=$(file_hash "$agent_bin" inside) || die "could not record the agent hash"
+agent_mode=$(inside stat -c %a "$agent_bin") || die "could not record the agent mode"
+[[ $agent_mode =~ ^[0-7]{3,4}$ ]] || die "expected exactly one agent mode: $agent_mode"
 pass "$label"
 for flag in '' --check; do
   args=(update)
@@ -121,6 +129,8 @@ for flag in '' --check; do
   grep -Fq 'run kedgr setup' "$private/stderr" || die "missing setup guidance: $(cat "$private/stderr")"
   after=$(file_hash "$agent_bin" inside) || die "could not hash the refused agent"
   [ "$before" = "$after" ] || die "refused update changed the agent"
+  mode=$(inside stat -c %a "$agent_bin") || die "could not read the refused agent mode"
+  [ "$mode" = "$agent_mode" ] || die "refused update changed agent mode $agent_mode to $mode"
   names=$(inside ls -1A /usr/local/bin) || die "could not list the server binary directory"
   if grep -Eq '^(kedgr\.old|\.kedgr-.*)$' <<< "$names"; then die "refused update left files: $names"; fi
   pass "$label"
