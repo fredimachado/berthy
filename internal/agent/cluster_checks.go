@@ -69,7 +69,7 @@ func (c *Cluster) clusterMultiServerChecks(ctx context.Context) ([]monitor.Check
 			if errors.As(err, &unknown) {
 				continue
 			}
-			return nil, false
+			return out, false
 		}
 		if name == "" || name == agentSrv {
 			continue
@@ -87,7 +87,7 @@ func (c *Cluster) clusterMultiServerChecks(ctx context.Context) ([]monitor.Check
 			if errors.As(err, &unknown) {
 				continue
 			}
-			return nil, false
+			return out, false
 		}
 		if name == "" || name == agentSrv {
 			continue

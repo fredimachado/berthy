@@ -339,8 +339,8 @@ func TestClusterChecksInventoryFailurePreservesServerAlerts(t *testing.T) {
 
 		// Record a persisted critical state for server:api1, then simulate a failed inventory read on rebuild.
 		m := &monitor.Monitor{
-			Store:  h.cluster.store,
-			Checks: h.cluster.checks,
+			Store:    h.cluster.store,
+			CheckSet: h.cluster.checkSet,
 		}
 		go m.Run(ctx)
 		synctest.Wait()
@@ -385,8 +385,105 @@ func TestClusterChecksInventoryFailurePreservesServerAlerts(t *testing.T) {
 		if !stillCrit {
 			t.Fatalf("inventory failure during rebuild erased server:api1 alert; store has %+v", after)
 		}
-		if got := h.cluster.checks(ctx); got != nil {
-			t.Fatalf("checks() during inventory failure returned %d checks, want nil (incomplete rebuild)", len(got))
+		if got, complete := h.cluster.checkSet(ctx); complete || len(got) == 0 {
+			t.Fatalf("checkSet() during inventory failure = (%d checks, complete=%v), want partial non-empty set", len(got), complete)
+		}
+	})
+}
+
+func TestClusterColdStartDuringInventoryOutageMonitorsLocalDisk(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer synctest.Wait()
+		defer cancel()
+
+		agentCol := metrics.New(fixedHost{metrics.Host{Mounts: []metrics.Mount{
+			{Path: "/", Total: 10 << 30, Available: 200 << 20},
+		}}}, nilDocker{})
+		remoteCol := metrics.New(fixedHost{metrics.Host{Mounts: []metrics.Mount{
+			{Path: "/", Total: 10 << 30, Available: 8 << 30},
+		}}}, nilDocker{})
+		go agentCol.Run(ctx)
+		go remoteCol.Run(ctx)
+		synctest.Wait()
+
+		cl := &flakyNodesCluster{
+			nodes: []engine.Node{
+				{ID: "n1", Hostname: "pg", Role: "manager", State: "ready", ManagerReachability: "reachable"},
+				{ID: "n2", Hostname: "api1", Role: "worker", State: "ready"},
+			},
+			err: errors.New("swarm manager unavailable"),
+		}
+		hs, err := engine.HostsOf("pg", map[string]engine.Host{"pg": opsHost{nodeDaemon: nodeDaemon{node: "n1"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dialFail := func(context.Context) (net.Conn, error) {
+			return nil, errors.New("connection refused")
+		}
+		hs.RegisterForTest(engine.Remote{NodeID: "n2", Address: netip.MustParseAddrPort("127.0.0.1:7711"), Token: []byte("tok")}, dialFail)
+
+		sh, f, _, _ := clusterRouteFile(t)
+		f.Server = "pg"
+		sh.Engine = engine.Assemble(cl, hs)
+		sh.Collector = agentCol
+		sh.Collectors = map[string]*metrics.Collector{"n2": remoteCol}
+		h := openClusterRouteHost(t, sh, f)
+
+		// Pre-seed a persisted remote server alert from before restart.
+		if err := h.cluster.store.PutCheck(ctx, state.CheckState{
+			Name:   "server:api1",
+			State:  monitor.Critical,
+			Detail: "server api1 is unreachable",
+			Since:  time.Now().Add(-5 * time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Cold-start the cluster monitor while Swarm node list is failing.
+		h.cluster.Start(ctx)
+		synctest.Wait()
+
+		// Advance past one local check interval: local disk and memory checks must exist and run,
+		// while the persisted remote server:api1 state is preserved.
+		<-time.After(5 * time.Second)
+		synctest.Wait()
+
+		stored, err := h.cluster.store.Checks(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		byName := map[string]state.CheckState{}
+		for _, st := range stored {
+			byName[st.Name] = st
+		}
+		if _, ok := byName["disk:/"]; !ok {
+			t.Fatalf("cold start during inventory outage did not install local disk:/ check; store has %+v", stored)
+		}
+		if _, ok := byName["memory"]; !ok {
+			t.Fatalf("cold start during inventory outage did not install local memory check; store has %+v", stored)
+		}
+		if st, ok := byName["server:api1"]; !ok || st.State != monitor.Critical {
+			t.Fatalf("cold start during inventory outage dropped persisted server:api1 state; store has %+v", stored)
+		}
+
+		// Once inventory recovers, the short retry installs remote checks too.
+		cl.mu.Lock()
+		cl.err = nil
+		cl.mu.Unlock()
+		<-time.After(6 * time.Second)
+		synctest.Wait()
+
+		recovered, err := h.cluster.store.Checks(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recByName := map[string]state.CheckState{}
+		for _, st := range recovered {
+			recByName[st.Name] = st
+		}
+		if _, ok := recByName["disk:api1:/"]; !ok {
+			t.Fatalf("after inventory recovery, disk:api1:/ was not installed; store has %+v", recovered)
 		}
 	})
 }

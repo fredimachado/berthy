@@ -119,7 +119,7 @@ func (c *Cluster) Start(ctx context.Context) {
 		Server:    c.hostname,
 		ServerFor: func(name string) string { return clusterCheckServer(name, c.hostname) },
 		Store:     c.store,
-		Checks:    c.checks,
+		CheckSet:  c.checkSet,
 		Notifier:  c.notifier,
 		Log:       infoSink(c.shared.Log),
 	}
@@ -130,13 +130,18 @@ func (c *Cluster) Start(ctx context.Context) {
 }
 
 func (c *Cluster) checks(ctx context.Context) []monitor.Check {
+	out, _ := c.checkSet(ctx)
+	return out
+}
+
+func (c *Cluster) checkSet(ctx context.Context) ([]monitor.Check, bool) {
 	samples := c.samples
 	if samples == nil {
 		samples = func() (metrics.Sample, bool) { return metrics.Sample{}, false }
 	}
 	sample, ok := samples()
 	if !ok && c.samples != nil {
-		return nil // The monitor retries once the collector can name the disks.
+		return nil, false // The monitor retries once the collector can name the disks.
 	}
 	var mounts []string
 	for _, mount := range sample.Host.Mounts {
@@ -154,10 +159,7 @@ func (c *Cluster) checks(ctx context.Context) []monitor.Check {
 	}
 	out = append(out, monitor.MemoryCheck(samples))
 	out = append(out, hostChecks(c.shared.Engine, c.alertConfig.Listen)...)
-	multi, ok := c.clusterMultiServerChecks(ctx)
-	if !ok {
-		return nil
-	}
+	multi, complete := c.clusterMultiServerChecks(ctx)
 	out = append(out, multi...)
 	if c.alerts != nil {
 		for _, channel := range c.publicAlertChannels(ctx) {
@@ -166,7 +168,7 @@ func (c *Cluster) checks(ctx context.Context) []monitor.Check {
 			}))
 		}
 	}
-	return out
+	return out, complete
 }
 
 // ReadServers reads the servers registered in the cluster store, for engine.New: each one's Swarm node ID, address and
