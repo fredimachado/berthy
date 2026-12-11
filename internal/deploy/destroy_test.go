@@ -23,8 +23,8 @@ import (
 // container and image inventory that removals change. Docker refuses an image that a container still uses.
 type destroyDocker struct {
 	*volumeDocker
-	bound      *boundFake
-	imu        sync.Mutex
+	bound          *boundFake
+	imu            sync.Mutex
 	containers     []engine.InventoryContainer
 	images         []engine.InventoryImage
 	project        []engine.ComposeContainer

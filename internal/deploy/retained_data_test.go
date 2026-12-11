@@ -16,11 +16,11 @@ import (
 // flows run end-to-end against a multi-server placementCluster.
 type retainedHost struct {
 	composeVolumeHost
-	removed          []string
-	downs            []engine.ComposeRun
-	keepVolsOnDown   bool
-	postDownVolErr   error
-	downRan          bool
+	removed        []string
+	downs          []engine.ComposeRun
+	keepVolsOnDown bool
+	postDownVolErr error
+	downRan        bool
 }
 
 func (h *retainedHost) RemoveVolume(_ context.Context, name string) error {

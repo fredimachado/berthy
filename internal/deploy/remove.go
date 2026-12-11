@@ -91,17 +91,17 @@ func projectNetworks(ctx context.Context, host Host, project string) ([]state.Cl
 
 // removal is everything a removal needs to know, read once: the plan, and what the run acts on.
 type removal struct {
-	plan          RemovePlan
-	gone          bool // the app has no applied release and was deployed once, so it is already removed
-	retainedOnly  bool // the app is already removed (gone), has retained_data, and req.Volumes is set
-	app           manifest.App
-	m             manifest.Manifest
+	plan           RemovePlan
+	gone           bool // the app has no applied release and was deployed once, so it is already removed
+	retainedOnly   bool // the app is already removed (gone), has retained_data, and req.Volumes is set
+	app            manifest.App
+	m              manifest.Manifest
 	live           []liveBinding     // image apps: the bound services that still exist
 	volumeHosts    map[string]Host   // image apps: Host resolved via volumeHost for each existing declared volume
 	volumeServers  map[string]string // image apps: server name resolved via volumeHost for each existing declared volume
 	checkedServers map[string]bool   // image apps: servers whose declared volumes were checked by existingVolumesFor
 	routes         []state.IngressRoute
-	site          composeSite // Compose apps: the server the project runs on
+	site           composeSite // Compose apps: the server the project runs on
 }
 
 type liveBinding struct {
