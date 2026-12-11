@@ -139,13 +139,22 @@ func TestAdoptShowsPlacementAsItsKey(t *testing.T) {
 	server := "api1"
 	role.Placement = &manifest.Placement{Server: &server}
 	engine1 := loggingPositive{&positiveEngine{spec: live}, "json-file", nil}
-	c := Controller{Engine: engine1, Hosts: hostOf(engine1), Environment: "test"}
+	c := Controller{Engine: namedNodeEngine{engine1, "api1"}, Hosts: OneServer("api1", engine1), Environment: "test"}
 	req := adoptionRequest(role)
 	req.Manifest.Servers = map[string]manifest.Server{"api1": {SSH: "ops@10.0.0.5"}}
 	p, _, err := c.planAdoption(context.Background(), req)
 	if err != nil || len(p.Changes) != 0 {
 		t.Fatalf("changes %q: %v", p.Changes, err)
 	}
+}
+
+type namedNodeEngine struct {
+	Engine
+	server string
+}
+
+func (e namedNodeEngine) Nodes(context.Context) ([]engine.Node, error) {
+	return []engine.Node{{ID: "n1", Hostname: e.server, State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": e.server}}}, nil
 }
 
 func TestAdoptionPlanHasNoLineForAFieldTheManifestSets(t *testing.T) {
