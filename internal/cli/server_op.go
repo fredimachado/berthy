@@ -358,17 +358,13 @@ func execServerDrain(ctx context.Context, opts serverOpOptions, deps serverOpDep
 		return 0
 	}
 	alreadyDrained := target.Availability == "drain"
-	moved, kedgrServices, err := collectMovedServices(ctx, deps.cluster, target.ID, alreadyDrained, roleUptimes)
+	moved, err := collectMovedServices(ctx, deps.cluster, target, opts.name, alreadyDrained, roleUptimes)
 	if err != nil {
 		if alreadyDrained {
 			fmt.Fprintf(errout, "drained %s, but moved tasks could not be confirmed ready elsewhere\n", opts.name)
 			return 1
 		}
 		fmt.Fprintln(errout, "server-op: cannot list Swarm services")
-		return 1
-	}
-	if alreadyDrained && len(moved) == 0 && kedgrServices > 0 {
-		fmt.Fprintf(errout, "drained %s, but moved tasks could not be confirmed ready elsewhere\n", opts.name)
 		return 1
 	}
 	if !alreadyDrained {
@@ -482,18 +478,63 @@ func validMovedServiceIdentity(project, env, app, role string) bool {
 		manifest.ValidAppName(role)
 }
 
-func collectMovedServices(ctx context.Context, cluster serverOpCluster, nodeID string, alreadyDrained bool, roleUptimes map[string]time.Duration) ([]movedService, int, error) {
+// nodeSatisfiesConstraints reports whether target could run a service carrying Swarm placement constraints.
+// Any constraint syntax that cannot be proven to exclude target is treated conservatively as satisfied.
+func nodeSatisfiesConstraints(target engine.Node, targetName string, constraints []string) bool {
+	for _, raw := range constraints {
+		var lhs, rhs string
+		var negate bool
+		if l, r, ok := strings.Cut(raw, "=="); ok {
+			lhs, rhs = strings.TrimSpace(l), strings.TrimSpace(r)
+		} else if l, r, ok := strings.Cut(raw, "!="); ok {
+			lhs, rhs, negate = strings.TrimSpace(l), strings.TrimSpace(r), true
+		} else {
+			continue
+		}
+		var matched bool
+		switch {
+		case strings.HasPrefix(lhs, "node.labels."):
+			key := strings.TrimPrefix(lhs, "node.labels.")
+			if key == "kedgr.server" {
+				matched = nodeLabelMatches(target, key, rhs) || strings.EqualFold(targetName, rhs)
+			} else {
+				matched = nodeLabelMatches(target, key, rhs)
+			}
+		case lhs == "node.role":
+			matched = strings.EqualFold(target.Role, rhs)
+		case lhs == "node.hostname":
+			matched = strings.EqualFold(target.Hostname, rhs)
+		case lhs == "node.id":
+			matched = target.ID == rhs
+		default:
+			continue
+		}
+		if negate {
+			matched = !matched
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+func collectMovedServices(ctx context.Context, cluster serverOpCluster, target engine.Node, targetName string, alreadyDrained bool, roleUptimes map[string]time.Duration) ([]movedService, error) {
 	services, err := cluster.InventoryServices(ctx)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	var moved []movedService
-	kedgrServices := 0
 	for _, svc := range services {
 		var parsed struct {
 			Labels map[string]string
 			Mode   struct {
 				Global *struct{}
+			}
+			TaskTemplate struct {
+				Placement struct {
+					Constraints []string
+				}
 			}
 		}
 		if json.Unmarshal(svc.Spec, &parsed) != nil {
@@ -507,20 +548,27 @@ func collectMovedServices(ctx context.Context, cluster serverOpCluster, nodeID s
 		app := parsed.Labels["kedgr.app"]
 		role := parsed.Labels["kedgr.role"]
 		validIdentity := validMovedServiceIdentity(project, env, app, role)
-		kedgrServices++
-		tasks, err := cluster.ServiceTasks(ctx, svc.ID)
-		if err != nil {
-			return nil, kedgrServices, err
-		}
-		matchedHere := false
-		for _, t := range tasks {
-			if t.NodeID == nodeID && (alreadyDrained || t.State == "running") {
-				matchedHere = true
-				break
+		if alreadyDrained {
+			// On a node that is already drained, task history may have been pruned; check every Kedgr service whose
+			// placement constraints target satisfies (meaning it could have run there).
+			if !nodeSatisfiesConstraints(target, targetName, parsed.TaskTemplate.Placement.Constraints) {
+				continue
 			}
-		}
-		if !matchedHere {
-			continue
+		} else {
+			tasks, err := cluster.ServiceTasks(ctx, svc.ID)
+			if err != nil {
+				return nil, err
+			}
+			runningHere := false
+			for _, t := range tasks {
+				if t.NodeID == target.ID && t.State == "running" {
+					runningHere = true
+					break
+				}
+			}
+			if !runningHere {
+				continue
+			}
 		}
 		ms := movedService{
 			serviceID:     svc.ID,
@@ -552,7 +600,7 @@ func collectMovedServices(ctx context.Context, cluster serverOpCluster, nodeID s
 		}
 		return cmp.Compare(a.serviceID, b.serviceID)
 	})
-	return moved, kedgrServices, nil
+	return moved, nil
 }
 
 type serverOpHealthReader struct {

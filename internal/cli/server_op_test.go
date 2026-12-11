@@ -659,7 +659,7 @@ func TestServerDrainRetryKeepsCheckingUnhealthyReplacement(t *testing.T) {
 
 			out.Reset()
 			errs.Reset()
-			wantUnconfirmed := "drained api2, but moved tasks could not be confirmed ready elsewhere\n"
+			wantUnconfirmed := "drained api2, but shop/prod/web role web is not confirmed ready elsewhere after 10s\n"
 			if code := execServerOp(context.Background(), serverOpOptions{action: "drain", name: "api2", login: "ops", timeout: 10 * time.Second}, deps, &out, &errs); code != 1 || out.Len() != 0 || errs.String() != wantUnconfirmed {
 				t.Fatalf("second drain with pruned history: code=%d out=%q err=%q, want exit 1 %q", code, out.String(), errs.String(), wantUnconfirmed)
 			}
@@ -1004,4 +1004,77 @@ func TestServerDrainValidatesMovedServiceIdentityLabels(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestServerDrainRetryChecksEveryPlacementMatchingService(t *testing.T) {
+	webSpec := json.RawMessage(`{"Labels":{"kedgr.project":"shop","kedgr.environment":"prod","kedgr.app":"web","kedgr.role":"web"},"Mode":{"Replicated":{"Replicas":1}},"TaskTemplate":{"ContainerSpec":{"Healthcheck":{"Test":["CMD","true"]}},"Placement":{"Constraints":["node.labels.tier==api"]}}}`)
+	workerSpec := json.RawMessage(`{"Labels":{"kedgr.project":"shop","kedgr.environment":"prod","kedgr.app":"worker","kedgr.role":"worker"},"Mode":{"Replicated":{"Replicas":1}},"TaskTemplate":{"ContainerSpec":{"Healthcheck":{"Test":["CMD","true"]}},"Placement":{"Constraints":["node.labels.tier==api"]}}}`)
+	pinnedSpec := json.RawMessage(`{"Labels":{"kedgr.project":"shop","kedgr.environment":"prod","kedgr.app":"pinned","kedgr.role":"pinned"},"Mode":{"Replicated":{"Replicas":1}},"TaskTemplate":{"ContainerSpec":{"Healthcheck":{"Test":["CMD","true"]}},"Placement":{"Constraints":["node.labels.kedgr.server==api1"]}}}`)
+
+	synctest.Test(t, func(t *testing.T) {
+		cluster := newFakeServerOpCluster()
+		hosts := newFakeServerOpHosts()
+		cluster.services = []engine.InventoryService{
+			{ID: "svc-web", Spec: webSpec},
+			{ID: "svc-worker", Spec: workerSpec},
+			{ID: "svc-pinned", Spec: pinnedSpec},
+		}
+		cluster.snaps["svc-web"] = engine.ServiceSnapshot{ID: "svc-web", Spec: webSpec}
+		cluster.snaps["svc-worker"] = engine.ServiceSnapshot{ID: "svc-worker", Spec: workerSpec}
+		cluster.snaps["svc-pinned"] = engine.ServiceSnapshot{ID: "svc-pinned", Spec: pinnedSpec}
+		cluster.tasks["svc-web"] = []engine.ServiceTask{
+			{ID: "w1", ServiceID: "svc-web", NodeID: opAPI2NodeID, ContainerID: "cw1", Slot: 1, DesiredState: "running", State: "running"},
+		}
+		cluster.tasks["svc-worker"] = []engine.ServiceTask{
+			{ID: "k1", ServiceID: "svc-worker", NodeID: opAPI2NodeID, ContainerID: "ck1", Slot: 1, DesiredState: "running", State: "running"},
+		}
+		cluster.tasks["svc-pinned"] = []engine.ServiceTask{
+			{ID: "p1", ServiceID: "svc-pinned", NodeID: opAPI1NodeID, ContainerID: "cp1", Slot: 1, DesiredState: "running", State: "running"},
+		}
+		hosts.hosts["api1"].health["cw2"] = "healthy"
+		hosts.hosts["api1"].health["ck2"] = "starting"
+		hosts.hosts["api1"].health["cp1"] = "starting" // pinned to api1 only: must not block api2 drain
+
+		cluster.onDrain = func() {
+			cluster.mu.Lock()
+			// web keeps its shutdown task on api2 and becomes healthy on api1;
+			// worker loses its task history on api2 while its replacement on api1 stays starting.
+			cluster.tasks["svc-web"] = []engine.ServiceTask{
+				{ID: "w1", ServiceID: "svc-web", NodeID: opAPI2NodeID, ContainerID: "cw1", Slot: 1, DesiredState: "shutdown", State: "shutdown"},
+				{ID: "w2", ServiceID: "svc-web", NodeID: opAPI1NodeID, ContainerID: "cw2", Slot: 1, DesiredState: "running", State: "running"},
+			}
+			cluster.tasks["svc-worker"] = []engine.ServiceTask{
+				{ID: "k2", ServiceID: "svc-worker", NodeID: opAPI1NodeID, ContainerID: "ck2", Slot: 1, DesiredState: "running", State: "running"},
+			}
+			cluster.mu.Unlock()
+		}
+
+		var journals []string
+		deps := newTestServerOpDeps(cluster, hosts, nil, nil, &journals)
+		wantWorker := "drained api2, but shop/prod/worker role worker is not confirmed ready elsewhere after 10s\n"
+
+		// 1. First drain times out on worker.
+		var out, errs bytes.Buffer
+		if code := execServerOp(context.Background(), serverOpOptions{action: "drain", name: "api2", login: "ops", timeout: 10 * time.Second}, deps, &out, &errs); code != 1 || errs.String() != wantWorker {
+			t.Fatalf("first drain: code=%d out=%q err=%q, want exit 1 %q", code, out.String(), errs.String(), wantWorker)
+		}
+
+		// 2. Retry on already-drained api2: even though web still has task history and worker does not,
+		// worker's placement matches api2 so retry MUST still check worker and fail while ck2 is starting.
+		out.Reset()
+		errs.Reset()
+		if code := execServerOp(context.Background(), serverOpOptions{action: "drain", name: "api2", login: "ops", timeout: 10 * time.Second}, deps, &out, &errs); code != 1 || out.Len() != 0 || errs.String() != wantWorker {
+			t.Fatalf("second drain (K3 two-service retry): code=%d out=%q err=%q, want exit 1 %q", code, out.String(), errs.String(), wantWorker)
+		}
+
+		// 3. Once worker becomes healthy on api1, retry succeeds even though pinned (api1-only) stays starting.
+		hosts.hosts["api1"].mu.Lock()
+		hosts.hosts["api1"].health["ck2"] = "healthy"
+		hosts.hosts["api1"].mu.Unlock()
+		out.Reset()
+		errs.Reset()
+		if code := execServerOp(context.Background(), serverOpOptions{action: "drain", name: "api2", login: "ops", timeout: 10 * time.Second}, deps, &out, &errs); code != 0 || errs.Len() != 0 || out.String() != "drained api2; every moved task is ready elsewhere\n" {
+			t.Fatalf("third drain after worker healthy: code=%d out=%q err=%q", code, out.String(), errs.String())
+		}
+	})
 }
