@@ -69,7 +69,7 @@ func runUpdate(args []string, out, errout io.Writer) (code int) {
 		return 2
 	}
 	if arg, ok := flags.parse(args); !ok {
-		if strings.HasPrefix(arg, "-") {
+		if strings.HasPrefix(arg, "-") && !slices.ContainsFunc(flags, func(option localFlag) bool { return option.name == arg }) {
 			fmt.Fprintf(errout, "unknown flag %s\n", arg)
 		} else {
 			fmt.Fprintln(errout, updateUsage)
