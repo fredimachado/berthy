@@ -1,18 +1,29 @@
 package selfupdate
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"kedgr/internal/selfupdate/selfupdatetest"
 )
+
+func init() { selfupdatetest.HelperMain() }
 
 func TestAssetName(t *testing.T) {
 	for _, tc := range []struct {
@@ -168,4 +179,474 @@ func TestLatestRedirect(t *testing.T) {
 			t.Fatalf("Requests() = %v, want [/latest]", gotReqs)
 		}
 	})
+}
+
+func testBinaryBytes(t *testing.T) []byte {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	b, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatalf("read test executable: %v", err)
+	}
+	return b
+}
+
+func bytesSHA256(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func fileSHA256(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return bytesSHA256(b)
+}
+
+func dirNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir %s: %v", dir, err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func formatDirEntries(t *testing.T, dir string) string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir %s: %v", dir, err)
+	}
+	parts := make([]string, 0, len(entries))
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			t.Fatalf("Info %s: %v", e.Name(), err)
+		}
+		parts = append(parts, fmt.Sprintf("%s size=%d mode=%s", e.Name(), info.Size(), info.Mode()))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func installTestTarget(t *testing.T, dir, name string, data []byte, mode fs.FileMode) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, data, mode); err != nil {
+		t.Fatalf("write target %s: %v", p, err)
+	}
+	if err := os.Chmod(p, mode); err != nil {
+		t.Fatalf("chmod target %s: %v", p, err)
+	}
+	return p
+}
+
+func baseConfig(site *selfupdatetest.Site, target, current string) Config {
+	return Config{
+		Current:    current,
+		OS:         runtime.GOOS,
+		Arch:       runtime.GOARCH,
+		Executable: target,
+		Base:       site.Server.URL + "/dl",
+		LatestURL:  site.Server.URL + "/latest",
+		Keys:       selfupdatetest.Keys(),
+		Client:     site.Server.Client(),
+	}
+}
+
+func targetName() string {
+	if runtime.GOOS == "windows" {
+		return "kedgr.exe"
+	}
+	return "kedgr"
+}
+
+func TestUpdateReplacesTheBinary(t *testing.T) {
+	served := testBinaryBytes(t)
+	prev := []byte("previous kedgr binary")
+	if bytesSHA256(prev) == bytesSHA256(served) {
+		t.Fatal("test fixture error: installed and served hashes match")
+	}
+
+	dir := t.TempDir()
+	target := installTestTarget(t, dir, targetName(), prev, 0o751)
+	resolvedTarget, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("before: %s", formatDirEntries(t, dir))
+
+	site := selfupdatetest.NewSite(t)
+	site.Latest = "v2.1.0"
+	site.Publish("v2.1.0", AssetName(runtime.GOOS, runtime.GOARCH), served)
+	t.Setenv("KEDGR_SELFUPDATE_HELPER", "v2.1.0")
+
+	res, err := Run(context.Background(), baseConfig(site, target, "v2.0.0"), Request{})
+	if err != nil {
+		t.Fatalf("Run = %v", err)
+	}
+	t.Logf("after: %s", formatDirEntries(t, dir))
+	wantOld := resolvedTarget + ".old"
+	if res.Status != StatusUpdated || res.Current != "v2.0.0" || res.Version != "v2.1.0" || res.Path != resolvedTarget || res.Previous != wantOld {
+		t.Fatalf("Result = %+v", res)
+	}
+	gotTarget, err := os.ReadFile(resolvedTarget)
+	if err != nil {
+		t.Fatalf("read target: %v", err)
+	}
+	if !bytes.Equal(gotTarget, served) {
+		t.Fatalf("target sha256 = %s, want %s", bytesSHA256(gotTarget), bytesSHA256(served))
+	}
+	gotOld, err := os.ReadFile(wantOld)
+	if err != nil {
+		t.Fatalf("read .old: %v", err)
+	}
+	if !bytes.Equal(gotOld, prev) {
+		t.Fatalf(".old bytes = %q, want %q", gotOld, prev)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Lstat(resolvedTarget)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o751 {
+			t.Fatalf("target mode = %o, want 751", info.Mode().Perm())
+		}
+	}
+	for _, name := range dirNames(t, dir) {
+		if strings.HasPrefix(name, ".kedgr-update-") || strings.HasPrefix(name, ".kedgr-old-") {
+			t.Fatalf("leftover temp file %q in %s", name, dir)
+		}
+	}
+}
+
+func TestCheckChangesNothing(t *testing.T) {
+	served := testBinaryBytes(t)
+	prev := []byte("previous kedgr binary")
+	if bytesSHA256(prev) == bytesSHA256(served) {
+		t.Fatal("test fixture error: installed and served hashes match")
+	}
+
+	dir := t.TempDir()
+	target := installTestTarget(t, dir, targetName(), prev, 0o755)
+	beforeNames := dirNames(t, dir)
+	beforeHash := fileSHA256(t, target)
+
+	site := selfupdatetest.NewSite(t)
+	site.Latest = "v2.1.0"
+	site.Publish("v2.1.0", AssetName(runtime.GOOS, runtime.GOARCH), served)
+	t.Setenv("KEDGR_SELFUPDATE_HELPER", "v2.1.0")
+
+	res, err := Run(context.Background(), baseConfig(site, target, "v2.0.0"), Request{Check: true})
+	if err != nil {
+		t.Fatalf("Run = %v", err)
+	}
+	if res.Status != StatusAvailable || res.Current != "v2.0.0" || res.Version != "v2.1.0" || res.Path != "" || res.Previous != "" {
+		t.Fatalf("Result = %+v", res)
+	}
+	if got := dirNames(t, dir); !slices.Equal(got, beforeNames) {
+		t.Fatalf("dir entries = %v, want %v", got, beforeNames)
+	}
+	if got := fileSHA256(t, target); got != beforeHash {
+		t.Fatalf("target hash changed: %s != %s", got, beforeHash)
+	}
+	if got := site.Requests(); !slices.Equal(got, []string{"/latest"}) {
+		t.Fatalf("Requests() = %v, want [/latest]", got)
+	}
+}
+
+func TestAlreadyCurrentAndNewer(t *testing.T) {
+	served := testBinaryBytes(t)
+	prev := []byte("previous kedgr binary")
+	if bytesSHA256(prev) == bytesSHA256(served) {
+		t.Fatal("test fixture error: installed and served hashes match")
+	}
+
+	for _, tc := range []struct {
+		name       string
+		current    string
+		latest     string
+		wantStatus Status
+	}{
+		{"current", "v2.1.0", "v2.1.0", StatusCurrent},
+		{"newer", "v2.2.0", "v2.1.0", StatusNewer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			target := installTestTarget(t, dir, targetName(), prev, 0o755)
+			beforeNames := dirNames(t, dir)
+			beforeHash := fileSHA256(t, target)
+
+			site := selfupdatetest.NewSite(t)
+			site.Latest = tc.latest
+			site.Publish(tc.latest, AssetName(runtime.GOOS, runtime.GOARCH), served)
+			t.Setenv("KEDGR_SELFUPDATE_HELPER", tc.latest)
+
+			res, err := Run(context.Background(), baseConfig(site, target, tc.current), Request{})
+			if err != nil {
+				t.Fatalf("Run = %v", err)
+			}
+			if res.Status != tc.wantStatus || res.Current != tc.current || res.Version != tc.latest || res.Path != "" || res.Previous != "" {
+				t.Fatalf("Result = %+v, want status %s", res, tc.wantStatus)
+			}
+			if got := dirNames(t, dir); !slices.Equal(got, beforeNames) {
+				t.Fatalf("dir entries = %v, want %v", got, beforeNames)
+			}
+			if got := fileSHA256(t, target); got != beforeHash {
+				t.Fatalf("target hash changed")
+			}
+			if got := site.Requests(); !slices.Equal(got, []string{"/latest"}) {
+				t.Fatalf("Requests() = %v, want [/latest]", got)
+			}
+		})
+	}
+}
+
+func TestPinInstallsThatVersion(t *testing.T) {
+	served := testBinaryBytes(t)
+	prev := []byte("previous kedgr binary")
+	if bytesSHA256(prev) == bytesSHA256(served) {
+		t.Fatal("test fixture error: installed and served hashes match")
+	}
+	asset := AssetName(runtime.GOOS, runtime.GOARCH)
+
+	for _, tc := range []struct {
+		name       string
+		current    string
+		pin        string
+		wantStatus Status
+	}{
+		{"older prerelease", "v2.1.0", "v1.0.0-rc.1", StatusUpdated},
+		{"different build metadata", "v2.1.0+build.1", "v2.1.0+build.2", StatusUpdated},
+		{"equal to current", "v2.1.0", "v2.1.0", StatusCurrent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			target := installTestTarget(t, dir, targetName(), prev, 0o755)
+			beforeHash := fileSHA256(t, target)
+
+			site := selfupdatetest.NewSite(t)
+			site.Latest = "v9.9.9"
+			site.Publish(tc.pin, asset, served)
+			t.Setenv("KEDGR_SELFUPDATE_HELPER", tc.pin)
+
+			res, err := Run(context.Background(), baseConfig(site, target, tc.current), Request{Version: tc.pin})
+			if err != nil {
+				t.Fatalf("Run = %v", err)
+			}
+			if res.Status != tc.wantStatus || res.Version != tc.pin {
+				t.Fatalf("Result = %+v, want status %s version %s", res, tc.wantStatus, tc.pin)
+			}
+			if slices.Contains(site.Requests(), "/latest") {
+				t.Fatalf("pin requested /latest: %v", site.Requests())
+			}
+			if tc.wantStatus == StatusCurrent {
+				if len(site.Requests()) != 0 {
+					t.Fatalf("equal pin sent requests: %v", site.Requests())
+				}
+				if got := fileSHA256(t, target); got != beforeHash {
+					t.Fatalf("target hash changed on equal pin")
+				}
+				return
+			}
+			if got := fileSHA256(t, target); got != bytesSHA256(served) {
+				t.Fatalf("target hash = %s, want %s", got, bytesSHA256(served))
+			}
+			gotOld, err := os.ReadFile(res.Previous)
+			if err != nil || !bytes.Equal(gotOld, prev) {
+				t.Fatalf(".old = (%q, %v), want %q", gotOld, err, prev)
+			}
+		})
+	}
+}
+
+func TestRefusalsBeforeAnyRequest(t *testing.T) {
+	t.Run("agent marker exists", func(t *testing.T) {
+		dir := t.TempDir()
+		target := installTestTarget(t, dir, targetName(), []byte("prev"), 0o755)
+		marker := filepath.Join(dir, "kedgr.service")
+		if err := os.WriteFile(marker, []byte("unit"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		site := selfupdatetest.NewSite(t)
+		cfg := baseConfig(site, target, "v2.0.0")
+		cfg.AgentMarkers = []string{marker}
+
+		_, err := Run(context.Background(), cfg, Request{})
+		want := "a Kedgr agent is installed on this machine (" + marker + " exists): kedgr update does not replace an agent's binary; run kedgr setup with a newer CLI to upgrade it"
+		assertRefusal(t, err, want)
+		if got := site.Requests(); len(got) != 0 {
+			t.Fatalf("Requests() = %v, want none", got)
+		}
+	})
+
+	t.Run("agent marker unreadable", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("chmod 000 does not block Lstat on Windows or as root")
+		}
+		dir := t.TempDir()
+		target := installTestTarget(t, dir, targetName(), []byte("prev"), 0o755)
+		locked := filepath.Join(dir, "locked")
+		if err := os.Mkdir(locked, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		marker := filepath.Join(locked, "kedgr.service")
+		if err := os.Chmod(locked, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+
+		site := selfupdatetest.NewSite(t)
+		cfg := baseConfig(site, target, "v2.0.0")
+		cfg.AgentMarkers = []string{marker}
+
+		_, err := Run(context.Background(), cfg, Request{})
+		want := "cannot tell whether a Kedgr agent is installed on this machine (" + marker + " could not be checked): kedgr update does not replace an agent's binary; run kedgr setup with a newer CLI to upgrade it"
+		assertRefusal(t, err, want)
+		if got := site.Requests(); len(got) != 0 {
+			t.Fatalf("Requests() = %v, want none", got)
+		}
+	})
+
+	t.Run("development build", func(t *testing.T) {
+		dir := t.TempDir()
+		target := installTestTarget(t, dir, targetName(), []byte("prev"), 0o755)
+		site := selfupdatetest.NewSite(t)
+
+		_, err := Run(context.Background(), baseConfig(site, target, "dev"), Request{})
+		assertRefusal(t, err, "this CLI is a development build: kedgr update replaces a release only")
+		if got := site.Requests(); len(got) != 0 {
+			t.Fatalf("Requests() = %v, want none", got)
+		}
+	})
+
+	t.Run("agent marker precedes dev build", func(t *testing.T) {
+		dir := t.TempDir()
+		target := installTestTarget(t, dir, targetName(), []byte("prev"), 0o755)
+		marker := filepath.Join(dir, "kedgr.service")
+		if err := os.WriteFile(marker, []byte("unit"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		site := selfupdatetest.NewSite(t)
+		cfg := baseConfig(site, target, "dev")
+		cfg.AgentMarkers = []string{marker}
+
+		_, err := Run(context.Background(), cfg, Request{})
+		want := "a Kedgr agent is installed on this machine (" + marker + " exists): kedgr update does not replace an agent's binary; run kedgr setup with a newer CLI to upgrade it"
+		assertRefusal(t, err, want)
+		if got := site.Requests(); len(got) != 0 {
+			t.Fatalf("Requests() = %v, want none", got)
+		}
+	})
+
+	t.Run("mirror without pin", func(t *testing.T) {
+		dir := t.TempDir()
+		target := installTestTarget(t, dir, targetName(), []byte("prev"), 0o755)
+		site := selfupdatetest.NewSite(t)
+		cfg := baseConfig(site, target, "v2.0.0")
+		cfg.LatestURL = ""
+
+		_, err := Run(context.Background(), cfg, Request{})
+		assertRefusal(t, err, "KEDGR_RELEASE_URL is set, and a mirror has no latest release: pass --version")
+		if got := site.Requests(); len(got) != 0 {
+			t.Fatalf("Requests() = %v, want none", got)
+		}
+	})
+
+	t.Run("target is a directory", func(t *testing.T) {
+		dir := t.TempDir()
+		resolvedDir, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		site := selfupdatetest.NewSite(t)
+
+		_, err = Run(context.Background(), baseConfig(site, dir, "v2.0.0"), Request{})
+		assertRefusal(t, err, "cannot update "+resolvedDir+": it is not a regular file")
+		if got := site.Requests(); len(got) != 0 {
+			t.Fatalf("Requests() = %v, want none", got)
+		}
+	})
+}
+
+func assertRefusal(t *testing.T, err error, want string) {
+	t.Helper()
+	var r *Refusal
+	if !errors.As(err, &r) || r.Text != want {
+		t.Fatalf("err = %v, want *Refusal{%q}", err, want)
+	}
+}
+
+func TestSymlinkKeepsTheLink(t *testing.T) {
+	served := testBinaryBytes(t)
+	prev := []byte("previous symlink target binary")
+	if bytesSHA256(prev) == bytesSHA256(served) {
+		t.Fatal("test fixture error: installed and served hashes match")
+	}
+
+	dir := t.TempDir()
+	realDir := filepath.Join(dir, "real")
+	linkDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(linkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realTarget := installTestTarget(t, realDir, targetName(), prev, 0o755)
+	linkPath := filepath.Join(linkDir, targetName())
+	if err := os.Symlink(realTarget, linkPath); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks require privileges on Windows: %v", err)
+		}
+		t.Fatal(err)
+	}
+	resolvedTarget, err := filepath.EvalSymlinks(realTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	site := selfupdatetest.NewSite(t)
+	site.Latest = "v2.1.0"
+	site.Publish("v2.1.0", AssetName(runtime.GOOS, runtime.GOARCH), served)
+	t.Setenv("KEDGR_SELFUPDATE_HELPER", "v2.1.0")
+
+	res, err := Run(context.Background(), baseConfig(site, linkPath, "v2.0.0"), Request{})
+	if err != nil {
+		t.Fatalf("Run = %v", err)
+	}
+	wantOld := resolvedTarget + ".old"
+	if res.Status != StatusUpdated || res.Path != resolvedTarget || res.Previous != wantOld {
+		t.Fatalf("Result = %+v, want Path=%s Previous=%s", res, resolvedTarget, wantOld)
+	}
+	linkInfo, err := os.Lstat(linkPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if linkInfo.Mode()&fs.ModeSymlink == 0 {
+		t.Fatalf("%s is no longer a symlink (mode %v)", linkPath, linkInfo.Mode())
+	}
+	gotLinkDest, err := os.Readlink(linkPath)
+	if err != nil || gotLinkDest != realTarget {
+		t.Fatalf("Readlink = (%q, %v), want %q", gotLinkDest, err, realTarget)
+	}
+	if got := fileSHA256(t, resolvedTarget); got != bytesSHA256(served) {
+		t.Fatalf("target hash = %s, want %s", got, bytesSHA256(served))
+	}
+	gotOld, err := os.ReadFile(wantOld)
+	if err != nil || !bytes.Equal(gotOld, prev) {
+		t.Fatalf(".old = (%q, %v), want %q", gotOld, err, prev)
+	}
+	if _, err := os.Lstat(linkPath + ".old"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("unexpected %s.old beside symlink: %v", linkPath, err)
+	}
 }

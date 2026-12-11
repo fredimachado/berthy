@@ -4,14 +4,25 @@ package selfupdate
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
+	"kedgr/internal/fsretry"
+	"kedgr/internal/releasesig"
 	"kedgr/internal/version"
 )
 
@@ -57,6 +68,18 @@ type Refusal struct{ Text string }
 
 func (r *Refusal) Error() string { return r.Text }
 
+const (
+	maxChecksumsBytes int64 = 1 << 20 // 1 MiB
+	maxSignatureBytes int64 = 4 << 10 // 4 KiB
+)
+
+var (
+	// rename is called by swap; tests replace it to simulate a rename failure.
+	rename = fsretry.Rename
+	// maxDownloadBytes bounds the downloaded release binary; tests lower it to exercise the limit.
+	maxDownloadBytes int64 = 512 << 20
+)
+
 // ParseVersion returns s and true when s starts with "v" and is a valid semantic release version.
 func ParseVersion(s string) (string, bool) {
 	if !strings.HasPrefix(s, "v") {
@@ -97,6 +120,276 @@ func NewClient() *http.Client {
 			return nil
 		},
 	}
+}
+
+// Run resolves, verifies, downloads, self-tests, and replaces the running CLI binary.
+func Run(ctx context.Context, cfg Config, req Request) (Result, error) {
+	// 1. Refuse before anything else when a Kedgr agent is installed or cannot be checked.
+	if err := refuseAgent(cfg.AgentMarkers); err != nil {
+		return Result{}, err
+	}
+	// 2. Refuse development builds.
+	if _, ok := ParseVersion(cfg.Current); !ok {
+		return Result{}, &Refusal{Text: "this CLI is a development build: kedgr update replaces a release only"}
+	}
+	// 3. Refuse a mirror without an explicit version pin.
+	if cfg.LatestURL == "" && req.Version == "" {
+		return Result{}, &Refusal{Text: "KEDGR_RELEASE_URL is set, and a mirror has no latest release: pass --version"}
+	}
+	// 4. Resolve the executable target and verify .old is not a non-regular obstacle.
+	target, targetMode, old, err := resolveTarget(cfg.Executable)
+	if err != nil {
+		return Result{}, err
+	}
+
+	client := cfg.Client
+	if client == nil {
+		client = NewClient()
+	}
+
+	// 5. Resolve the target release version.
+	resolved := req.Version
+	if resolved == "" {
+		resolved, err = latest(ctx, client, cfg.LatestURL)
+		if err != nil {
+			return Result{}, err
+		}
+	}
+
+	// 6. Decide whether there is anything to install.
+	if req.Version != "" {
+		if req.Version == cfg.Current {
+			return Result{Status: StatusCurrent, Current: cfg.Current, Version: resolved}, nil
+		}
+	} else {
+		cmp, _ := version.Compare(resolved, cfg.Current)
+		switch {
+		case cmp == 0:
+			return Result{Status: StatusCurrent, Current: cfg.Current, Version: resolved}, nil
+		case cmp < 0:
+			return Result{Status: StatusNewer, Current: cfg.Current, Version: resolved}, nil
+		}
+	}
+
+	// 7. Check-only mode stops before fetching checksums or touching any file.
+	if req.Check {
+		return Result{Status: StatusAvailable, Current: cfg.Current, Version: resolved}, nil
+	}
+
+	// 8. Fetch and verify signed checksums for this platform's asset.
+	asset := AssetName(cfg.OS, cfg.Arch)
+	wantDigest, err := verifiedAssetDigest(ctx, client, cfg, resolved, asset)
+	if err != nil {
+		return Result{}, err
+	}
+
+	// 9. Create the staging temp file in the target's directory before downloading the binary.
+	tempFile, err := createStagingFile(filepath.Dir(target))
+	if err != nil {
+		return Result{}, err
+	}
+	tempPath := tempFile.Name()
+	fClosed := false
+	tempSwapped := false
+	defer func() {
+		if !fClosed {
+			_ = tempFile.Close() //nolint:errcheck // The download or verification error already determines the outcome.
+		}
+		if !tempSwapped {
+			_ = fsretry.Remove(tempPath) //nolint:errcheck // The update error or swap result already determines the outcome.
+		}
+	}()
+
+	// 10. Download the binary through SHA-256, verify digest, sync, close, and apply target mode.
+	if err := downloadAsset(ctx, client, cfg.Base, resolved, asset, wantDigest, tempFile); err != nil {
+		return Result{}, err
+	}
+	if err := tempFile.Sync(); err != nil {
+		return Result{}, err
+	}
+	fClosed = true
+	if err := tempFile.Close(); err != nil {
+		return Result{}, err
+	}
+	if err := os.Chmod(tempPath, targetMode); err != nil {
+		return Result{}, err
+	}
+
+	// 11. Self-test the downloaded binary.
+	if err := selfTest(ctx, tempPath, asset, resolved); err != nil {
+		return Result{}, err
+	}
+
+	// 12. Swap the verified binary into place.
+	if err := swap(target, tempPath, old, targetMode); err != nil {
+		return Result{}, err
+	}
+	tempSwapped = true
+	return Result{
+		Status:   StatusUpdated,
+		Current:  cfg.Current,
+		Version:  resolved,
+		Path:     target,
+		Previous: old,
+	}, nil
+}
+
+func refuseAgent(markers []string) error {
+	for _, path := range markers {
+		_, err := os.Lstat(path)
+		if err == nil {
+			return &Refusal{Text: fmt.Sprintf("a Kedgr agent is installed on this machine (%s exists): kedgr update does not replace an agent's binary; run kedgr setup with a newer CLI to upgrade it", path)}
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return &Refusal{Text: fmt.Sprintf("cannot tell whether a Kedgr agent is installed on this machine (%s could not be checked): kedgr update does not replace an agent's binary; run kedgr setup with a newer CLI to upgrade it", path)}
+		}
+	}
+	return nil
+}
+
+func resolveTarget(executable string) (target string, mode fs.FileMode, old string, err error) {
+	target, err = filepath.EvalSymlinks(executable)
+	if err != nil {
+		return "", 0, "", &Refusal{Text: fmt.Sprintf("cannot update %s: it is not a regular file", executable)}
+	}
+	info, err := os.Lstat(target)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", 0, "", &Refusal{Text: fmt.Sprintf("cannot update %s: it is not a regular file", target)}
+	}
+	old = target + ".old"
+	oldInfo, err := os.Lstat(old)
+	if err == nil && !oldInfo.Mode().IsRegular() || err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", 0, "", &Refusal{Text: fmt.Sprintf("%s is in the way and is not a file kedgr update keeps there: move it and run kedgr update again", old)}
+	}
+	return target, info.Mode().Perm(), old, nil
+}
+
+func verifiedAssetDigest(ctx context.Context, client *http.Client, cfg Config, ver, asset string) (string, error) {
+	base := strings.TrimRight(cfg.Base, "/") + "/" + ver + "/"
+	sums, err := fetchLimited(ctx, client, base+"checksums.txt", "checksums.txt", ver, maxChecksumsBytes, false)
+	if err != nil {
+		return "", err
+	}
+	sig, err := fetchLimited(ctx, client, base+"checksums.txt.sig", "checksums.txt.sig", ver, maxSignatureBytes, true)
+	if err != nil {
+		return "", err
+	}
+	digest, err := releasesig.Digest(cfg.Keys, ver, sums, sig, asset)
+	switch {
+	case err == nil:
+		return digest, nil
+	case errors.Is(err, releasesig.ErrNoKeys):
+		return "", &Refusal{Text: fmt.Sprintf("this CLI has no release signing key to verify release %s", ver)}
+	case errors.Is(err, releasesig.ErrMalformed):
+		return "", &Refusal{Text: fmt.Sprintf("checksums.txt.sig of release %s is not a signature", ver)}
+	case errors.Is(err, releasesig.ErrNoEntry):
+		return "", &Refusal{Text: fmt.Sprintf("release %s has no file for %s/%s", ver, cfg.OS, cfg.Arch)}
+	case errors.Is(err, releasesig.ErrManyEntries):
+		return "", &Refusal{Text: fmt.Sprintf("the signed checksums.txt of release %s has more than one entry for %s", ver, asset)}
+	default:
+		return "", &Refusal{Text: fmt.Sprintf("checksums.txt of release %s is not signed by a release key this CLI knows: update to an earlier release first with --version, or install the release by hand", ver)}
+	}
+}
+
+func fetchLimited(ctx context.Context, client *http.Client, rawURL, file, ver string, limit int64, isSig bool) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("downloading %s of release %s: %w", file, ver, err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("downloading %s of release %s: %w", file, ver, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		if isSig && resp.StatusCode == http.StatusNotFound {
+			return nil, &Refusal{Text: fmt.Sprintf("release %s has no checksums.txt.sig, so it cannot be verified", ver)}
+		}
+		return nil, fmt.Errorf("downloading %s of release %s: HTTP %d", file, ver, resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("downloading %s of release %s: %w", file, ver, err)
+	}
+	if int64(len(data)) > limit {
+		if isSig {
+			return nil, &Refusal{Text: fmt.Sprintf("checksums.txt.sig of release %s is not a signature", ver)}
+		}
+		return nil, fmt.Errorf("downloading %s of release %s: response exceeds size limit", file, ver)
+	}
+	return data, nil
+}
+
+func createStagingFile(dir string) (*os.File, error) {
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	f, err := os.CreateTemp(dir, ".kedgr-update-*"+ext)
+	if err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			return nil, &Refusal{Text: fmt.Sprintf("cannot write to %s: run kedgr update with the rights to change that folder", dir)}
+		}
+		return nil, err
+	}
+	return f, nil
+}
+
+func downloadAsset(ctx context.Context, client *http.Client, base, ver, asset, wantDigest string, dst io.Writer) error {
+	rawURL := strings.TrimRight(base, "/") + "/" + ver + "/" + asset
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return fmt.Errorf("downloading %s of release %s: %w", asset, ver, err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("downloading %s of release %s: %w", asset, ver, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("downloading %s of release %s: HTTP %d", asset, ver, resp.StatusCode)
+	}
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(resp.Body, maxDownloadBytes+1))
+	if err != nil {
+		return fmt.Errorf("downloading %s of release %s: %w", asset, ver, err)
+	}
+	if n > maxDownloadBytes || hex.EncodeToString(h.Sum(nil)) != wantDigest {
+		return &Refusal{Text: fmt.Sprintf("the downloaded %s does not match the signed checksum of release %s", asset, ver)}
+	}
+	return nil
+}
+
+func selfTest(ctx context.Context, binaryPath, asset, ver string) error {
+	cmd := exec.CommandContext(ctx, binaryPath, "version", "--json")
+	out, err := cmd.Output()
+	if err != nil {
+		return &Refusal{Text: fmt.Sprintf("the downloaded %s does not report release %s when run", asset, ver)}
+	}
+	var report struct {
+		Version string `json:"version"`
+		Release bool   `json:"release"`
+	}
+	if err := json.Unmarshal(out, &report); err != nil || report.Version != ver || !report.Release {
+		return &Refusal{Text: fmt.Sprintf("the downloaded %s does not report release %s when run", asset, ver)}
+	}
+	return nil
+}
+
+func removeStale(old string) error {
+	info, err := os.Lstat(old)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return &Refusal{Text: fmt.Sprintf("%s is in the way and is not a file kedgr update keeps there: move it and run kedgr update again", old)}
+	}
+	if err := fsretry.Remove(old); err != nil {
+		return &Refusal{Text: fmt.Sprintf("the previous binary %s could not be removed: stop any running kedgr (for example kedgr mcp or kedgr ui) and run kedgr update again", old)}
+	}
+	return nil
 }
 
 var latestTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
