@@ -1191,6 +1191,11 @@ func (c *Controller) removeVolumeOn(ctx context.Context, host Host, name string,
 		var status *engine.StatusError
 		switch {
 		case err == nil:
+			// Confirm absence with one inspect on the same server: 404 means absent, anything else fails closed.
+			found, verr := ve.VolumeExists(ctx, name)
+			if verr != nil || found {
+				return false, errRemoveVolume
+			}
 			step("removed volume " + name)
 			if c.Reserve == nil {
 				c.settle(ctx, []state.Claim{claim})

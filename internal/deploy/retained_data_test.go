@@ -26,15 +26,18 @@ import (
 // flows run end-to-end against a multi-server placementCluster.
 type retainedHost struct {
 	composeVolumeHost
-	volLabels      map[string]map[string]string
-	removed        []string
-	downs          []engine.ComposeRun
-	compose        ComposeRunner
-	keepVolsOnDown bool
-	removeVolErr   error
-	postDownVolErr error
-	postDownVolFn  func(ctx context.Context, project string) ([]string, error)
-	downRan        bool
+	volLabels           map[string]map[string]string
+	removed             []string
+	downs               []engine.ComposeRun
+	compose             ComposeRunner
+	keepVolsOnDown      bool
+	keepVolsOnRemove    bool
+	removeVolErr        error
+	postDeleteExistsErr error
+	deleteRan           bool
+	postDownVolErr      error
+	postDownVolFn       func(ctx context.Context, project string) ([]string, error)
+	downRan             bool
 }
 
 func (h *retainedHost) CreateVolume(ctx context.Context, name string, labels map[string]string) error {
@@ -94,11 +97,33 @@ func (h *retainedHost) InspectContainer(_ context.Context, id string) (engine.Co
 	return runningComposeSnapshot(id), nil
 }
 
+func (h *retainedHost) VolumeExists(ctx context.Context, name string) (bool, error) {
+	h.mu.Lock()
+	deleted := h.deleteRan
+	postErr := h.postDeleteExistsErr
+	if deleted && postErr != nil {
+		h.mu.Unlock()
+		return false, postErr
+	}
+	for _, vols := range h.projectVolumes {
+		if slices.Contains(vols, name) {
+			h.mu.Unlock()
+			return true, nil
+		}
+	}
+	h.mu.Unlock()
+	return h.volumeHost.VolumeExists(ctx, name)
+}
+
 func (h *retainedHost) RemoveVolume(_ context.Context, name string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.removeVolErr != nil {
 		return h.removeVolErr
+	}
+	h.deleteRan = true
+	if h.keepVolsOnRemove {
+		return nil
 	}
 	if h.volumes != nil {
 		delete(h.volumes, name)
@@ -1519,6 +1544,85 @@ func TestRetainedVolumePersistent409FailsAndKeepsRow(t *testing.T) {
 		wantRow := []state.RetainedData{{App: "web", Volume: "proj-test_data", Server: "b", Kind: "image"}}
 		if got, err := c.Store.RetainedData(ctx, "web"); err != nil || !reflect.DeepEqual(got, wantRow) {
 			t.Fatalf("RetainedData after persistent 409 = %+v, err=%v, want %+v", got, err, wantRow)
+		}
+	})
+}
+
+func TestRemoveVolumeConfirmsAbsenceAfterDelete(t *testing.T) {
+	wantRow := []state.RetainedData{{App: "db", Volume: "shop-test-db_data", Server: "b", Kind: "compose", Project: "shop-test-db"}}
+
+	t.Run("DELETE succeeds while volume still exists keeps row and reports no removal", func(t *testing.T) {
+		ctx := context.Background()
+		c, _, hs := newRetainedCluster(t)
+		hs.projectVolumes = map[string]map[string][]string{"b": {"shop-test-db": {"shop-test-db_data"}}}
+		hs.volumes = map[string]map[string]string{"b": {"shop-test-db_data": "yes"}}
+		hs.volumeLabels = map[string]map[string]map[string]string{"b": {
+			"shop-test-db_data": {"com.docker.compose.project": "shop-test-db"},
+		}}
+		seedComposeRelease(t, c.Store, placedCompose(onServer("b")))
+		if rm := runRemoveReq(t, c, "t52-keep-1", "db", false); rm.State != "succeeded" {
+			t.Fatalf("keep-remove db: state=%s err=%q", rm.State, rm.Err)
+		}
+		hb, err := hs.Host(ctx, "b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rhb := hb.(*retainedHost)
+		rhb.keepVolsOnRemove = true
+
+		op := runRemoveReq(t, c, "t52-survive", "db", true)
+		if op.State != "failed" {
+			t.Fatalf("DELETE succeeded while volume survived: state=%s err=%q, want failed", op.State, op.Err)
+		}
+		if hasStep(steps(t, c.Store, op.ID), "removed volume shop-test-db_data") {
+			t.Fatal("reported removed volume shop-test-db_data even though inspect still saw it")
+		}
+		if got, err := c.Store.RetainedData(ctx, "db"); err != nil || !reflect.DeepEqual(got, wantRow) {
+			t.Fatalf("RetainedData after surviving volume = %+v, err=%v, want %+v", got, err, wantRow)
+		}
+
+		// Once DELETE actually removes the volume (inspect returns 404), retry succeeds and clears retained_data.
+		rhb.keepVolsOnRemove = false
+		op2 := runRemoveReq(t, c, "t52-survive-retry", "db", true)
+		if op2.State != "succeeded" {
+			t.Fatalf("retry after real delete: state=%s err=%q", op2.State, op2.Err)
+		}
+		if !hasStep(steps(t, c.Store, op2.ID), "removed volume shop-test-db_data") {
+			t.Fatal("missing removed volume step after confirmed absence")
+		}
+		if got, err := c.Store.RetainedData(ctx, "db"); err != nil || len(got) != 0 {
+			t.Fatalf("RetainedData after confirmed delete = %+v, err=%v, want empty", got, err)
+		}
+	})
+
+	t.Run("DELETE succeeds but absence inspect fails keeps row and reports no removal", func(t *testing.T) {
+		ctx := context.Background()
+		c, _, hs := newRetainedCluster(t)
+		hs.projectVolumes = map[string]map[string][]string{"b": {"shop-test-db": {"shop-test-db_data"}}}
+		hs.volumes = map[string]map[string]string{"b": {"shop-test-db_data": "yes"}}
+		hs.volumeLabels = map[string]map[string]map[string]string{"b": {
+			"shop-test-db_data": {"com.docker.compose.project": "shop-test-db"},
+		}}
+		seedComposeRelease(t, c.Store, placedCompose(onServer("b")))
+		if rm := runRemoveReq(t, c, "t52-keep-2", "db", false); rm.State != "succeeded" {
+			t.Fatalf("keep-remove db: state=%s err=%q", rm.State, rm.Err)
+		}
+		hb, err := hs.Host(ctx, "b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rhb := hb.(*retainedHost)
+		rhb.postDeleteExistsErr = &engine.ServerError{Server: "b", Fault: engine.ServerUnreachable}
+
+		op := runRemoveReq(t, c, "t52-inspect-err", "db", true)
+		if op.State != "failed" {
+			t.Fatalf("DELETE succeeded with failed absence inspect: state=%s err=%q, want failed", op.State, op.Err)
+		}
+		if hasStep(steps(t, c.Store, op.ID), "removed volume shop-test-db_data") {
+			t.Fatal("reported removed volume shop-test-db_data despite failed absence inspect")
+		}
+		if got, err := c.Store.RetainedData(ctx, "db"); err != nil || !reflect.DeepEqual(got, wantRow) {
+			t.Fatalf("RetainedData after failed absence inspect = %+v, err=%v, want %+v", got, err, wantRow)
 		}
 	})
 }
