@@ -469,8 +469,11 @@ func setupSettings(dir, env, project, network string, protected bool, m *manifes
 	return setupFrom{project: project, network: network, protected: protected}, nil
 }
 
-// setupDestination selects the server entry from the manifest's servers, and its key: the one named by --server, the only
-// one, or the agent: true entry in a cluster of several servers. m is nil when the directory has no manifest.
+// workerSetupUnavailable refuses `kedgr setup --server NAME` when NAME is a worker entry of a multi-server cluster.
+const workerSetupUnavailable = "setting up worker servers with kedgr setup is not available yet"
+
+// setupDestination selects the server entry from the manifest's servers, and its key: the only server, or the agent: true
+// entry in a cluster of several servers (optionally named with --server). m is nil when the directory has no manifest.
 func setupDestination(m *manifest.Manifest, env, name string, named bool) (string, manifest.Server, error) {
 	var servers map[string]manifest.Server
 	if m != nil {
@@ -485,6 +488,9 @@ func setupDestination(m *manifest.Manifest, env, name string, named bool) (strin
 		server, ok := servers[name]
 		if !ok {
 			return "", manifest.Server{}, fmt.Errorf("the manifest of %s has no server %q: use one of %s", env, name, joined)
+		}
+		if len(servers) >= 2 && !server.Agent {
+			return "", manifest.Server{}, errors.New(workerSetupUnavailable)
 		}
 		return name, server, nil
 	}

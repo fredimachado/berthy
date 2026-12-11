@@ -363,7 +363,7 @@ func TestSetupResolvesTheHostFromTheEnvironmentManifest(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cluster, "kedgr.yml"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cluster, "kedgr.p5.yml"), []byte("servers:\n  pg:\n    address: 172.31.250.10\n    agent: true\n  api1:\n    ssh: ops@api1\n    address: 172.31.250.10\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(cluster, "kedgr.p5.yml"), []byte("servers:\n  pg:\n    address: 172.31.250.10\n    agent: true\n  db:\n    ssh: ops@db\n    address: 172.31.250.11\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for file, contents := range map[string]string{
@@ -396,9 +396,9 @@ func TestSetupResolvesTheHostFromTheEnvironmentManifest(t *testing.T) {
 		{name: "invalid", args: []string{"-e", "invalid"}, problem: "servers.pg.ssh", exit: 1},
 		{name: "multiple without agent", args: []string{"--manifest-dir", multi}, problem: "exactly one server sets agent: true in a cluster of several servers", exit: 1},
 		{name: "cluster agent", args: []string{"--manifest-dir", cluster}, host: "ops@base", server: "pg"},
-		{name: "named", args: []string{"--manifest-dir", cluster, "--server", "api1"}, host: "ops@api1", server: "api1"},
+		{name: "worker server refused", args: []string{"--manifest-dir", cluster, "--server", "db"}, problem: "setting up worker servers with kedgr setup is not available yet"},
 		{name: "named base", args: []string{"--manifest-dir", cluster, "--server", "pg"}, host: "ops@base", server: "pg"},
-		{name: "unknown name", args: []string{"--manifest-dir", cluster, "--server", "db"}, problem: "has no server \"db\": use one of api1, pg"},
+		{name: "unknown name", args: []string{"--manifest-dir", cluster, "--server", "api1"}, problem: "has no server \"api1\": use one of db, pg"},
 		{name: "no servers named", args: []string{"-e", "cleared", "--server", "pg"}, problem: "lists no servers"},
 		{name: "server and host", args: []string{"--server", "pg", "--host", "ops@x"}, problem: "only one of --host, --server and --local"},
 		{name: "server and local", args: []string{"--server", "pg", "--local"}, problem: "only one of --host, --server and --local"},

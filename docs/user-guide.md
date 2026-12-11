@@ -592,7 +592,7 @@ servers:
     address: 192.168.50.5
 ```
 
-From the project directory, with one server (or with a cluster of several servers, where exactly one sets `agent: true` and every entry sets `address`), run `kedgr setup -e prod` to repair or upgrade the agent on it. On a first install the agent listens on `<address>:7710` unless `--listen` says otherwise. In a cluster of several servers, `--server NAME` sets up one server of the cluster. `--host` still sets up any destination (and then needs `--listen` on a first install). The SSH destination can also be an alias from your SSH config. A later run refuses when the agent listens on another address than the manifest's.
+From the project directory, with one server (or with a cluster of several servers, where exactly one sets `agent: true` and every entry sets `address`), run `kedgr setup -e prod` to repair or upgrade the agent on it. On a first install the agent listens on `<address>:7710` unless `--listen` says otherwise. In a cluster of several servers, `--server NAME` names the agent's server (setting up worker servers with `kedgr setup` is not available yet). `--host` still sets up any destination (and then needs `--listen` on a first install). The SSH destination can also be an alias from your SSH config. A later run refuses when the agent listens on another address than the manifest's.
 
 The overlay merges `servers` by name. Define the entries in the overlay when each environment uses different servers. If the base manifest has a shared entry, the overlay can change its `ssh` value or remove the entry with `pg: null` under `servers`. `kedgr apply` and deploys store it with the environment settings; `apply` shows a change as `servers: + pg` or `servers: ~ pg`.
 
@@ -617,7 +617,7 @@ What you give up:
 | --- | --- |
 | `-e <env>` | The environment to set up or remove. |
 | `--host <user>@<server>` | Set up a remote server over SSH, at a destination the manifest does not need to name. |
-| `--server <name>` | Set up one server of that name from the manifest's `servers`. |
+| `--server <name>` | Name the agent's server from the manifest's `servers` (in a cluster of several servers, worker entries are refused until worker setup is available). |
 | `--local` | Set up the server the command runs on (see [Run setup on the server itself](#run-setup-on-the-server-itself)). Use at most one of `--host`, `--server` and `--local`. |
 | `--listen <address>:<port>` | The private address the agent's API listens on. Required on the first run unless setup picks the server from the manifest and that entry has `address` (`--host` and `--local` still need it). A later run keeps the agent's own address, and a different one is refused. It must be one specific address of the server, not `0.0.0.0` or `::`. |
 | `--config <file>` | The CLI configuration file to update. Without it, `cli_config` uses `KEDGR_CONFIG`, or else the default file. Setup creates the file and its folder when they are missing. |
