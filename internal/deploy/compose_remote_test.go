@@ -193,15 +193,21 @@ func TestComposeConfigRunsOnTheAppsServer(t *testing.T) {
 
 // On b, config runs in the node's stage directory and up in the project's directory there, so a relative bind device
 // (device: ./x) that Compose printed inside the stage directory is compared as the same place in ComposeDir, where the
-// existing volume's device points; a relative file secret resolves on b too, in the directory up runs in (4d, S35-9).
+// existing volume's device points (so only deviceBlocker fires, not composeVolumeBlocker); a relative file secret
+// resolves on b too, in the directory up runs in (4d, S35-9).
 func TestRemoteComposeRelativeDeviceAndFileSecret(t *testing.T) {
 	project := "shop-test-db"
 	device := "x"
+	bindVolume := true
 	runner := &fakeCompose{hashes: hashOne}
 	runner.configIn = func(string) string {
 		// b's node resolves ./x and ./s.txt against its own stage directory, whatever directory the agent staged in.
+		secret, _ := json.Marshal(nodeproto.ComposeStageDir(project) + "/s.txt") //nolint:errcheck // A string always marshals.
+		if !bindVolume {
+			return `{"services":{"database":{"image":"alpine:3.20","secrets":[{"source":"s"}]}},` +
+				`"secrets":{"s":{"name":"s","file":` + string(secret) + `}}}`
+		}
 		dev, _ := json.Marshal(nodeproto.ComposeStageDir(project) + "/" + device) //nolint:errcheck // A string always marshals.
-		secret, _ := json.Marshal(nodeproto.ComposeStageDir(project) + "/s.txt")  //nolint:errcheck // A string always marshals.
 		return `{"services":{"database":{"image":"alpine:3.20","volumes":[{"type":"volume","source":"data","target":"/data"}],"secrets":[{"source":"s"}]}},` +
 			`"secrets":{"s":{"name":"s","file":` + string(secret) + `}},` +
 			`"volumes":{"data":{"name":"shop-test-db_data","driver":"local","driver_opts":{"type":"none","o":"bind","device":` + string(dev) + `}}}}`
@@ -218,9 +224,22 @@ func TestRemoteComposeRelativeDeviceAndFileSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Compose.Blockers) != 0 {
-		t.Fatalf("unchanged relative device on b: blockers %q", plan.Compose.Blockers)
+	if !slices.Equal(plan.Compose.Blockers, []string{deviceBlocker("data")}) {
+		t.Fatalf("unchanged relative device on b: blockers %q, want [%q]", plan.Compose.Blockers, deviceBlocker("data"))
 	}
+	runner.mu.Lock()
+	device = "y"
+	runner.mu.Unlock()
+	if plan, err = c.Plan(context.Background(), admin, composeReq("moved", composeFileOne, m)); err != nil {
+		t.Fatal(err)
+	}
+	wantChanged := []string{deviceBlocker("data"), composeVolumeBlocker("data")}
+	if !slices.Equal(plan.Compose.Blockers, wantChanged) {
+		t.Fatalf("changed relative device on b: blockers %q, want %q", plan.Compose.Blockers, wantChanged)
+	}
+	runner.mu.Lock()
+	bindVolume = false
+	runner.mu.Unlock()
 	op, _, err := admit(t, c, context.Background(), admin, composeReq("deploy", composeFileOne, m))
 	if err != nil {
 		t.Fatal(err)
@@ -230,15 +249,6 @@ func TestRemoteComposeRelativeDeviceAndFileSecret(t *testing.T) {
 	}
 	if !slices.Contains(calls.taken(), "b up replace") {
 		t.Errorf("Compose runs %q, want up on b", calls.taken())
-	}
-	runner.mu.Lock()
-	device = "y"
-	runner.mu.Unlock()
-	if plan, err = c.Plan(context.Background(), admin, composeReq("moved", composeFileOne, m)); err != nil {
-		t.Fatal(err)
-	}
-	if len(plan.Compose.Blockers) != 1 || plan.Compose.Blockers[0] != composeVolumeBlocker("data") {
-		t.Fatalf("changed relative device on b: blockers %q", plan.Compose.Blockers)
 	}
 }
 
@@ -671,6 +681,42 @@ func TestComposeBindInsideTheAgentsRootIsBlocked(t *testing.T) {
 	}
 	if !slices.Contains(plan.Compose.Blockers, bindBlocker("database")) {
 		t.Fatalf("a bind in the agent's Compose root: blockers %q, want %q", plan.Compose.Blockers, bindBlocker("database"))
+	}
+}
+
+// A relative volume bind device on b resolves inside b's Compose root, which the next deploy replaces: an admin's plan
+// blocks it against b's root, not the agent's, and the deploy runs no up on b.
+func TestRemoteComposeRelativeVolumeDeviceIsBlocked(t *testing.T) {
+	project := "shop-test-db"
+	runner := &fakeCompose{hashes: hashOne}
+	runner.configIn = func(string) string {
+		// b's node resolves ./data against its own stage directory.
+		device, _ := json.Marshal(nodeproto.ComposeStageDir(project) + "/data") //nolint:errcheck // A string always marshals.
+		return `{"services":{"database":{"image":"alpine:3.20","volumes":[{"type":"volume","source":"data","target":"/data"}]}},"volumes":{"data":{"name":"shop-test-db_data","driver":"local","driver_opts":{"type":"none","o":"bind","device":` + string(device) + `}}}}`
+	}
+	c, calls, m := remoteComposeController(t, runner)
+	admin := Actor{ID: "admin", Admin: true}
+	const want = "volume data binds a path inside the server's Compose directory; use a named volume or a path outside it"
+	plan, err := c.Plan(context.Background(), admin, composeReq("bind-device", composeFileOne, m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(plan.Compose.Blockers, deviceBlocker("data")) {
+		t.Fatalf("a relative volume device on b: blockers %q, want %q", plan.Compose.Blockers, deviceBlocker("data"))
+	}
+	if got := deviceBlocker("data"); got != want || !PublicMessage(got) {
+		t.Errorf("the volume device refusal %q, public %t; want %q, public", got, PublicMessage(got), want)
+	}
+	op, _, err := admit(t, c, context.Background(), admin, composeReq("deploy", composeFileOne, m))
+	if err == nil {
+		if got := waitOperation(t, c, op.ID); got.State != "failed" || got.Err != want {
+			t.Fatalf("deploy: %s %q, want failed with %q", got.State, got.Err, want)
+		}
+	} else if err.Error() != want {
+		t.Errorf("deploy refused with %q, want %q", err, want)
+	}
+	if slices.Contains(calls.taken(), "b up replace") {
+		t.Errorf("Compose runs %q, want no up on b", calls.taken())
 	}
 }
 

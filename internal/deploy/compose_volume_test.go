@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"kedgr/internal/engine"
@@ -196,7 +197,8 @@ func TestComposeVolumeConfigurationChangeRefusesDeploy(t *testing.T) {
 // TestComposeVolumeRelativeDeviceUsesTheProjectDirectory: Compose resolves a relative bind device (driver local, o:
 // bind, device: ./x) against --project-directory. The plan renders the file in a new staging directory each time, but
 // up runs in the project's own directory, which is where the existing volume's device points. Two plans of the same
-// file, each in its own staging directory, find the volume unchanged; a device elsewhere is still a change.
+// file, each in its own staging directory, find the volume unchanged (so only the Compose-directory bind blocker
+// fires, not the volume-configuration blocker); a device elsewhere fires both blockers.
 func TestComposeVolumeRelativeDeviceUsesTheProjectDirectory(t *testing.T) {
 	device := "x"
 	runner := &fakeCompose{hashes: hashOne, configIn: func(dir string) string {
@@ -213,8 +215,8 @@ func TestComposeVolumeRelativeDeviceUsesTheProjectDirectory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(plan.Compose.Blockers) != 0 {
-			t.Fatalf("unchanged relative device, plan %d: blockers %q", i+1, plan.Compose.Blockers)
+		if !slices.Equal(plan.Compose.Blockers, []string{deviceBlocker("data")}) {
+			t.Fatalf("unchanged relative device, plan %d: blockers %q, want [%q]", i+1, plan.Compose.Blockers, deviceBlocker("data"))
 		}
 	}
 	runner.mu.Lock()
@@ -224,8 +226,9 @@ func TestComposeVolumeRelativeDeviceUsesTheProjectDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Compose.Blockers) != 1 || plan.Compose.Blockers[0] != composeVolumeBlocker("data") {
-		t.Fatalf("changed relative device: blockers %q", plan.Compose.Blockers)
+	wantChanged := []string{deviceBlocker("data"), composeVolumeBlocker("data")}
+	if !slices.Equal(plan.Compose.Blockers, wantChanged) {
+		t.Fatalf("changed relative device: blockers %q, want %q", plan.Compose.Blockers, wantChanged)
 	}
 }
 
@@ -357,5 +360,112 @@ func TestComposeDivergenceIgnoresHandoffLabel(t *testing.T) {
 	}
 	if !composeVolumeDiverged("shop-test-db", composeConfigVolume{Labels: map[string]string{"backup.retention": "daily"}}, engine.VolumeInfo{Driver: "local", Labels: imported}, composeVolumeSource{}) {
 		t.Fatal("a changed label of an imported volume is no longer seen")
+	}
+}
+
+func TestComposePlanRefusesABindDeviceInsideTheComposeDirectory(t *testing.T) {
+	const (
+		root        = "/srv/compose"
+		wantBlocker = "volume data binds a path inside the server's Compose directory; use a named volume or a path outside it"
+	)
+	if got := deviceBlocker("data"); got != wantBlocker || !PublicMessage(got) {
+		t.Fatalf("deviceBlocker(data) = %q (public %t), want %q (public)", got, PublicMessage(got), wantBlocker)
+	}
+	for _, tc := range []struct {
+		name     string
+		opts     map[string]string
+		external bool
+		admin    bool
+		blocked  bool
+	}{
+		{
+			name:    "bind under root, admin",
+			opts:    map[string]string{"type": "none", "o": "bind", "device": root + "/shop-test-db/data"},
+			admin:   true,
+			blocked: true,
+		},
+		{
+			name:    "bind under root, non-admin",
+			opts:    map[string]string{"type": "none", "o": "bind", "device": root + "/shop-test-db/data"},
+			admin:   false,
+			blocked: true,
+		},
+		{
+			name:    "bind at root itself",
+			opts:    map[string]string{"type": "none", "o": "bind", "device": root},
+			admin:   true,
+			blocked: true,
+		},
+		{
+			name:    "rbind under root",
+			opts:    map[string]string{"type": "none", "o": "rbind", "device": root + "/shop-test-db/data"},
+			admin:   true,
+			blocked: true,
+		},
+		{
+			name:    "bind with extra mount option",
+			opts:    map[string]string{"type": "none", "o": "bind,ro", "device": root + "/shop-test-db/data"},
+			admin:   true,
+			blocked: true,
+		},
+		{
+			name:    "relative bind device",
+			opts:    map[string]string{"type": "none", "o": "bind", "device": "./data"},
+			admin:   true,
+			blocked: true,
+		},
+		{
+			name:    "bind outside root",
+			opts:    map[string]string{"type": "none", "o": "bind", "device": "/srv/data"},
+			admin:   true,
+			blocked: false,
+		},
+		{
+			name:    "nfs device without bind option",
+			opts:    map[string]string{"type": "nfs", "o": "addr=10.0.0.1,rw", "device": ":/export"},
+			admin:   true,
+			blocked: false,
+		},
+		{
+			name:    "sibling path sharing root prefix",
+			opts:    map[string]string{"type": "none", "o": "bind", "device": "/srv/compose-data/x"},
+			admin:   true,
+			blocked: false,
+		},
+		{
+			name:    "bind option without device",
+			opts:    map[string]string{"type": "none", "o": "bind"},
+			admin:   true,
+			blocked: false,
+		},
+		{
+			name:     "external volume ignored",
+			opts:     map[string]string{"type": "none", "o": "bind", "device": "./data"},
+			external: true,
+			admin:    true,
+			blocked:  false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vol := composeConfigVolume{Name: "shop-test-db_data", Driver: "local", DriverOpts: tc.opts}
+			if tc.external {
+				vol.External = json.RawMessage(`true`)
+			}
+			cfg := composeConfigFile{
+				Services: map[string]composeConfigService{"database": {Image: "alpine:3.20"}},
+				Volumes:  map[string]composeConfigVolume{"data": vol},
+			}
+			plan := buildComposePlan(composeInputs{
+				Project: "shop-test-db",
+				App:     "db",
+				Root:    root,
+				Admin:   tc.admin,
+				Config:  cfg,
+			})
+			got := slices.Contains(plan.Blockers, wantBlocker)
+			if got != tc.blocked {
+				t.Fatalf("blockers %q, want device blocker=%t", plan.Blockers, tc.blocked)
+			}
+		})
 	}
 }

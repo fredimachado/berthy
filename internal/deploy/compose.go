@@ -81,7 +81,7 @@ const (
 
 // composeMessage matches the refusals a Compose plan, an adoption or an exec can name a service, port or app in. Only these
 // dynamic texts are public besides the fixed Refusal values.
-var composeMessage = regexp.MustCompile(`^(service [A-Za-z0-9][A-Za-z0-9._-]{0,127} (exited with code -?[0-9]{1,3}|restarted \(last exit code unavailable\)|is unhealthy|not ready after [0-9]{1,6}s|publishes port [0-9]{1,5}(-[0-9]{1,5})? on all interfaces; bind it to a private address|builds an image; Compose apps deploy images only|binds a path inside the server's Compose directory; use a named volume or a path outside it|(runs privileged|uses the host (network|pid|ipc|uts|user|cgroup) namespace|adds capabilities|maps host devices|relaxes security options|reads an env_file from the host|mounts host path [ -~]{1,200}|shares container [ -~]{1,200}|reads a host file through (secret|config) [A-Za-z0-9][A-Za-z0-9._-]{0,127}); deploy it with an admin token)|volume [A-Za-z0-9][A-Za-z0-9._-]{0,127} uses a host-access driver; deploy it with an admin token|volume [A-Za-z0-9_.-]{1,128} keeps its existing configuration: Compose does not change an existing volume, and recreating it would lose its data; restore its driver, options and labels in the file, or give the volume a new name|stateful app [a-z0-9][a-z0-9_-]{0,62} would (recreate|remove) [A-Za-z0-9][A-Za-z0-9._-]{0,127}; deploy with --allow-recreate and an admin token|stateful app [a-z0-9][a-z0-9_-]{0,62} would scale [A-Za-z0-9][A-Za-z0-9._-]{0,127} down from [0-9]{1,6} to [0-9]{1,6} containers; deploy with --allow-recreate and an admin token|removing stateful app [a-z0-9][a-z0-9_-]{0,62} needs --allow-recreate|stateful app [a-z0-9][a-z0-9_-]{0,62} must stay a stateful Compose app; keep kind: compose and stateful: true, or have an admin run kedgr stateful clear [a-z0-9][a-z0-9_-]{0,62}|stateful app [a-z0-9][a-z0-9_-]{0,62} must keep its Compose project; keep project_name, or have an admin run kedgr stateful clear [a-z0-9][a-z0-9_-]{0,62}|adoption would change (service|volume) [A-Za-z0-9][A-Za-z0-9._-]{0,127}; align the manifest first|no running container for [a-z0-9][a-z0-9_-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,127})?)$`)
+var composeMessage = regexp.MustCompile(`^(service [A-Za-z0-9][A-Za-z0-9._-]{0,127} (exited with code -?[0-9]{1,3}|restarted \(last exit code unavailable\)|is unhealthy|not ready after [0-9]{1,6}s|publishes port [0-9]{1,5}(-[0-9]{1,5})? on all interfaces; bind it to a private address|builds an image; Compose apps deploy images only|binds a path inside the server's Compose directory; use a named volume or a path outside it|(runs privileged|uses the host (network|pid|ipc|uts|user|cgroup) namespace|adds capabilities|maps host devices|relaxes security options|reads an env_file from the host|mounts host path [ -~]{1,200}|shares container [ -~]{1,200}|reads a host file through (secret|config) [A-Za-z0-9][A-Za-z0-9._-]{0,127}); deploy it with an admin token)|volume [A-Za-z0-9][A-Za-z0-9._-]{0,127} uses a host-access driver; deploy it with an admin token|volume [A-Za-z0-9][A-Za-z0-9._-]{0,127} binds a path inside the server's Compose directory; use a named volume or a path outside it|volume [A-Za-z0-9_.-]{1,128} keeps its existing configuration: Compose does not change an existing volume, and recreating it would lose its data; restore its driver, options and labels in the file, or give the volume a new name|stateful app [a-z0-9][a-z0-9_-]{0,62} would (recreate|remove) [A-Za-z0-9][A-Za-z0-9._-]{0,127}; deploy with --allow-recreate and an admin token|stateful app [a-z0-9][a-z0-9_-]{0,62} would scale [A-Za-z0-9][A-Za-z0-9._-]{0,127} down from [0-9]{1,6} to [0-9]{1,6} containers; deploy with --allow-recreate and an admin token|removing stateful app [a-z0-9][a-z0-9_-]{0,62} needs --allow-recreate|stateful app [a-z0-9][a-z0-9_-]{0,62} must stay a stateful Compose app; keep kind: compose and stateful: true, or have an admin run kedgr stateful clear [a-z0-9][a-z0-9_-]{0,62}|stateful app [a-z0-9][a-z0-9_-]{0,62} must keep its Compose project; keep project_name, or have an admin run kedgr stateful clear [a-z0-9][a-z0-9_-]{0,62}|adoption would change (service|volume) [A-Za-z0-9][A-Za-z0-9._-]{0,127}; align the manifest first|no running container for [a-z0-9][a-z0-9_-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,127})?)$`)
 
 // composeHash matches one config hash printed by `compose config --hash`.
 var composeHash = regexp.MustCompile(`^[A-Za-z0-9:._-]{8,256}$`)
@@ -479,6 +479,49 @@ func bindBlocker(service string) string {
 	return fmt.Sprintf("service %s binds a path inside the server's Compose directory; use a named volume or a path outside it", service)
 }
 
+func deviceBlocker(volume string) string {
+	return fmt.Sprintf("volume %s binds a path inside the server's Compose directory; use a named volume or a path outside it", volume)
+}
+
+// insideComposeRoot reports whether path is relative, or is root itself or lies under it.
+func insideComposeRoot(path, root string) bool {
+	if !strings.HasPrefix(path, "/") && !filepath.IsAbs(path) {
+		return true
+	}
+	if root == "" {
+		return false
+	}
+	clean := filepath.Clean(path)
+	base := filepath.Clean(root)
+	if clean == base {
+		return true
+	}
+	prefix := base
+	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+		prefix += string(filepath.Separator)
+	}
+	return strings.HasPrefix(clean, prefix)
+}
+
+// bindsInside reports whether a volume's driver options bind a path inside root, or a relative path that Compose
+// resolves against the project directory.
+func bindsInside(opts map[string]string, root string) bool {
+	device := opts["device"]
+	if device == "" || !hasBindOption(opts["o"]) {
+		return false
+	}
+	return insideComposeRoot(device, root)
+}
+
+func hasBindOption(o string) bool {
+	for _, part := range strings.Split(o, ",") {
+		if p := strings.TrimSpace(part); p == "bind" || p == "rbind" {
+			return true
+		}
+	}
+	return false
+}
+
 func statefulBlocker(app, service, action string) string {
 	verb := "recreate"
 	if action == "remove" {
@@ -505,7 +548,6 @@ func buildComposePlan(in composeInputs) ComposePlan {
 	}
 	var blockers []string
 	actions := map[string]string{}
-	root := filepath.Clean(in.Root) + string(filepath.Separator)
 	for _, name := range sortedKeys(in.Config.Services) {
 		svc := in.Config.Services[name]
 		if len(svc.Build) > 0 && string(svc.Build) != "null" {
@@ -519,7 +561,7 @@ func buildComposePlan(in composeInputs) ComposePlan {
 		}
 		for _, m := range svc.Volumes {
 			// A bind mount inside the Compose root is replaced by the next deploy. This applies to administrators too.
-			if m.Type == "bind" && (!strings.HasPrefix(m.Source, "/") && !filepath.IsAbs(m.Source) || strings.HasPrefix(filepath.Clean(m.Source), root)) {
+			if m.Type == "bind" && insideComposeRoot(m.Source, in.Root) {
 				blockers = append(blockers, bindBlocker(name))
 				break
 			}
@@ -572,6 +614,10 @@ func buildComposePlan(in composeInputs) ComposePlan {
 		v := in.Config.Volumes[key]
 		if v.external() {
 			continue
+		}
+		// A bind device inside the Compose root is replaced by the next deploy. This applies to administrators and adoptions too.
+		if bindsInside(v.DriverOpts, in.Root) {
+			blockers = append(blockers, deviceBlocker(key))
 		}
 		action := "keep"
 		if !in.VolumeExists[v.Name] {

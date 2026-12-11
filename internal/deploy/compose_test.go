@@ -1140,6 +1140,7 @@ func TestComposeTextsAreTheOnlyDynamicPublicMessages(t *testing.T) {
 		PortBlocker("database", "8000-8010"),
 		BuildBlocker("worker-1"),
 		bindBlocker("binder"),
+		deviceBlocker("data"),
 		statefulBlocker("db", "database", "recreate"),
 		statefulBlocker("db", "retired", "remove"),
 		"adoption would change service database; align the manifest first",
@@ -1178,6 +1179,8 @@ func TestComposeTextsAreTheOnlyDynamicPublicMessages(t *testing.T) {
 		"service web shares container data-store",
 		"no running container for db/post gres",
 		"no running container for DB",
+		deviceBlocker("bad key"),
+		deviceBlocker("data") + " extra",
 	} {
 		if PublicMessage(text) {
 			t.Errorf("public: %q", text)
