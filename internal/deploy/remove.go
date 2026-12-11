@@ -516,6 +516,17 @@ func (c *Controller) composeRemovalTargets(ctx context.Context, project string, 
 // removeApp carries out a removal that has been planned and has no blocker. journal numbers the steps it records, so a
 // destroy can remove several apps under one operation. It returns the outcome of the removal.
 func (c *Controller) removeApp(ctx context.Context, opID string, req Request, r *removal, step func(string), journal *int) state.Outcome {
+	var volumeHosts []Host
+	if r.plan.Kind == "image" && req.Volumes {
+		volumeHosts = make([]Host, len(r.plan.Volumes))
+		for i, name := range r.plan.Volumes {
+			host := r.volumeHosts[name]
+			if host == nil {
+				return removeFailure(errRemoveVolume, errRemoveVolume)
+			}
+			volumeHosts[i] = host
+		}
+	}
 	if len(r.routes) > 0 {
 		if err := c.removeRoutes(ctx, opID, req.App, step); err != nil {
 			return state.Outcome{State: "failed", Err: ingressFailure(err, errIngressPublish)}
@@ -527,12 +538,8 @@ func (c *Controller) removeApp(ctx context.Context, opID string, req Request, r 
 			return removeFailure(err, errRemoveService)
 		}
 		if req.Volumes {
-			for _, name := range r.plan.Volumes {
-				host := r.volumeHosts[name]
-				if host == nil {
-					return removeFailure(errRemoveVolume, errRemoveVolume)
-				}
-				if err := c.removeVolumeOn(ctx, host, name, step); err != nil {
+			for i, name := range r.plan.Volumes {
+				if err := c.removeVolumeOn(ctx, volumeHosts[i], name, step); err != nil {
 					return removeFailure(err, errRemoveVolume)
 				}
 			}
