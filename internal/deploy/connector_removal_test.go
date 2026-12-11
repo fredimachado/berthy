@@ -64,7 +64,7 @@ func (e *removedTaskEngine) RemovedServiceTasks(ctx context.Context, id string) 
 	old := e.oldID
 	e.mu.Unlock()
 	if old == "" || id != old {
-		return e.connectorModeEngine.ServiceTasks(ctx, id)
+		return e.ServiceTasks(ctx, id)
 	}
 	tasks, err := e.tasks.RemovedServiceTasks(ctx, id)
 	if err == nil && tasksDrained(tasks, id, func(engine.ServiceTask) bool { return false }) {

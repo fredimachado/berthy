@@ -468,7 +468,7 @@ func (e *manager) ServiceTasks(ctx context.Context, serviceID string) ([]Service
 	if _, err := pathID(serviceID); err != nil {
 		return nil, err
 	}
-	filter, _ := json.Marshal(map[string][]string{"service": {serviceID}}) // String slices always marshal.
+	filter, _ := json.Marshal(map[string][]string{"service": {serviceID}}) //nolint:errcheck // The service filter contains only string slices, which always marshal.
 	var all []dockerTask
 	if err := e.jsonRequest(ctx, "GET", "/tasks?filters="+url.QueryEscape(string(filter)), nil, nil, &all); err != nil {
 		return nil, err
