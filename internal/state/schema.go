@@ -40,7 +40,8 @@ const bootstrapSchema = `
  CREATE TABLE IF NOT EXISTS handoff_apps ` + handoffAppsTable + `;
  CREATE TABLE IF NOT EXISTS handoff_file_tokens (environment TEXT NOT NULL, name TEXT NOT NULL, digest TEXT NOT NULL, scope TEXT NOT NULL, agent INTEGER NOT NULL, PRIMARY KEY(environment, name));
  CREATE TABLE IF NOT EXISTS handoff_exports (environment TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(environment, kind, name, sha256));
- CREATE TABLE IF NOT EXISTS servers ` + serversTable + `;`
+ CREATE TABLE IF NOT EXISTS servers ` + serversTable + `;
+ CREATE TABLE IF NOT EXISTS retained_data ` + retainedDataTable + `;`
 
 // The handoff tables' columns and CHECK constraints, shared by the bootstrap DDL and the schema 27 rebuild. Each
 // constraint holds because only the transitions in handoff.go write these tables:
@@ -114,6 +115,14 @@ const serversTable = `(node_id TEXT PRIMARY KEY, address TEXT NOT NULL, token_se
 const acquiredImagesTable = `(environment TEXT NOT NULL, node_id TEXT NOT NULL, ref TEXT NOT NULL, image_id TEXT NOT NULL, PRIMARY KEY(environment, node_id, ref),` +
 	` CHECK (typeof(node_id)='text' AND (node_id='' OR length(node_id)=25 AND length(CAST(node_id AS BLOB))=25 AND node_id NOT GLOB '*[^0-9a-z]*')))`
 
+// retainedDataTable records servers that still hold volumes of an app removed without --volumes, so data-move checks
+// and server drain/remove refuse to strand or drop that data even after the server leaves Swarm.
+const retainedDataTable = `(environment TEXT NOT NULL, app TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(environment, app, server, kind),` +
+	` CHECK (typeof(environment)='text' AND environment<>''),` +
+	` CHECK (typeof(app)='text' AND app<>''),` +
+	` CHECK (typeof(server)='text' AND server<>''),` +
+	` CHECK (kind IN ('compose','image')))`
+
 type schemaStep struct {
 	apply        func(*sql.Tx) error
 	existingOnly bool
@@ -139,6 +148,7 @@ var schemaSteps = [...]schemaStep{
 	27: {apply: schema27, existingOnly: true},
 	28: {}, // The servers table is created by the unconditional bootstrap DDL.
 	29: {apply: schema29, existingOnly: true},
+	30: {}, // The retained_data table is created by the unconditional bootstrap DDL.
 }
 
 const schemaVersion = len(schemaSteps) - 1

@@ -4,6 +4,7 @@ package state
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -30,6 +31,17 @@ func TestAppliedPlacementsReadsWhileOwned(t *testing.T) {
 	seed("api", `{"project":"alpha","network":"alpha","apps":{"api":{"kind":"image","image":"ghcr.io/x/api","placement":{"labels":{"tier":"api"}},"roles":{"web":{"replicas":1,"volumes":["data:/data"]}}}}}`)
 	seed("db", `{"project":"alpha","network":"alpha","servers":{"pg":{"ssh":"ops@pg","address":"10.0.0.1","agent":true}},"apps":{"db":{"kind":"compose","file":"compose.yml","placement":{"server":"pg"}}}}`)
 	seed("web", `{"project":"alpha","network":"alpha","apps":{"web":{"kind":"image","image":"ghcr.io/x/web","roles":{"web":{"replicas":1}}}}}`)
+	seed("old", `{"project":"alpha","network":"alpha","servers":{"pg":{"ssh":"ops@pg","address":"10.0.0.1","agent":true}},"apps":{"old":{"kind":"compose","file":"compose.yml","placement":{"server":"pg"}}}}`)
+	rmOp, _, err := s.Admit(ctx, Admission{RequestID: "rm-old", ActorID: "a", Kind: "remove", App: "old", PublicRequest: []byte(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ForgetAppRetaining(ctx, rmOp.ID, "old", []RetainedData{{App: "old", Server: "pg", Kind: "compose"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Finish(ctx, rmOp.ID, Outcome{State: "succeeded"}); err != nil {
+		t.Fatal(err)
+	}
 
 	got, err := AppliedPlacements(ctx, dir, id)
 	if err != nil {
@@ -47,5 +59,9 @@ func TestAppliedPlacementsReadsWhileOwned(t *testing.T) {
 		if got.Apps[i].App != want[i].App || got.Apps[i].HasData != want[i].HasData || got.Apps[i].Pinned != want[i].Pinned || !slices.Equal(got.Apps[i].Servers, want[i].Servers) {
 			t.Errorf("app[%d] = %+v, want %+v", i, got.Apps[i], want[i])
 		}
+	}
+	wantRetained := []RetainedData{{App: "old", Server: "pg", Kind: "compose"}}
+	if !reflect.DeepEqual(got.Retained, wantRetained) {
+		t.Errorf("retained = %+v, want %+v", got.Retained, wantRetained)
 	}
 }

@@ -804,6 +804,9 @@ func (s *Store) Finish(ctx context.Context, id string, o Outcome) error {
 		if _, e = tx.ExecContext(ctx, `INSERT INTO applied VALUES(?,?,?) ON CONFLICT(environment,app) DO UPDATE SET release_id=excluded.release_id`, s.env, r.App, rid); e != nil {
 			return e
 		}
+		if _, e = tx.ExecContext(ctx, `DELETE FROM retained_data WHERE environment=? AND app=?`, s.env, r.App); e != nil {
+			return e
+		}
 		if e = designateTx(ctx, tx, s.env, r.App, r.Manifest); e != nil {
 			return e
 		}
@@ -1521,11 +1524,49 @@ func (s *Store) ClearIngress(ctx context.Context, opID string) error {
 	return tx.Commit()
 }
 
-// ForgetApp removes an app's bindings and applied release, and keeps its release history. Removing managed ingress
-// uses it for the connector app. It requires the environment lock to be held by opID.
+// RetainedData records that a removed app kept its volumes on server.
+type RetainedData struct {
+	App    string `json:"app"`
+	Server string `json:"server"`
+	Kind   string `json:"kind"`
+}
+
+// RetainedData returns the retained-data records for app, or for every app in the environment when app is empty,
+// ordered by app, server and kind.
+func (s *Store) RetainedData(ctx context.Context, app string) ([]RetainedData, error) {
+	rows, err := s.query(ctx, `SELECT app,server,kind FROM retained_data WHERE environment=? AND (?='' OR app=?) ORDER BY app,server,kind`, s.env, app, app)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RetainedData
+	for rows.Next() {
+		var r RetainedData
+		if err = rows.Scan(&r.App, &r.Server, &r.Kind); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ForgetApp removes an app's bindings, applied release and any retained-data records, and keeps its release history.
+// Removing managed ingress uses it for the connector app. It requires the environment lock to be held by opID.
 func (s *Store) ForgetApp(ctx context.Context, opID, app string) error {
+	return s.ForgetAppRetaining(ctx, opID, app, nil)
+}
+
+// ForgetAppRetaining removes an app's bindings and applied release and replaces its retained-data records in the same
+// transaction, keeping its release history. When retained is empty, any prior retained-data records for app are deleted.
+// It requires the environment lock to be held by opID.
+func (s *Store) ForgetAppRetaining(ctx context.Context, opID, app string, retained []RetainedData) error {
 	if app == "" {
 		return errors.New("app required")
+	}
+	for _, r := range retained {
+		if (r.App != "" && r.App != app) || r.Server == "" || (r.Kind != "compose" && r.Kind != "image") {
+			return errors.New("invalid retained data")
+		}
 	}
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -1540,6 +1581,14 @@ func (s *Store) ForgetApp(ctx context.Context, opID, app string) error {
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM bindings WHERE environment=? AND app=?`, s.env, app); err != nil {
 		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM retained_data WHERE environment=? AND app=?`, s.env, app); err != nil {
+		return err
+	}
+	for _, r := range retained {
+		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO retained_data(environment,app,server,kind) VALUES(?,?,?,?)`, s.env, app, r.Server, r.Kind); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

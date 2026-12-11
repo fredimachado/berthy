@@ -1,0 +1,156 @@
+package state
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestSchema30AddsRetainedDataToAV29State(t *testing.T) {
+	dir, keyFile := frozenState(t, "testdata/schema-v29.sql")
+	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	var version, existing int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != 29 {
+		db.Close()
+		t.Fatalf("fixture schema = %d, error %v, want 29", version, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='retained_data'`).Scan(&existing); err != nil || existing != 0 {
+		db.Close()
+		t.Fatalf("fixture has %d retained_data tables, error %v, want 0", existing, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(dir, keyFile, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got, err := s.SchemaVersion(ctx); err != nil || got != 30 {
+		t.Fatalf("schema = %d, error %v, want 30", got, err)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT name,type,"notnull",pk FROM pragma_table_info('retained_data') ORDER BY cid`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var columns []string
+	for rows.Next() {
+		var name, typ string
+		var notNull, pk int
+		if err := rows.Scan(&name, &typ, &notNull, &pk); err != nil {
+			t.Fatal(err)
+		}
+		columns = append(columns, fmt.Sprintf("%s,%s,%d,%d", name, typ, notNull, pk))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	wantCols := []string{"environment,TEXT,1,1", "app,TEXT,1,2", "server,TEXT,1,3", "kind,TEXT,1,4"}
+	if !slices.Equal(columns, wantCols) {
+		t.Fatalf("retained_data columns %q, want %q", columns, wantCols)
+	}
+
+	// CHECK constraints refuse empty fields and unknown kinds.
+	for _, stmt := range []string{
+		`INSERT INTO retained_data VALUES('','db','pg','compose')`,
+		`INSERT INTO retained_data VALUES('test','','pg','compose')`,
+		`INSERT INTO retained_data VALUES('test','db','','compose')`,
+		`INSERT INTO retained_data VALUES('test','db','pg','other')`,
+	} {
+		if _, err := s.db.ExecContext(ctx, stmt); err == nil || !strings.Contains(err.Error(), "constraint") {
+			t.Errorf("%s: err = %v, want constraint error", stmt, err)
+		}
+	}
+}
+
+func TestForgetAppRetainingWritesAndClearsRetainedData(t *testing.T) {
+	s, _, _ := testStoreEnv(t, "test")
+	ctx := t.Context()
+
+	admit := func(reqID, kind, app string) Operation {
+		t.Helper()
+		op, _, err := s.Admit(ctx, Admission{RequestID: reqID, ActorID: "admin", Kind: kind, App: app, PublicRequest: []byte(`{}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return op
+	}
+	deploy := func(reqID, app string) {
+		t.Helper()
+		op := admit(reqID, "deploy", app)
+		if err := s.Finish(ctx, op.ID, Outcome{State: "succeeded", Release: &Release{App: app, Digest: "d", Manifest: []byte(`{}`)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	deploy("d1", "db")
+	rm1 := admit("rm1", "remove", "db")
+	// Wrong lock holder is refused without touching retained_data.
+	if err := s.ForgetAppRetaining(ctx, "other-op", "db", []RetainedData{{App: "db", Server: "pg", Kind: "compose"}}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("wrong lock holder err = %v, want ErrConflict", err)
+	}
+	if err := s.ForgetAppRetaining(ctx, rm1.ID, "db", []RetainedData{{App: "db", Server: "pg", Kind: "compose"}}); err != nil {
+		t.Fatalf("ForgetAppRetaining: %v", err)
+	}
+	if err := s.Finish(ctx, rm1.ID, Outcome{State: "succeeded"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Applied(ctx, "db"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("Applied after ForgetAppRetaining: %v, want ErrNoRows", err)
+	}
+	got, err := s.RetainedData(ctx, "db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []RetainedData{{App: "db", Server: "pg", Kind: "compose"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("RetainedData(db) = %+v, want %+v", got, want)
+	}
+
+	// Redeploying db clears its retained_data row in the same transaction as writing applied.
+	deploy("d2", "db")
+	got, err = s.RetainedData(ctx, "db")
+	if err != nil || len(got) != 0 {
+		t.Fatalf("RetainedData(db) after redeploy = %+v, err=%v, want empty", got, err)
+	}
+
+	// Image app with volumes on two servers, then ForgetApp clears all rows for that app.
+	deploy("d3", "api")
+	rm2 := admit("rm2", "remove", "api")
+	retainedAPI := []RetainedData{
+		{App: "api", Server: "db1", Kind: "image"},
+		{App: "api", Server: "db2", Kind: "image"},
+	}
+	if err := s.ForgetAppRetaining(ctx, rm2.ID, "api", retainedAPI); err != nil {
+		t.Fatalf("ForgetAppRetaining(api): %v", err)
+	}
+	if err := s.Finish(ctx, rm2.ID, Outcome{State: "succeeded"}); err != nil {
+		t.Fatal(err)
+	}
+	all, err := s.RetainedData(ctx, "")
+	if err != nil || !reflect.DeepEqual(all, retainedAPI) {
+		t.Fatalf("RetainedData('') = %+v, err=%v, want %+v", all, err, retainedAPI)
+	}
+	rm3 := admit("rm3", "remove", "api")
+	if err := s.ForgetApp(ctx, rm3.ID, "api"); err != nil {
+		t.Fatalf("ForgetApp(api): %v", err)
+	}
+	if err := s.Finish(ctx, rm3.ID, Outcome{State: "succeeded"}); err != nil {
+		t.Fatal(err)
+	}
+	all, err = s.RetainedData(ctx, "")
+	if err != nil || len(all) != 0 {
+		t.Fatalf("RetainedData('') after ForgetApp = %+v, err=%v, want empty", all, err)
+	}
+}
