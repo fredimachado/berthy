@@ -177,6 +177,9 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 	if cmd == "agent" && len(args) > 0 && args[0] == "applied-placements" {
 		return runAppliedPlacements(args[1:], out, errout)
 	}
+	if cmd == "agent" && len(args) > 0 && args[0] == "node-resolve" {
+		return runNodeResolve(args[1:], out, errout)
+	}
 	if cmd == "agent" && len(args) > 0 && slices.Contains([]string{handoffStateCommand, handoffAdoptCommand, handoffSwapCommand, handoffPublishCommand, handoffKeyIDCommand}, args[0]) {
 		return runHandoffHelper(args[0], args[1:], out, errout)
 	}

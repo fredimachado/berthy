@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -10,6 +11,8 @@ import (
 
 	"kedgr/internal/agent"
 	"kedgr/internal/scope"
+	"kedgr/internal/strictjson"
+	"kedgr/internal/swarmjoin"
 )
 
 // LeaveSteps are the steps of kedgr setup -e ENV --server NAME --leave for a non-agent server.
@@ -26,6 +29,29 @@ func LeaveSteps() []Step {
 	}
 }
 
+func resolveManagerNode(ctx context.Context, r Runner, server, address string) (swarmjoin.NodeResolveReply, error) {
+	cmd := shellQuote(binPath) + " agent node-resolve " + shellQuote(server)
+	if address != "" {
+		cmd += " " + shellQuote(address)
+	}
+	script := "# resolve server node\nexec setpriv --reuid=kedgr --regid=kedgr --init-groups " + cmd + " </dev/null\n"
+	res, err := r.Run(ctx, script, nil)
+	if err != nil {
+		return swarmjoin.NodeResolveReply{}, preserveTransport(err, "could not resolve server "+server+" on the agent's server")
+	}
+	if res.Code != 0 {
+		return swarmjoin.NodeResolveReply{}, errors.New("could not resolve server " + server + " on the agent's server")
+	}
+	var wire struct {
+		Matches   *[]swarmjoin.NodeResolveMatch `json:"matches"`
+		Ambiguous bool                          `json:"ambiguous,omitempty"`
+	}
+	if err := strictjson.Unmarshal(bytes.TrimSpace(res.Stdout), &wire); err != nil || wire.Matches == nil {
+		return swarmjoin.NodeResolveReply{}, errors.New("could not resolve server " + server + " on the agent's server")
+	}
+	return swarmjoin.NodeResolveReply{Matches: *wire.Matches, Ambiguous: wire.Ambiguous}, nil
+}
+
 func leaveClusterStep(ctx context.Context, s *Session) (string, string, error) {
 	status, detail, err := nodeClusterStep(ctx, s)
 	if err != nil {
@@ -35,45 +61,79 @@ func leaveClusterStep(ctx context.Context, s *Session) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	if f.SwarmState == "active" {
-		nodeID, err := readSwarmNodeID(ctx, s.R)
+	switch f.SwarmState {
+	case "active":
+		sshNodeID, err := readSwarmNodeID(ctx, s.R)
 		if err != nil {
 			return "", "", preserveTransport(err, "could not read this server's Swarm node ID")
 		}
-		inCluster, err := managerHasNode(ctx, s.agentR, nodeID)
+		reply, err := resolveManagerNode(ctx, s.agentR, s.Opts.Server, s.nodeAdvertiseAddr())
 		if err != nil {
 			return "", "", err
 		}
-		if !inCluster {
-			return "", "", errors.New("this server is in another Swarm")
+		var swarmMatches []swarmjoin.NodeResolveMatch
+		for _, m := range reply.Matches {
+			if m.InSwarm {
+				swarmMatches = append(swarmMatches, m)
+			}
 		}
-		s.joinedNodeID = nodeID
+		if reply.Ambiguous || len(swarmMatches) > 1 {
+			return "", "", fmt.Errorf("server %s matches more than one Swarm node; resolve the name conflict before leaving", s.Opts.Server)
+		}
+		if len(swarmMatches) == 0 {
+			return "", "", fmt.Errorf("server %s was not found on the agent's server", s.Opts.Server)
+		}
+		m := swarmMatches[0]
+		if m.Agent {
+			return "", "", fmt.Errorf("%s is the agent's server", s.Opts.Server)
+		}
+		if m.NodeID != sshNodeID {
+			return "", "", fmt.Errorf("SSH host does not match Swarm node for %s; check servers.%s.ssh before leaving", s.Opts.Server, s.Opts.Server)
+		}
+		if m.Role == "manager" || f.SwarmManager {
+			return "", "", fmt.Errorf("%s is a Swarm manager; demote it with docker node demote before leaving", s.Opts.Server)
+		}
+		s.joinedNodeID = m.NodeID
 		s.leaveWorkerActive = true
 		return status, detail, nil
-	}
-	s.leaveWorkerActive = false
-	if id, err := findManagerNodeByServerLabel(ctx, s.agentR, s.Opts.Server); err != nil {
-		return "", "", err
-	} else if id != "" {
-		s.joinedNodeID = id
-	}
-	return status, detail, nil
-}
 
-func findManagerNodeByServerLabel(ctx context.Context, r Runner, server string) (string, error) {
-	script := "docker node ls --filter " + shellQuote("node.label=kedgr.server="+server) + " --format '{{.ID}}'"
-	res, err := r.Run(ctx, script, nil)
-	if err != nil {
-		return "", err
+	case "inactive":
+		reply, err := resolveManagerNode(ctx, s.agentR, s.Opts.Server, s.nodeAdvertiseAddr())
+		if err != nil {
+			return "", "", err
+		}
+		if reply.Ambiguous || len(reply.Matches) > 1 {
+			return "", "", fmt.Errorf("server %s matches more than one Swarm node or registration; resolve the conflict before retrying leave", s.Opts.Server)
+		}
+		if len(reply.Matches) == 0 {
+			return "", "", fmt.Errorf("server %s was not found in the Swarm or registration store; cannot verify leave cleanup", s.Opts.Server)
+		}
+		m := reply.Matches[0]
+		if m.Agent {
+			return "", "", fmt.Errorf("%s is the agent's server", s.Opts.Server)
+		}
+		if m.Role == "manager" {
+			return "", "", fmt.Errorf("%s is a Swarm manager; demote it with docker node demote before leaving", s.Opts.Server)
+		}
+		s.joinedNodeID = m.NodeID
+		s.leaveWorkerActive = false
+		return status, detail, nil
+
+	case "":
+		if !f.Docker {
+			return "", "", errors.New("cannot read this server's Swarm state; Docker is not installed")
+		}
+		if !f.DockerActive {
+			return "", "", errors.New("cannot read this server's Swarm state; Docker is not running")
+		}
+		return "", "", errors.New("cannot read this server's Swarm state")
+
+	case "pending", "locked", "error":
+		return "", "", fmt.Errorf("cannot leave while this server's Swarm state is %s", f.SwarmState)
+
+	default:
+		return "", "", errors.New("cannot read this server's Swarm state")
 	}
-	if res.Code != 0 {
-		return "", errors.New("could not list the Swarm's nodes on the agent's server")
-	}
-	lines := nonEmptyLines(res.Stdout)
-	if len(lines) == 1 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "", nil
 }
 
 func leavePlacementStep(ctx context.Context, s *Session) (string, string, error) {
@@ -230,12 +290,32 @@ func leaveRemoveStep(ctx context.Context, s *Session) (string, string, error) {
 		s.Log.Would(script)
 		return StatusWouldChange, "would remove " + s.Opts.Server + " from the Swarm", nil
 	}
+	// Re-verify before calling server-op remove that NAME still resolves uniquely to the verified node ID.
+	reply, err := resolveManagerNode(ctx, s.agentR, s.Opts.Server, s.nodeAdvertiseAddr())
+	if err != nil {
+		return "", "", err
+	}
+	var swarmMatches []swarmjoin.NodeResolveMatch
+	for _, m := range reply.Matches {
+		if m.InSwarm {
+			swarmMatches = append(swarmMatches, m)
+		}
+	}
+	if reply.Ambiguous || len(swarmMatches) != 1 || swarmMatches[0].NodeID != s.joinedNodeID {
+		return "", "", fmt.Errorf("server %s no longer resolves to its verified Swarm node", s.Opts.Server)
+	}
 	res, err := s.agentR.Run(ctx, script, nil)
 	if err != nil {
 		return "", "", err
 	}
 	if res.Code != 0 {
 		return "", "", errors.New(failureText(res))
+	}
+	if line := strings.TrimSpace(string(res.Stdout)); strings.HasPrefix(line, "removed "+s.Opts.Server+" node ") {
+		removedID := strings.TrimPrefix(line, "removed "+s.Opts.Server+" node ")
+		if removedID != s.joinedNodeID {
+			return "", "", fmt.Errorf("server %s resolved to an unexpected Swarm node during removal", s.Opts.Server)
+		}
 	}
 	return StatusChanged, "removed " + s.Opts.Server + " from the Swarm", nil
 }
