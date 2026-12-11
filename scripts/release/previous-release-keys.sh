@@ -32,8 +32,7 @@ printf '%s\n' "$source" | awk '
     if ($0 ~ /\)\)/) { reading = 0; closed = 1 }
   }
   END {
-    if (!found) exit 0
-    if (!closed || !sub(/^[[:space:]]*var Keys[[:space:]]*=[[:space:]]*mustKeys\(parseKeys\(/, "", call) ||
+    if (!found || !closed || !sub(/^[[:space:]]*var Keys[[:space:]]*=[[:space:]]*mustKeys\(parseKeys\(/, "", call) ||
         !sub(/\)\)[[:space:]]*$/, "", call)) {
       print "cannot read the previous release Keys call" > "/dev/stderr"
       exit 1
@@ -42,6 +41,11 @@ printf '%s\n' "$source" | awk '
       key = substr(call, 1, RLENGTH)
       sub(/^[[:space:]]*"/, "", key)
       sub(/"[[:space:]]*,?$/, "", key)
+      # A 32-byte key has 43 base64 digits, two zero padding bits, then one equals sign.
+      if (length(key) != 48 || key !~ /^pub:[A-Za-z0-9+\/]+[AEIMQUYcgkosw048]=$/) {
+        print "cannot read a 32-byte public key from the previous release Keys call" > "/dev/stderr"
+        exit 1
+      }
       keys = keys key "\n"
       call = substr(call, RLENGTH + 1)
     }

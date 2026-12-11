@@ -40,91 +40,130 @@ func TestPreviousReleaseKeys(t *testing.T) {
 		return "package releasesig\nvar Keys = mustKeys(parseKeys(\n\t\"" + strings.Join(keys, "\",\n\t\"") + "\",\n))\n"
 	}
 	type revision struct{ tag, file string }
-	for _, tc := range []struct {
-		name      string
-		revisions []revision
-		wantTag   string
-		wantKeys  string
-		keysCode  int
-	}{
-		{"ignore prerelease", []revision{{"v1.0.0", keysFile(k1)}, {"v1.1.0-rc.1", keysFile(k2)}, {}}, "v1.0.0\n", k1 + "\n", 0},
-		{"multiple keys", []revision{{"v1.0.0", keysFile(k1)}, {"v1.1.0", keysFile(k1, k2)}, {}}, "v1.1.0\n", k1 + "\n" + k2 + "\n", 0},
-		{"exclude HEAD", []revision{{"v1.0.0", keysFile(k1)}, {"v1.1.0", keysFile(k2)}}, "v1.0.0\n", k1 + "\n", 0},
-		{"no file", []revision{{"v1.0.0", ""}, {}}, "v1.0.0\n", "", 0},
-		{"no Keys declaration", []revision{{"v1.0.0", "package releasesig\n"}, {}}, "v1.0.0\n", "", 0},
-		{"non-key argument", []revision{{"v1.0.0", keysFile("not a key")}, {}}, "v1.0.0\n", "", 1},
-		{"no tags", []revision{{}, {}}, "", "", 0},
-		{"real file", []revision{{"v3.0.0", string(realFile)}, {}}, "v3.0.0\n", realKeys, 0},
-		{"highest version", []revision{{"v1.10.0", keysFile(k1)}, {"v1.9.0", keysFile(k2)}, {"v2.0.0+build", keysFile(k2)}, {}}, "v1.10.0\n", k1 + "\n", 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			home := t.TempDir()
-			env := append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "HOME="+home, "XDG_CONFIG_HOME="+home)
-			git := func(args ...string) {
-				t.Helper()
-				cmd := exec.Command("git", args...)
-				cmd.Dir = dir
-				cmd.Env = env
-				if out, err := cmd.CombinedOutput(); err != nil {
-					t.Fatalf("git %v: %v\n%s", args, err, out)
-				}
-			}
-			git("init")
-			for _, rev := range tc.revisions {
-				if rev.file != "" {
-					path := filepath.Join(dir, "internal", "releasesig", "releasesig.go")
-					if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-						t.Fatal(err)
+	runFixtures := func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			revisions []revision
+			wantTag   string
+			wantKeys  string
+			keysCode  int
+		}{
+			{"ignore prerelease", []revision{{"v1.0.0", keysFile(k1)}, {"v1.1.0-rc.1", keysFile(k2)}, {}}, "v1.0.0\n", k1 + "\n", 0},
+			{"multiple keys", []revision{{"v1.0.0", keysFile(k1)}, {"v1.1.0", keysFile(k1, k2)}, {}}, "v1.1.0\n", k1 + "\n" + k2 + "\n", 0},
+			{"exclude HEAD", []revision{{"v1.0.0", keysFile(k1)}, {"v1.1.0", keysFile(k2)}}, "v1.0.0\n", k1 + "\n", 0},
+			{"no file", []revision{{"v1.0.0", ""}, {}}, "v1.0.0\n", "", 0},
+			{"no Keys declaration", []revision{{"v1.0.0", "package releasesig\n"}, {}}, "v1.0.0\n", "", 1},
+			{"grouped Keys declaration", []revision{{"v1.0.0", "package releasesig\nvar (\nKeys = mustKeys(parseKeys(\"" + k1 + "\"))\n)\n"}, {}}, "v1.0.0\n", "", 1},
+			{"non-key argument", []revision{{"v1.0.0", keysFile("not a key")}, {}}, "v1.0.0\n", "", 1},
+			{"short key", []revision{{"v1.0.0", keysFile("pub:short")}, {}}, "v1.0.0\n", "", 1},
+			{"missing padding", []revision{{"v1.0.0", keysFile("pub:" + strings.Repeat("A", 44))}, {}}, "v1.0.0\n", "", 1},
+			{"extra padding", []revision{{"v1.0.0", keysFile("pub:" + strings.Repeat("A", 42) + "==")}, {}}, "v1.0.0\n", "", 1},
+			{"noncanonical padding bits", []revision{{"v1.0.0", keysFile("pub:" + strings.Repeat("A", 42) + "B=")}, {}}, "v1.0.0\n", "", 1},
+			{"no tags", []revision{{}, {}}, "", "", 0},
+			{"real file", []revision{{"v3.0.0", string(realFile)}, {}}, "v3.0.0\n", realKeys, 0},
+			{"highest version", []revision{{"v1.10.0", keysFile(k1)}, {"v1.9.0", keysFile(k2)}, {"v2.0.0+build", keysFile(k2)}, {}}, "v1.10.0\n", k1 + "\n", 0},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				home := t.TempDir()
+				var env []string
+				for _, value := range os.Environ() {
+					if !strings.HasPrefix(value, "GIT_") {
+						env = append(env, value)
 					}
-					if err := os.WriteFile(path, []byte(rev.file), 0o644); err != nil {
-						t.Fatal(err)
+				}
+				env = append(env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "HOME="+home, "XDG_CONFIG_HOME="+home)
+				git := func(args ...string) {
+					t.Helper()
+					cmd := exec.Command("git", args...)
+					cmd.Dir = dir
+					cmd.Env = env
+					if out, err := cmd.CombinedOutput(); err != nil {
+						t.Fatalf("git %v: %v\n%s", args, err, out)
 					}
-					git("add", ".")
 				}
-				git("-c", "user.name=Release Test", "-c", "user.email=release@example.invalid", "commit", "--allow-empty", "-m", "Release fixture")
-				if rev.tag != "" {
-					git("tag", rev.tag)
-				}
-			}
-			dist := filepath.Join(dir, "dist")
-			if err := os.Mkdir(dist, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			for _, check := range []struct {
-				args []string
-				want string
-				code int
-			}{
-				{[]string{"tag"}, tc.wantTag, 0},
-				{[]string{"keys"}, tc.wantKeys, tc.keysCode},
-				{[]string{"other"}, "", 2},
-				{nil, "", 2},
-				{[]string{"tag", "extra"}, "", 2},
-			} {
-				cmd := exec.Command("bash", append([]string{script}, check.args...)...)
-				cmd.Dir = dist
-				cmd.Env = env
-				var stdout, stderr bytes.Buffer
-				cmd.Stdout, cmd.Stderr = &stdout, &stderr
-				code := 0
-				if err := cmd.Run(); err != nil {
-					var exit *exec.ExitError
-					if !errors.As(err, &exit) {
-						t.Fatal(err)
+				git("init")
+				for _, rev := range tc.revisions {
+					if rev.file != "" {
+						path := filepath.Join(dir, "internal", "releasesig", "releasesig.go")
+						if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(path, []byte(rev.file), 0o644); err != nil {
+							t.Fatal(err)
+						}
+						git("add", ".")
 					}
-					code = exit.ExitCode()
+					git("-c", "user.name=Release Test", "-c", "user.email=release@example.invalid", "commit", "--allow-empty", "-m", "Release fixture")
+					if rev.tag != "" {
+						git("tag", rev.tag)
+					}
 				}
-				if code != check.code || stdout.String() != check.want {
-					t.Errorf("%v = %d %q %q, want %d %q", check.args, code, stdout.String(), stderr.String(), check.code, check.want)
+				dist := filepath.Join(dir, "dist")
+				if err := os.Mkdir(dist, 0o755); err != nil {
+					t.Fatal(err)
 				}
-				if check.code != 0 && stderr.Len() == 0 {
-					t.Errorf("%v: missing diagnostic", check.args)
+				for _, check := range []struct {
+					args []string
+					want string
+					code int
+				}{
+					{[]string{"tag"}, tc.wantTag, 0},
+					{[]string{"keys"}, tc.wantKeys, tc.keysCode},
+					{[]string{"other"}, "", 2},
+					{nil, "", 2},
+					{[]string{"tag", "extra"}, "", 2},
+				} {
+					cmd := exec.Command("bash", append([]string{script}, check.args...)...)
+					cmd.Dir = dist
+					cmd.Env = env
+					var stdout, stderr bytes.Buffer
+					cmd.Stdout, cmd.Stderr = &stdout, &stderr
+					code := 0
+					if err := cmd.Run(); err != nil {
+						var exit *exec.ExitError
+						if !errors.As(err, &exit) {
+							t.Fatal(err)
+						}
+						code = exit.ExitCode()
+					}
+					if code != check.code || stdout.String() != check.want {
+						t.Errorf("%v = %d %q %q, want %d %q", check.args, code, stdout.String(), stderr.String(), check.code, check.want)
+					}
+					if check.code != 0 && stderr.Len() == 0 {
+						t.Errorf("%v: missing diagnostic", check.args)
+					}
+					if check.code == 2 && !strings.HasPrefix(stderr.String(), "usage: previous-release-keys.sh") {
+						t.Errorf("%v: missing usage: %q", check.args, stderr.String())
+					}
 				}
-				if check.code == 2 && !strings.HasPrefix(stderr.String(), "usage: previous-release-keys.sh") {
-					t.Errorf("%v: missing usage: %q", check.args, stderr.String())
-				}
-			}
-		})
+			})
+		}
 	}
+	runFixtures(t)
+	t.Run("inherited repository", func(t *testing.T) {
+		other := t.TempDir()
+		home := t.TempDir()
+		cleanEnv := []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "HOME=" + home, "XDG_CONFIG_HOME=" + home}
+		init := exec.Command("git", "init", other)
+		init.Env = cleanEnv
+		if out, err := init.CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v\n%s", err, out)
+		}
+		t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+		t.Setenv("GIT_WORK_TREE", other)
+		runFixtures(t)
+		head := exec.Command("git", "-C", other, "rev-parse", "--verify", "--quiet", "HEAD")
+		head.Env = cleanEnv
+		out, err := head.CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 || len(out) != 0 {
+			t.Errorf("inherited repository HEAD = %q, %v; want no commit", out, err)
+		}
+		tags := exec.Command("git", "-C", other, "tag")
+		tags.Env = cleanEnv
+		if out, err := tags.CombinedOutput(); err != nil || len(out) != 0 {
+			t.Errorf("inherited repository tags = %q, %v; want none", out, err)
+		}
+	})
 }
