@@ -4,10 +4,11 @@
 //	releasesign sign <version> <checksums> <sig-out>
 //	releasesign verify [--public-key-file <file>] <version> <checksums> <sig>
 //	releasesign keygen
+//	releasesign embedded-keys
 //
 // sign reads an Ed25519 seed, written seed:<base64>, from RELEASE_SIGNING_KEY. verify checks with the keys embedded in
 // internal/releasesig, or with the one key, written pub:<base64>, in --public-key-file. keygen prints a new seed and its
-// public key, one labelled line each.
+// public key, one labelled line each. embedded-keys reads Go source from stdin and prints its release public keys.
 package main
 
 import (
@@ -15,8 +16,12 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"kedgr/internal/releasesig"
@@ -24,11 +29,12 @@ import (
 
 const usage = "usage: releasesign sign <version> <checksums> <sig-out>\n" +
 	"       releasesign verify [--public-key-file <file>] <version> <checksums> <sig>\n" +
-	"       releasesign keygen\n"
+	"       releasesign keygen\n" +
+	"       releasesign embedded-keys\n"
 
-func main() { os.Exit(run(os.Args[1:], os.Getenv, os.Stdout, os.Stderr)) }
+func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Getenv, os.Stdout, os.Stderr)) }
 
-func run(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+func run(args []string, stdin io.Reader, getenv func(string) string, stdout, stderr io.Writer) int {
 	fail := func(msg string) int { fmt.Fprintln(stderr, msg); return 1 }
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
@@ -75,6 +81,68 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 			return fail("checksums.txt.sig does not sign this checksums.txt for " + args[0] + " with the release key")
 		}
 		fmt.Fprintf(stdout, "checksums.txt.sig verifies for %s\n", args[0])
+		return 0
+	case mode == "embedded-keys" && len(args) == 0:
+		const invalid = "cannot read embedded release public keys"
+		file, err := parser.ParseFile(token.NewFileSet(), "releasesig.go", stdin, parser.SkipObjectResolution)
+		if err != nil {
+			return fail(invalid)
+		}
+		var declaration *ast.ValueSpec
+		for _, decl := range file.Decls {
+			variables, ok := decl.(*ast.GenDecl)
+			if !ok || variables.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range variables.Specs {
+				value := spec.(*ast.ValueSpec)
+				for _, name := range value.Names {
+					if name.Name != "Keys" {
+						continue
+					}
+					if declaration != nil || len(value.Names) != 1 || len(value.Values) != 1 {
+						return fail(invalid)
+					}
+					declaration = value
+				}
+			}
+		}
+		if declaration == nil {
+			return fail(invalid)
+		}
+		outer, ok := declaration.Values[0].(*ast.CallExpr)
+		if !ok || len(outer.Args) != 1 || outer.Ellipsis.IsValid() {
+			return fail(invalid)
+		}
+		name, ok := outer.Fun.(*ast.Ident)
+		if !ok || name.Name != "mustKeys" {
+			return fail(invalid)
+		}
+		inner, ok := outer.Args[0].(*ast.CallExpr)
+		if !ok || len(inner.Args) == 0 || inner.Ellipsis.IsValid() {
+			return fail(invalid)
+		}
+		name, ok = inner.Fun.(*ast.Ident)
+		if !ok || name.Name != "parseKeys" {
+			return fail(invalid)
+		}
+		encoded := make([]string, 0, len(inner.Args))
+		for _, argument := range inner.Args {
+			literal, ok := argument.(*ast.BasicLit)
+			if !ok || literal.Kind != token.STRING {
+				return fail(invalid)
+			}
+			text, err := strconv.Unquote(literal.Value)
+			if err != nil {
+				return fail(invalid)
+			}
+			key, err := releasesig.ParsePublicKey(text)
+			if err != nil {
+				return fail(invalid)
+			}
+			encoded = append(encoded, releasesig.EncodePublicKey(key))
+		}
+		fmt.Fprintln(stdout, strings.Join(encoded, "\n"))
 		return 0
 	case mode == "keygen" && len(args) == 0:
 		pub, priv, err := ed25519.GenerateKey(rand.Reader)

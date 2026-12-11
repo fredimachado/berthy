@@ -24,7 +24,7 @@ func testPublic(seed []byte) []byte {
 func invoke(t *testing.T, env map[string]string, args ...string) (int, string, string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	code := run(args, func(k string) string { return env[k] }, &out, &errOut)
+	code := run(args, strings.NewReader(""), func(k string) string { return env[k] }, &out, &errOut)
 	return code, out.String(), errOut.String()
 }
 
@@ -190,10 +190,62 @@ func TestKeygenPrintsASeedAndItsPublicKey(t *testing.T) {
 }
 
 func TestUsage(t *testing.T) {
-	for _, args := range [][]string{nil, {"sign"}, {"sign", "v1", "a"}, {"verify", "v1", "a"}, {"verify", "--public-key-file"}, {"keygen", "x"}, {"other"}} {
+	for _, args := range [][]string{nil, {"sign"}, {"sign", "v1", "a"}, {"verify", "v1", "a"}, {"verify", "--public-key-file"}, {"keygen", "x"}, {"embedded-keys", "extra"}, {"other"}} {
 		code, stdout, stderr := invoke(t, nil, args...)
 		if code != 2 || stdout != "" || !strings.HasPrefix(stderr, "usage: releasesign ") {
 			t.Errorf("%q = %d %q %q", args, code, stdout, stderr)
 		}
+	}
+}
+
+func TestEmbeddedKeys(t *testing.T) {
+	realFile, err := os.ReadFile("../../releasesig.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var realKeys string
+	for _, key := range releasesig.Keys {
+		realKeys += releasesig.EncodePublicKey(key) + "\n"
+	}
+	k1 := releasesig.EncodePublicKey(testPublic(testSeed))
+	k2 := releasesig.EncodePublicKey(testPublic(bytes.Repeat([]byte{8}, len(testSeed))))
+	call := func(args string) string { return "mustKeys(parseKeys(" + args + "))" }
+	declaration := func(args string) string { return "var Keys = " + call(args) + "\n" }
+	grouped := "var (\nKeys = " + call("\""+k2+"\"") + "\n)\n"
+	for _, tc := range []struct {
+		name, source, want string
+		code               int
+	}{
+		{"real file", string(realFile), realKeys, 0},
+		{"grouped declaration", "package releasesig\n" + grouped, k2 + "\n", 0},
+		{"two keys", "package releasesig\n" + declaration("\""+k1+"\", \""+k2+"\""), k1 + "\n" + k2 + "\n", 0},
+		{"block comment", "package releasesig\n/*\n" + declaration("\""+k1+"\"") + "*/\n" + grouped, k2 + "\n", 0},
+		{"line comment", "package releasesig\n// " + declaration("\""+k1+"\"") + grouped, k2 + "\n", 0},
+		{"no Keys", "package releasesig\n", "", 1},
+		{"no arguments", "package releasesig\n" + declaration(""), "", 1},
+		{"nonliteral argument", "package releasesig\n" + declaration("someConst"), "", 1},
+		{"another initializer", "package releasesig\nvar Keys = somethingElse(\"" + k1 + "\")", "", 1},
+		{"short key", "package releasesig\n" + declaration("\"pub:short\""), "", 1},
+		{"seed", "package releasesig\n" + declaration("\""+releasesig.EncodeSeed(testSeed)+"\""), "", 1},
+		{"invalid source", "package releasesig\nvar (", "", 1},
+		{"valid then invalid", "package releasesig\n" + declaration("\""+k1+"\", \"pub:short\""), "", 1},
+		{"duplicate Keys", "package releasesig\n" + declaration("\""+k1+"\"") + declaration("\""+k2+"\""), "", 1},
+		{"multiple names", "package releasesig\nvar Keys, Other = " + call("\""+k1+"\""), "", 1},
+		{"multiple values", "package releasesig\nvar Keys = " + call("\""+k1+"\"") + ", other", "", 1},
+		{"expanded arguments", "package releasesig\n" + declaration("\""+k1+"\"..."), "", 1},
+		{"raw literal", "package releasesig\n" + declaration("`"+k1+"`"), k1 + "\n", 0},
+		{"local Keys", "package releasesig\nfunc example() { " + declaration("\""+k1+"\"") + "}", "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run([]string{"embedded-keys"}, strings.NewReader(tc.source), func(string) string { return "" }, &stdout, &stderr)
+			wantErr := ""
+			if tc.code != 0 {
+				wantErr = "cannot read embedded release public keys\n"
+			}
+			if code != tc.code || stdout.String() != tc.want || stderr.String() != wantErr {
+				t.Fatalf("embedded-keys = %d %q %q, want %d %q %q", code, stdout.String(), stderr.String(), tc.code, tc.want, wantErr)
+			}
+		})
 	}
 }

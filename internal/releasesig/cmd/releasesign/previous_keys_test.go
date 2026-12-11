@@ -22,6 +22,21 @@ func TestPreviousReleaseKeys(t *testing.T) {
 			t.Skip(tool + " is not on PATH")
 		}
 	}
+	tool := filepath.Join(t.TempDir(), "releasesign")
+	buildEnv := previousKeysEnv(t)
+	if os.Getenv("GOCACHE") == "" {
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		buildEnv = append(buildEnv, "GOCACHE="+filepath.Join(cache, "go-build"))
+	}
+	buildEnv = append(buildEnv, "GOROOT="+runtime.GOROOT(), "GOTOOLCHAIN=local")
+	build := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-buildvcs=false", "-o", tool, ".")
+	build.Env = buildEnv
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build releasesign: %v\n%s", err, out)
+	}
 	script, err := filepath.Abs("../../../../scripts/release/previous-release-keys.sh")
 	if err != nil {
 		t.Fatal(err)
@@ -47,32 +62,31 @@ func TestPreviousReleaseKeys(t *testing.T) {
 			wantTag   string
 			wantKeys  string
 			keysCode  int
+			noTool    bool
 		}{
-			{"ignore prerelease", []revision{{"v1.0.0", keysFile(k1)}, {"v1.1.0-rc.1", keysFile(k2)}, {}}, "v1.0.0\n", k1 + "\n", 0},
-			{"multiple keys", []revision{{"v1.0.0", keysFile(k1)}, {"v1.1.0", keysFile(k1, k2)}, {}}, "v1.1.0\n", k1 + "\n" + k2 + "\n", 0},
-			{"exclude HEAD", []revision{{"v1.0.0", keysFile(k1)}, {"v1.1.0", keysFile(k2)}}, "v1.0.0\n", k1 + "\n", 0},
-			{"no file", []revision{{"v1.0.0", ""}, {}}, "v1.0.0\n", "", 0},
-			{"no Keys declaration", []revision{{"v1.0.0", "package releasesig\n"}, {}}, "v1.0.0\n", "", 1},
-			{"grouped Keys declaration", []revision{{"v1.0.0", "package releasesig\nvar (\nKeys = mustKeys(parseKeys(\"" + k1 + "\"))\n)\n"}, {}}, "v1.0.0\n", "", 1},
-			{"non-key argument", []revision{{"v1.0.0", keysFile("not a key")}, {}}, "v1.0.0\n", "", 1},
-			{"short key", []revision{{"v1.0.0", keysFile("pub:short")}, {}}, "v1.0.0\n", "", 1},
-			{"missing padding", []revision{{"v1.0.0", keysFile("pub:" + strings.Repeat("A", 44))}, {}}, "v1.0.0\n", "", 1},
-			{"extra padding", []revision{{"v1.0.0", keysFile("pub:" + strings.Repeat("A", 42) + "==")}, {}}, "v1.0.0\n", "", 1},
-			{"noncanonical padding bits", []revision{{"v1.0.0", keysFile("pub:" + strings.Repeat("A", 42) + "B=")}, {}}, "v1.0.0\n", "", 1},
-			{"no tags", []revision{{}, {}}, "", "", 0},
-			{"real file", []revision{{"v3.0.0", string(realFile)}, {}}, "v3.0.0\n", realKeys, 0},
-			{"highest version", []revision{{"v1.10.0", keysFile(k1)}, {"v1.9.0", keysFile(k2)}, {"v2.0.0+build", keysFile(k2)}, {}}, "v1.10.0\n", k1 + "\n", 0},
+			{"ignore prerelease", []revision{{"v1.0.0", keysFile(k1)}, {"v1.1.0-rc.1", keysFile(k2)}, {}}, "v1.0.0\n", k1 + "\n", 0, false},
+			{"multiple keys", []revision{{"v1.0.0", keysFile(k1)}, {"v1.1.0", keysFile(k1, k2)}, {}}, "v1.1.0\n", k1 + "\n" + k2 + "\n", 0, false},
+			{"exclude HEAD", []revision{{"v1.0.0", keysFile(k1)}, {"v1.1.0", keysFile(k2)}}, "v1.0.0\n", k1 + "\n", 0, false},
+			{"no file", []revision{{"v1.0.0", ""}, {}}, "v1.0.0\n", "", 0, false},
+			{"no Keys declaration", []revision{{"v1.0.0", "package releasesig\n"}, {}}, "v1.0.0\n", "", 1, false},
+			{"grouped Keys declaration", []revision{{"v1.0.0", "package releasesig\nvar (\nKeys = mustKeys(parseKeys(\"" + k1 + "\"))\n)\n"}, {}}, "v1.0.0\n", k1 + "\n", 0, false},
+			{"commented former declaration", []revision{{"v1.0.0", "package releasesig\n/*\nvar Keys = mustKeys(parseKeys(\n\"" + k1 + "\",\n))\n*/\nvar (\nKeys = mustKeys(parseKeys(\"" + k2 + "\"))\n)\n"}, {}}, "v1.0.0\n", k2 + "\n", 0, false},
+			{"non-key argument", []revision{{"v1.0.0", keysFile("not a key")}, {}}, "v1.0.0\n", "", 1, false},
+			{"short key", []revision{{"v1.0.0", keysFile("pub:short")}, {}}, "v1.0.0\n", "", 1, false},
+			{"missing padding", []revision{{"v1.0.0", keysFile("pub:" + strings.Repeat("A", 44))}, {}}, "v1.0.0\n", "", 1, false},
+			{"extra padding", []revision{{"v1.0.0", keysFile("pub:" + strings.Repeat("A", 42) + "==")}, {}}, "v1.0.0\n", "", 1, false},
+			{"noncanonical padding bits", []revision{{"v1.0.0", keysFile("pub:" + strings.Repeat("A", 42) + "B=")}, {}}, "v1.0.0\n", "pub:" + strings.Repeat("A", 43) + "=\n", 0, false},
+			{"no tags", []revision{{}, {}}, "", "", 0, false},
+			{"real file", []revision{{"v3.0.0", string(realFile)}, {}}, "v3.0.0\n", realKeys, 0, false},
+			{"missing RELEASESIGN", []revision{{"v1.0.0", keysFile(k1)}, {}}, "v1.0.0\n", "", 1, true},
+			{"highest version", []revision{{"v1.10.0", keysFile(k1)}, {"v1.9.0", keysFile(k2)}, {"v2.0.0+build", keysFile(k2)}, {}}, "v1.10.0\n", k1 + "\n", 0, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				dir := t.TempDir()
-				home := t.TempDir()
-				var env []string
-				for _, value := range os.Environ() {
-					if !strings.HasPrefix(value, "GIT_") {
-						env = append(env, value)
-					}
+				env := previousKeysEnv(t)
+				if !tc.noTool {
+					env = append(env, "RELEASESIGN="+tool)
 				}
-				env = append(env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "HOME="+home, "XDG_CONFIG_HOME="+home)
 				git := func(args ...string) {
 					t.Helper()
 					cmd := exec.Command("git", args...)
@@ -166,4 +180,16 @@ func TestPreviousReleaseKeys(t *testing.T) {
 			t.Errorf("inherited repository tags = %q, %v; want none", out, err)
 		}
 	})
+}
+
+func previousKeysEnv(t *testing.T) []string {
+	t.Helper()
+	home := t.TempDir()
+	var env []string
+	for _, value := range os.Environ() {
+		if !strings.HasPrefix(value, "GIT_") && !strings.HasPrefix(value, "RELEASESIGN=") {
+			env = append(env, value)
+		}
+	}
+	return append(env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "HOME="+home, "XDG_CONFIG_HOME="+home)
 }
