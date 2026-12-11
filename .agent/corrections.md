@@ -423,3 +423,11 @@
 - Proven: Removing production validation made shard tests fail; restoring it passed. Both workflow selection blocks and README were exercised with failed, partial and empty output and never reached the runner.
 - Existing violations: 1 duplicated validation test replaced; 3 callers hardened; 1 trailing blank line removed.
 - Follow-up: none
+## 2026-12-11: Reconcile live connector placement drift
+
+- Rule: In connectorCurrent, compare live placement constraints with the requested role's constraints regardless of order, because an unchanged stored manifest does not prove the live service still has that placement.
+- Level: 2. Live Docker state needs a runtime comparison; a type cannot establish equality. TestConnectorCurrentChecksLiveConstraints checks the ingress plan and repeat apply.
+- Enforced by: internal/deploy/connector_placement_test.go, TestConnectorCurrentChecksLiveConstraints.
+- Proven: The original code and a mutation skipping the constraint comparison report ConnectorUnchanged=true after live constraint drift; both fail the test.
+- Existing violations: 1 fixed, 0 baselined. Both ingress plan and apply use connectorCurrent.
+- Follow-up: none.

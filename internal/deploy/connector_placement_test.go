@@ -962,3 +962,94 @@ func (twoNodeLoggedEngine) Nodes(context.Context) ([]engine.Node, error) {
 		{ID: "n2", Labels: map[string]string{"kedgr.server": "b"}, State: "ready", Availability: "active"},
 	}, nil
 }
+
+// Constraint order does not change placement; live constraint drift must still reconcile on repeat apply.
+func TestConnectorCurrentChecksLiveConstraints(t *testing.T) {
+	ctx := context.Background()
+	f := newIngressFixture(t)
+	e := &labeledNodeLoggedEngine{
+		loggedEngine: f.docker,
+		nodes: []engine.Node{
+			{ID: "n1", Labels: map[string]string{"kedgr.server": "a", "tier": "edge", "zone": "eu"}, State: "ready", Availability: "active"},
+		},
+	}
+	f.ctrl.Engine = e
+	f.ctrl.Hosts = globalDeployHosts{host: f.docker}
+	seedDeployed(t, f.store, "api", apiBinding())
+
+	m := placedIngressManifest(t, `{"a":{"ssh":"ops@10.0.0.1"}}`, `,"placement":{"labels":{"tier":"edge","zone":"eu"}}`)
+	f.applyIngress("apply-1", m)
+
+	const svcName = "demo-test-ingress-connector"
+	rewriteConstraints := func(constraints []string) {
+		t.Helper()
+		f.bound.mu.Lock()
+		defer f.bound.mu.Unlock()
+		for i := range f.bound.services {
+			if specName(f.bound.services[i].Spec) != svcName {
+				continue
+			}
+			var raw map[string]any
+			if err := json.Unmarshal(f.bound.services[i].Spec, &raw); err != nil {
+				t.Fatalf("unmarshal live spec: %v", err)
+			}
+			tt := raw["TaskTemplate"].(map[string]any)
+			tt["Placement"] = map[string]any{"Constraints": constraints}
+			encoded, err := json.Marshal(raw)
+			if err != nil {
+				t.Fatalf("marshal live spec: %v", err)
+			}
+			f.bound.services[i].Spec = encoded
+			return
+		}
+		t.Fatalf("service %s not found in fake", svcName)
+	}
+
+	planUnchanged := func() bool {
+		t.Helper()
+		p, err := f.ctrl.Plan(ctx, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "ingress", Manifest: m, DryRun: true}})
+		if err != nil {
+			t.Fatalf("Plan ingress: %v", err)
+		}
+		return p.Ingress != nil && p.Ingress.ConnectorUnchanged
+	}
+
+	// Same constraints in reversed order still count as unchanged.
+	rewriteConstraints([]string{"node.labels.zone==eu", "node.labels.tier==edge"})
+	if !planUnchanged() {
+		t.Fatal("reordered live constraints reported connector changed; want unchanged")
+	}
+
+	// Changing only the live constraint must trigger reconciliation on repeat apply.
+	rewriteConstraints([]string{"node.labels.tier==other", "node.labels.zone==eu"})
+	if planUnchanged() {
+		t.Fatal("changed live constraint still reported ConnectorUnchanged=true")
+	}
+
+	beforeCalls := len(f.calls.all())
+	op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "apply-reconcile", Kind: "ingress", Manifest: m}})
+	if op.State != "succeeded" {
+		t.Fatalf("apply-reconcile state=%s err=%q", op.State, op.Err)
+	}
+	for _, step := range operationSteps(t, f.store, op.ID) {
+		if strings.Contains(step, "connector unchanged") {
+			t.Fatalf("repeat apply with drifted live constraint emitted connector unchanged: %s", step)
+		}
+	}
+	newCalls := f.calls.all()[beforeCalls:]
+	if !slices.Contains(newCalls, "service update "+svcName) {
+		t.Fatalf("repeat apply did not update drifted connector; calls=%v", newCalls)
+	}
+	if !planUnchanged() {
+		t.Fatal("repeat apply did not restore the requested connector placement")
+	}
+}
+
+type labeledNodeLoggedEngine struct {
+	*loggedEngine
+	nodes []engine.Node
+}
+
+func (e *labeledNodeLoggedEngine) Nodes(context.Context) ([]engine.Node, error) {
+	return append([]engine.Node(nil), e.nodes...), nil
+}
