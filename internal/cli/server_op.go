@@ -358,7 +358,7 @@ func execServerDrain(ctx context.Context, opts serverOpOptions, deps serverOpDep
 		return 0
 	}
 	alreadyDrained := target.Availability == "drain"
-	moved, err := collectMovedServices(ctx, deps.cluster, target, opts.name, alreadyDrained, roleUptimes)
+	moved, err := collectMovedServices(ctx, deps.cluster, target, alreadyDrained, roleUptimes)
 	if err != nil {
 		if alreadyDrained {
 			fmt.Fprintf(errout, "drained %s, but moved tasks could not be confirmed ready elsewhere\n", opts.name)
@@ -479,8 +479,9 @@ func validMovedServiceIdentity(project, env, app, role string) bool {
 }
 
 // nodeSatisfiesConstraints reports whether target could run a service carrying Swarm placement constraints.
-// Any constraint syntax that cannot be proven to exclude target is treated conservatively as satisfied.
-func nodeSatisfiesConstraints(target engine.Node, targetName string, constraints []string) bool {
+// Label constraints evaluate only against target's actual labels; any constraint syntax that cannot be proven
+// to exclude target is treated conservatively as satisfied.
+func nodeSatisfiesConstraints(target engine.Node, constraints []string) bool {
 	for _, raw := range constraints {
 		var lhs, rhs string
 		var negate bool
@@ -495,11 +496,7 @@ func nodeSatisfiesConstraints(target engine.Node, targetName string, constraints
 		switch {
 		case strings.HasPrefix(lhs, "node.labels."):
 			key := strings.TrimPrefix(lhs, "node.labels.")
-			if key == "kedgr.server" {
-				matched = nodeLabelMatches(target, key, rhs) || strings.EqualFold(targetName, rhs)
-			} else {
-				matched = nodeLabelMatches(target, key, rhs)
-			}
+			matched = nodeLabelMatches(target, key, rhs)
 		case lhs == "node.role":
 			matched = strings.EqualFold(target.Role, rhs)
 		case lhs == "node.hostname":
@@ -519,7 +516,7 @@ func nodeSatisfiesConstraints(target engine.Node, targetName string, constraints
 	return true
 }
 
-func collectMovedServices(ctx context.Context, cluster serverOpCluster, target engine.Node, targetName string, alreadyDrained bool, roleUptimes map[string]time.Duration) ([]movedService, error) {
+func collectMovedServices(ctx context.Context, cluster serverOpCluster, target engine.Node, alreadyDrained bool, roleUptimes map[string]time.Duration) ([]movedService, error) {
 	services, err := cluster.InventoryServices(ctx)
 	if err != nil {
 		return nil, err
@@ -551,7 +548,7 @@ func collectMovedServices(ctx context.Context, cluster serverOpCluster, target e
 		if alreadyDrained {
 			// On a node that is already drained, task history may have been pruned; check every Kedgr service whose
 			// placement constraints target satisfies (meaning it could have run there).
-			if !nodeSatisfiesConstraints(target, targetName, parsed.TaskTemplate.Placement.Constraints) {
+			if !nodeSatisfiesConstraints(target, parsed.TaskTemplate.Placement.Constraints) {
 				continue
 			}
 		} else {

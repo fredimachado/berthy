@@ -1078,3 +1078,59 @@ func TestServerDrainRetryChecksEveryPlacementMatchingService(t *testing.T) {
 		}
 	})
 }
+
+func TestServerDrainLabelConstraintUsesActualLabelsNotDisplayName(t *testing.T) {
+	notServerLabelSpec := json.RawMessage(`{"Labels":{"kedgr.project":"shop","kedgr.environment":"prod","kedgr.app":"worker","kedgr.role":"worker"},"Mode":{"Replicated":{"Replicas":1}},"TaskTemplate":{"ContainerSpec":{"Healthcheck":{"Test":["CMD","true"]}},"Placement":{"Constraints":["node.labels.kedgr.server!=api2"]}}}`)
+	notHostnameSpec := json.RawMessage(`{"Labels":{"kedgr.project":"shop","kedgr.environment":"prod","kedgr.app":"byhost","kedgr.role":"byhost"},"Mode":{"Replicated":{"Replicas":1}},"TaskTemplate":{"ContainerSpec":{"Healthcheck":{"Test":["CMD","true"]}},"Placement":{"Constraints":["node.hostname!=api2"]}}}`)
+	notIDSpec := json.RawMessage(`{"Labels":{"kedgr.project":"shop","kedgr.environment":"prod","kedgr.app":"byid","kedgr.role":"byid"},"Mode":{"Replicated":{"Replicas":1}},"TaskTemplate":{"ContainerSpec":{"Healthcheck":{"Test":["CMD","true"]}},"Placement":{"Constraints":["node.id!=` + opAPI2NodeID + `"]}}}`)
+
+	synctest.Test(t, func(t *testing.T) {
+		cluster := newFakeServerOpCluster()
+		// Node api2 gets its display name "api2" from Hostname, with NO kedgr.server label.
+		cluster.nodes[2].Availability = "drain"
+		cluster.nodes[2].Labels = map[string]string{"tier": "api"}
+		cluster.specs[opAPI2NodeID] = json.RawMessage(`{"Role":"worker","Availability":"drain","Labels":{"tier":"api"}}`)
+
+		hosts := newFakeServerOpHosts()
+		cluster.services = []engine.InventoryService{
+			{ID: "svc-worker", Spec: notServerLabelSpec},
+			{ID: "svc-byhost", Spec: notHostnameSpec},
+			{ID: "svc-byid", Spec: notIDSpec},
+		}
+		cluster.snaps["svc-worker"] = engine.ServiceSnapshot{ID: "svc-worker", Spec: notServerLabelSpec}
+		cluster.snaps["svc-byhost"] = engine.ServiceSnapshot{ID: "svc-byhost", Spec: notHostnameSpec}
+		cluster.snaps["svc-byid"] = engine.ServiceSnapshot{ID: "svc-byid", Spec: notIDSpec}
+		cluster.tasks["svc-worker"] = []engine.ServiceTask{
+			{ID: "w1", ServiceID: "svc-worker", NodeID: opAPI1NodeID, ContainerID: "cw1", Slot: 1, DesiredState: "running", State: "running"},
+		}
+		cluster.tasks["svc-byhost"] = []engine.ServiceTask{
+			{ID: "h1", ServiceID: "svc-byhost", NodeID: opAPI1NodeID, ContainerID: "ch1", Slot: 1, DesiredState: "running", State: "running"},
+		}
+		cluster.tasks["svc-byid"] = []engine.ServiceTask{
+			{ID: "i1", ServiceID: "svc-byid", NodeID: opAPI1NodeID, ContainerID: "ci1", Slot: 1, DesiredState: "running", State: "running"},
+		}
+		hosts.hosts["api1"].health["cw1"] = "starting"
+		// Excluded by node.hostname!=api2 and node.id!=opAPI2NodeID: must not block drain once worker is healthy.
+		hosts.hosts["api1"].health["ch1"] = "starting"
+		hosts.hosts["api1"].health["ci1"] = "starting"
+
+		var journals []string
+		deps := newTestServerOpDeps(cluster, hosts, nil, nil, &journals)
+		wantWorker := "drained api2, but shop/prod/worker role worker is not confirmed ready elsewhere after 10s\n"
+
+		var out, errs bytes.Buffer
+		if code := execServerOp(context.Background(), serverOpOptions{action: "drain", name: "api2", login: "ops", timeout: 10 * time.Second}, deps, &out, &errs); code != 1 || out.Len() != 0 || errs.String() != wantWorker {
+			t.Fatalf("drain on unlabelled api2 with kedgr.server!=api2: code=%d out=%q err=%q, want exit 1 %q", code, out.String(), errs.String(), wantWorker)
+		}
+
+		// Once worker is healthy, drain succeeds: node.hostname!=api2 and node.id!=opAPI2NodeID stay excluded.
+		hosts.hosts["api1"].mu.Lock()
+		hosts.hosts["api1"].health["cw1"] = "healthy"
+		hosts.hosts["api1"].mu.Unlock()
+		out.Reset()
+		errs.Reset()
+		if code := execServerOp(context.Background(), serverOpOptions{action: "drain", name: "api2", login: "ops", timeout: 10 * time.Second}, deps, &out, &errs); code != 0 || errs.Len() != 0 || out.String() != "drained api2; every moved task is ready elsewhere\n" {
+			t.Fatalf("drain after worker healthy: code=%d out=%q err=%q", code, out.String(), errs.String())
+		}
+	})
+}
