@@ -354,18 +354,14 @@ func (rt *routeRuntime) handleAppLogs(call routeCall) {
 
 func (rt *routeRuntime) handleStats(call routeCall) {
 	w, r := call.w, call.r
-	var serverName string
-	hasServer := r.URL.Query().Has("server")
-	if hasServer {
-		serverName = r.URL.Query().Get("server")
-		if !validServerQuery(serverName) {
-			writeError(w, 400, "bad_request", "invalid server name")
-			return
-		}
+	q, serverName, hasServer, errMsg := parseServerQuery(r.URL.RawQuery)
+	if errMsg != "" {
+		writeError(w, 400, "bad_request", errMsg)
+		return
 	}
 	var sinceDur time.Duration
-	sinceRaw := r.URL.Query().Get("since")
-	if sinceRaw != "" && r.URL.Query().Get("watch") != "1" {
+	sinceRaw := q.Get("since")
+	if sinceRaw != "" && q.Get("watch") != "1" {
 		d, parseErr := time.ParseDuration(sinceRaw)
 		if parseErr != nil || d <= 0 || d > time.Hour {
 			writeError(w, 400, "bad_request", "invalid since duration")
@@ -383,7 +379,7 @@ func (rt *routeRuntime) handleStats(call routeCall) {
 			return
 		}
 	}
-	if r.URL.Query().Get("watch") == "1" && col != nil {
+	if q.Get("watch") == "1" && col != nil {
 		streamStats(w, r, col, merge, rt.lim, rt.keep)
 		return
 	}
@@ -415,6 +411,23 @@ func (rt *routeRuntime) handleStats(call routeCall) {
 }
 
 var serverQueryHostname = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$`)
+
+// parseServerQuery parses RawQuery strictly (unlike URL.Query, which silently drops malformed pairs such as
+// ?server=%ZZ) and validates any ?server= selector against the server-name grammar.
+func parseServerQuery(rawQuery string) (url.Values, string, bool, string) {
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return nil, "", false, "invalid query"
+	}
+	vals, ok := q["server"]
+	if !ok {
+		return q, "", false, ""
+	}
+	if len(vals) != 1 || !validServerQuery(vals[0]) {
+		return nil, "", false, "invalid server name"
+	}
+	return q, vals[0], true, ""
+}
 
 // validServerQuery validates the ?server= query parameter against the server-name grammar (a manifest identifier or
 // a valid node hostname without "..") before any cluster or Docker lookup.
@@ -496,12 +509,12 @@ func (rt *routeRuntime) withServers(ctx context.Context, s metrics.Sample) metri
 
 func (rt *routeRuntime) handleDF(call routeCall) {
 	ctx, e := call.readCtx, rt.e
-	if call.r.URL.Query().Has("server") {
-		server := call.r.URL.Query().Get("server")
-		if !validServerQuery(server) {
-			writeError(call.w, 400, "bad_request", "invalid server name")
-			return
-		}
+	_, server, hasServer, errMsg := parseServerQuery(call.r.URL.RawQuery)
+	if errMsg != "" {
+		writeError(call.w, 400, "bad_request", errMsg)
+		return
+	}
+	if hasServer {
 		if e == nil || e.Hosts() == nil {
 			writeError(call.w, 404, "not_found", "unknown server")
 			return

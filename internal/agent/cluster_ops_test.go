@@ -28,11 +28,19 @@ import (
 
 type opsHost struct {
 	nodeDaemon
-	root string
+	root      string
+	diskCalls *atomic.Int32
 }
 
 func (h opsHost) Info(context.Context) (engine.DaemonInfo, error) {
 	return engine.DaemonInfo{DockerRootDir: h.root}, nil
+}
+
+func (h opsHost) DiskUsage(context.Context) (api.DockerDisk, error) {
+	if h.diskCalls != nil {
+		h.diskCalls.Add(1)
+	}
+	return api.DockerDisk{}, nil
 }
 
 func TestServerCheckStates(t *testing.T) {
@@ -444,7 +452,8 @@ func TestStatsServerParameter(t *testing.T) {
 			{ID: "n1", Hostname: "a", Role: "manager", ManagerReachability: "reachable"},
 			{ID: "n2", Hostname: "b", Role: "worker"},
 		}}
-		hs, err := engine.HostsOf("a", map[string]engine.Host{"a": opsHost{nodeDaemon: nodeDaemon{node: "n1"}}})
+		var agentDiskCalls atomic.Int32
+		hs, err := engine.HostsOf("a", map[string]engine.Host{"a": opsHost{nodeDaemon: nodeDaemon{node: "n1"}, diskCalls: &agentDiskCalls}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -456,20 +465,25 @@ func TestStatsServerParameter(t *testing.T) {
 		remote := map[string]*metrics.Collector{"n2": remoteCol}
 		h := newDeploymentHandler(monitoringConfig(""), engine.Assemble(cl, hs), agentCol, nil, nil, nil, nil, newLimits(), nil, nil, remote)
 
-		// Invalid server names return 400 BEFORE any Docker Nodes() call.
+		// Invalid server names and malformed query strings return 400 BEFORE any Docker call.
 		for _, path := range []string{
 			"/v1/projects/demo/environments/lab/stats?server=../x",
 			"/v1/projects/demo/environments/lab/stats?server=",
+			"/v1/projects/demo/environments/lab/stats?server=%ZZ",
+			"/v1/projects/demo/environments/lab/stats?server=a&server=b",
 			"/v1/projects/demo/environments/lab/df?server=../x",
 			"/v1/projects/demo/environments/lab/df?server=",
+			"/v1/projects/demo/environments/lab/df?server=%ZZ",
+			"/v1/projects/demo/environments/lab/df?server=a&server=b",
 		} {
-			before := cl.calls.Load()
+			beforeNodes := cl.calls.Load()
+			beforeDisk := agentDiskCalls.Load()
 			w := serveRequest(t, h, http.MethodGet, path, monitoringToken("a"))
 			if w.Code != http.StatusBadRequest {
 				t.Errorf("GET %s: status %d (%s), want 400", path, w.Code, w.Body.String())
 			}
-			if cl.calls.Load() != before {
-				t.Errorf("GET %s called Docker Nodes() before validating server grammar", path)
+			if cl.calls.Load() != beforeNodes || agentDiskCalls.Load() != beforeDisk {
+				t.Errorf("GET %s called Docker (nodes +%d, disk +%d) on invalid query", path, cl.calls.Load()-beforeNodes, agentDiskCalls.Load()-beforeDisk)
 			}
 		}
 
