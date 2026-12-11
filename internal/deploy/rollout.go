@@ -280,7 +280,10 @@ func replicatedTarget(replicas int) rolloutTarget {
 	return rolloutTarget{replicas: replicas}
 }
 
-func targetForSpec(e healthReader, name string, spec json.RawMessage, replicas int) rolloutTarget {
+var errServiceIdentityChanged = errors.New("service identity changed during rollout")
+var errVerifiedServiceChanged = errors.New("service changed after verification")
+
+func targetForSpec(e healthReader, id string, spec json.RawMessage, replicas int) rolloutTarget {
 	if !isGlobalSpec(spec) {
 		return replicatedTarget(replicas)
 	}
@@ -291,9 +294,18 @@ func targetForSpec(e healthReader, name string, spec json.RawMessage, replicas i
 			if !ok {
 				return 0, errServiceStatusUnavailable
 			}
-			snap, err := inspector.InspectService(ctx, name)
+			snap, err := inspector.InspectService(ctx, id)
+			if serviceMissing(err) {
+				return 0, errServiceIdentityChanged
+			}
 			if err != nil {
 				return 0, err
+			}
+			if snap.ID != id {
+				return 0, errServiceIdentityChanged
+			}
+			if !matchesStoredSpec(spec, snap.Spec) {
+				return 0, errVerifiedServiceChanged
 			}
 			return snapshotDesiredTasks(snap)
 		},
@@ -484,7 +496,7 @@ func waitHealthyTarget(ctx context.Context, e healthReader, match taskMatch, tar
 			if readCtx.Err() != nil {
 				return time.Time{}, expired
 			}
-			if errors.Is(derr, errUnsupportedServiceMode) {
+			if terminalTargetError(derr) {
 				return time.Time{}, derr
 			}
 			if derr != nil {
@@ -621,7 +633,7 @@ func createRole(ctx context.Context, j journal, e rolloutEngine, op string, i st
 		return "", err
 	}
 	stopStartup()
-	deadline, err := waitHealthyTarget(ctx, e, taskMatch{serviceID: live.ID, generation: i.Generation}, targetForSpec(e, i.Name, i.Desired, replicas), budget, timing)
+	deadline, err := waitHealthyTarget(ctx, e, taskMatch{serviceID: live.ID, generation: i.Generation}, targetForSpec(e, live.ID, i.Desired, replicas), budget, timing)
 	if err != nil {
 		return "", withRole(err, i.Role)
 	}
@@ -674,7 +686,7 @@ func updateRole(ctx context.Context, j journal, e rolloutEngine, op string, i st
 		return err
 	}
 	stopStartup()
-	deadline, err := waitHealthyTarget(ctx, e, taskMatch{serviceID: live.ID, generation: i.Generation}, targetForSpec(e, i.Name, i.Desired, replicas), budget, timing)
+	deadline, err := waitHealthyTarget(ctx, e, taskMatch{serviceID: live.ID, generation: i.Generation}, targetForSpec(e, live.ID, i.Desired, replicas), budget, timing)
 	if err != nil {
 		return withRole(err, i.Role)
 	}
@@ -893,11 +905,15 @@ func waitImageHealthyTarget(ctx context.Context, e healthReader, id, image strin
 		if err == nil {
 			return nil
 		}
-		if errors.Is(err, errUnsupportedServiceMode) {
+		if terminalTargetError(err) {
 			return err
 		}
 		if !pace.wait(ctx) {
 			return errors.New("predecessor health deadline exceeded")
 		}
 	}
+}
+
+func terminalTargetError(err error) bool {
+	return errors.Is(err, errUnsupportedServiceMode) || errors.Is(err, errServiceIdentityChanged) || errors.Is(err, errVerifiedServiceChanged)
 }

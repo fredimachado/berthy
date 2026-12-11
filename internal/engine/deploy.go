@@ -463,59 +463,111 @@ func (e *daemon) InspectImage(ctx context.Context, ref string) (Image, error) {
 	return image, err
 }
 
-// ServiceTasks reads the unfiltered manager list: Docker resolves a service filter before listing and refuses one
-// whose service was deleted, even while that service still has nonterminal tasks. Selection below uses the exact ID.
+// ServiceTasks reads only the live service's tasks, so retained tasks elsewhere cannot exhaust the response limit.
 func (e *manager) ServiceTasks(ctx context.Context, serviceID string) ([]ServiceTask, error) {
 	if _, err := pathID(serviceID); err != nil {
 		return nil, err
 	}
-	var all []struct {
-		ID, ServiceID, NodeID, DesiredState string
-		Slot                                uint64
-		UpdatedAt                           time.Time
-		Version                             struct{ Index uint64 }
-		SpecVersion                         struct{ Index uint64 }
-		Spec                                json.RawMessage
-		Status                              struct {
-			State, Err, Message string
-			Timestamp           time.Time
-			ContainerStatus     struct {
-				ContainerID string
-				ExitCode    *int
-			}
-		}
-	}
-	if err := e.jsonRequest(ctx, "GET", "/tasks", nil, nil, &all); err != nil {
+	filter, _ := json.Marshal(map[string][]string{"service": {serviceID}}) // String slices always marshal.
+	var all []dockerTask
+	if err := e.jsonRequest(ctx, "GET", "/tasks?filters="+url.QueryEscape(string(filter)), nil, nil, &all); err != nil {
 		return nil, err
 	}
-	out := make([]ServiceTask, 0, len(all))
-	for _, t := range all {
-		if _, err := pathID(t.ServiceID); err != nil {
-			return nil, fmt.Errorf("invalid Docker response")
+	var out []ServiceTask
+	for _, task := range all {
+		t, keep, err := task.forService(serviceID)
+		if err != nil {
+			return nil, err
 		}
-		var spec struct {
-			ContainerSpec struct {
-				Labels map[string]string
-				Image  string
-			}
+		if keep {
+			out = append(out, t)
 		}
-		if len(t.Spec) > 0 && json.Unmarshal(t.Spec, &spec) != nil {
-			return nil, fmt.Errorf("invalid Docker response")
-		}
-		if t.ServiceID != serviceID {
-			continue
-		}
-		at := t.Status.Timestamp
-		if at.IsZero() {
-			at = t.UpdatedAt
-		}
-		var runningSince time.Time
-		if t.Status.State == "running" {
-			runningSince = t.Status.Timestamp
-		}
-		out = append(out, ServiceTask{ID: t.ID, ServiceID: t.ServiceID, NodeID: t.NodeID, ContainerID: t.Status.ContainerStatus.ContainerID, State: t.Status.State, DesiredState: t.DesiredState, Slot: t.Slot, Version: t.Version.Index, SpecVersion: t.SpecVersion.Index, Labels: spec.ContainerSpec.Labels, Image: spec.ContainerSpec.Image, Spec: t.Spec, Timestamp: at, RunningSince: runningSince, Err: t.Status.Err, Message: t.Status.Message, ExitCode: t.Status.ContainerStatus.ExitCode})
 	}
 	return out, nil
+}
+
+// RemovedServiceTasks streams the manager inventory without resolving a deleted service through a Docker filter.
+// Only exact service-ID matches are retained. Absence is established only by a complete array followed by EOF.
+func (e *manager) RemovedServiceTasks(ctx context.Context, serviceID string) ([]ServiceTask, error) {
+	if _, err := pathID(serviceID); err != nil {
+		return nil, err
+	}
+	resp, err := e.request(ctx, "GET", "/tasks", nil, nil, streamDeadline)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	dec := json.NewDecoder(resp.Body)
+	start, err := dec.Token()
+	if err != nil || start != json.Delim('[') {
+		return nil, errors.New("invalid Docker response")
+	}
+	var out []ServiceTask
+	for dec.More() {
+		var task dockerTask
+		if err := dec.Decode(&task); err != nil {
+			return nil, errors.New("invalid Docker response")
+		}
+		t, keep, err := task.forService(serviceID)
+		if err != nil {
+			return nil, err
+		}
+		if keep {
+			out = append(out, t)
+		}
+	}
+	end, err := dec.Token()
+	if err != nil || end != json.Delim(']') {
+		return nil, errors.New("invalid Docker response")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("invalid Docker response")
+	}
+	return out, nil
+}
+
+type dockerTask struct {
+	ID, ServiceID, NodeID, DesiredState string
+	Slot                                uint64
+	UpdatedAt                           time.Time
+	Version                             struct{ Index uint64 }
+	SpecVersion                         struct{ Index uint64 }
+	Spec                                json.RawMessage
+	Status                              struct {
+		State, Err, Message string
+		Timestamp           time.Time
+		ContainerStatus     struct {
+			ContainerID string
+			ExitCode    *int
+		}
+	}
+}
+
+func (t dockerTask) forService(serviceID string) (ServiceTask, bool, error) {
+	if _, err := pathID(t.ServiceID); err != nil {
+		return ServiceTask{}, false, errors.New("invalid Docker response")
+	}
+	if t.ServiceID != serviceID {
+		return ServiceTask{}, false, nil
+	}
+	var spec struct {
+		ContainerSpec struct {
+			Labels map[string]string
+			Image  string
+		}
+	}
+	if len(t.Spec) > 0 && json.Unmarshal(t.Spec, &spec) != nil {
+		return ServiceTask{}, false, errors.New("invalid Docker response")
+	}
+	at := t.Status.Timestamp
+	if at.IsZero() {
+		at = t.UpdatedAt
+	}
+	var runningSince time.Time
+	if t.Status.State == "running" {
+		runningSince = t.Status.Timestamp
+	}
+	return ServiceTask{ID: t.ID, ServiceID: t.ServiceID, NodeID: t.NodeID, ContainerID: t.Status.ContainerStatus.ContainerID, State: t.Status.State, DesiredState: t.DesiredState, Slot: t.Slot, Version: t.Version.Index, SpecVersion: t.SpecVersion.Index, Labels: spec.ContainerSpec.Labels, Image: spec.ContainerSpec.Image, Spec: t.Spec, Timestamp: at, RunningSince: runningSince, Err: t.Status.Err, Message: t.Status.Message, ExitCode: t.Status.ContainerStatus.ExitCode}, true, nil
 }
 
 // FailedTasksSince counts the tasks that failed at or after since: tasks Swarm marked failed or rejected. Swarm marks a

@@ -317,3 +317,7 @@ func (e *connectorModeEngine) checkRemovalJournal(ctx context.Context, id, phase
 	}
 	return errors.New("replacement removal was not journaled at the mutation boundary")
 }
+
+func (e *connectorModeEngine) RemovedServiceTasks(ctx context.Context, id string) ([]engine.ServiceTask, error) {
+	return e.ServiceTasks(ctx, id)
+}

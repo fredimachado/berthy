@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
 	"kedgr/internal/state"
 )
@@ -91,11 +92,39 @@ func (c *Controller) finishConnectorReplacement(ctx context.Context, opID string
 			return errConnectorReplaceRecovery
 		}
 	}
-	if err := waitDrain(ctx, c.rollout(), i.ServiceID, i.Generation); err != nil {
+	if err := c.waitRemovedTasks(ctx, i.ServiceID); err != nil {
 		return err
 	}
 	if err := c.Store.ForgetApp(ctx, opID, manifest.ConnectorAppName); err != nil {
 		return err
 	}
 	return c.Store.MarkStep(ctx, opID, i.Ordinal, "finished", json.RawMessage(`{}`))
+}
+
+// A removed service can no longer be resolved by Docker's service filter. Require a successful complete inventory
+// without nonterminal tasks before clearing its binding; desired=remove alone does not mean a task has stopped.
+func (c *Controller) waitRemovedTasks(ctx context.Context, id string) error {
+	reader, ok := c.engine().(interface {
+		RemovedServiceTasks(context.Context, string) ([]engine.ServiceTask, error)
+	})
+	if !ok {
+		return errors.New("task inspection failed")
+	}
+	pace := newPacer(c.engine(), serviceEvents(id))
+	defer pace.close()
+	for {
+		tasks, err := reader.RemovedServiceTasks(ctx, id)
+		if err != nil {
+			return errors.New("task inspection failed")
+		}
+		if ctx.Err() != nil {
+			return errors.New("service drain deadline exceeded")
+		}
+		if tasksDrained(tasks, id, func(engine.ServiceTask) bool { return false }) {
+			return nil
+		}
+		if !pace.wait(ctx) {
+			return errors.New("service drain deadline exceeded")
+		}
+	}
 }

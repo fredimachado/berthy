@@ -19,7 +19,7 @@ import (
 )
 
 func TestConnectorRemovalRecoversThroughUnfilteredTasks(t *testing.T) {
-	for _, badList := range []string{"HTTP failure", "null", "missing service ID"} {
+	for _, badList := range []string{"HTTP failure", "null", "missing service ID", "truncated stream", "large unrelated history"} {
 		t.Run(badList, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f, base := newConnectorModeFixture(t)
@@ -59,14 +59,14 @@ type removedTaskEngine struct {
 	injected, assigned   atomic.Bool
 }
 
-func (e *removedTaskEngine) ServiceTasks(ctx context.Context, id string) ([]engine.ServiceTask, error) {
+func (e *removedTaskEngine) RemovedServiceTasks(ctx context.Context, id string) ([]engine.ServiceTask, error) {
 	e.mu.Lock()
 	old := e.oldID
 	e.mu.Unlock()
 	if old == "" || id != old {
 		return e.connectorModeEngine.ServiceTasks(ctx, id)
 	}
-	tasks, err := e.tasks.ServiceTasks(ctx, id)
+	tasks, err := e.tasks.RemovedServiceTasks(ctx, id)
 	if err == nil && tasksDrained(tasks, id, func(engine.ServiceTask) bool { return false }) {
 		e.mu.Lock()
 		e.drained = true
@@ -110,6 +110,10 @@ func removedTaskManager(t *testing.T, e *removedTaskEngine) engine.Cluster {
 				if err := json.NewEncoder(w).Encode(nil); err != nil {
 					return
 				}
+			case "truncated stream":
+				_, _ = w.Write([]byte(`[{"ID":"cut","ServiceID":"old"}`)) // Deliberately cut the fake response.
+			case "large unrelated history":
+				http.Error(w, `{"message":"listing failed"}`, http.StatusInternalServerError)
 			case "missing service ID":
 				if err := json.NewEncoder(w).Encode([]any{map[string]any{"ID": "old-task", "DesiredState": "remove", "Status": map[string]string{"State": "assigned"}}}); err != nil {
 					return
@@ -129,6 +133,11 @@ func removedTaskManager(t *testing.T, e *removedTaskEngine) engine.Cluster {
 		body := []any{
 			map[string]any{"ID": "old-task", "ServiceID": old, "DesiredState": "remove", "Status": map[string]string{"State": state}},
 			map[string]any{"ID": "other-task", "ServiceID": old + "suffix", "DesiredState": "running", "Status": map[string]string{"State": "assigned"}},
+		}
+		if e.badList == "large unrelated history" {
+			for range 9 {
+				body = append(body, map[string]any{"ID": "foreign", "ServiceID": old + "suffix", "Spec": map[string]any{"ContainerSpec": map[string]string{"Image": strings.Repeat("x", 1<<20)}}})
+			}
 		}
 		if err := json.NewEncoder(w).Encode(body); err != nil {
 			return

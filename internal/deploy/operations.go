@@ -363,7 +363,7 @@ func (c *Controller) runOperation(ctx context.Context, op state.Operation, actor
 		}
 		return c.runtimeRecovery(ctx, "update", "service update requires recovery", err)
 	}
-	if _, err = waitHealthyTarget(ctx, c.rollout(), taskMatch{serviceID: b.ServiceID, generation: op.ID}, targetForSpec(c.rollout(), b.Name, desired, n), startBudget{uptime: i.Uptime}, rolloutTiming{}); err != nil {
+	if _, err = waitHealthyTarget(ctx, c.rollout(), taskMatch{serviceID: b.ServiceID, generation: op.ID}, targetForSpec(c.rollout(), b.ServiceID, desired, n), startBudget{uptime: i.Uptime}, rolloutTiming{}); err != nil {
 		return c.runtimeRecovery(ctx, "health", "service health requires recovery", err)
 	}
 	if !isGlobalSpec(desired) {
@@ -500,7 +500,7 @@ func (c *Controller) Wait(ctx context.Context, app, role string) error {
 		if err != nil {
 			return err
 		}
-		if _, err = waitHealthyTarget(ctx, c.rollout(), match, targetForSpec(c.rollout(), b.Name, live.Spec, desired), startBudget{uptime: uptime}, rolloutTiming{}); err != nil {
+		if _, err = waitHealthyTarget(ctx, c.rollout(), match, targetForSpec(c.rollout(), b.ServiceID, live.Spec, desired), startBudget{uptime: uptime}, rolloutTiming{}); err != nil {
 			return err
 		}
 	}

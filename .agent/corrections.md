@@ -452,11 +452,11 @@
 
 ## 2026-12-11: List remaining tasks without resolving a deleted service
 
-- Rule: In the manager's ServiceTasks request, list tasks without a service filter and select the exact ServiceID locally, because Docker cannot resolve that filter after deletion while assigned tasks can remain.
+- Rule: In the manager's RemovedServiceTasks request after deletion, stream tasks without a service filter and select the exact ServiceID locally, because Docker cannot resolve that filter after deletion while assigned tasks can remain.
 - Level: 2. The real manager client is exercised against a Docker socket fake that returns 404 for service-filtered queries after deletion.
 - Enforced by: TestConnectorRemovalRecoversThroughUnfilteredTasks in internal/deploy/connector_removal_test.go and the existing engine task-list contract fixtures.
 - Proven: Original code and the service-filter mutation leave recovery stuck with two filtered 404 responses. Successful unfiltered observations keep the binding after failed, null, or missing-service-ID lists, wait through assigned/desired-remove, ignore an active task with a prefixed but different service ID, and let recovery and a fresh apply complete.
-- Existing violations: 1 shared production request site fixed, 0 baselined. All callers use that exact-ID selection, including post-delete waits.
+- Existing violations: 1 shared production request site fixed, 0 baselined. Post-delete waits use that exact-ID selection; live reads use Docker's service filter.
 - Follow-up: none.
 
 ## 2026-12-11: Seal connector replacement before deletion
@@ -467,3 +467,21 @@
 - Proven: Original code and the cross-after-delete mutation accept cancellation at the delete boundary. The fixed test preserves the old connector after an earlier accepted cancel and refuses the later cancel with a fixed public reason.
 - Existing violations: 1 shared replacement removal site fixed, 0 baselined.
 - Follow-up: none.
+
+## 2026-12-11: Bound live task reads and stream removed-task inventories
+
+- Rule: Filter live task reads by service. After deletion, stream the unfiltered JSON array, retain exact ServiceID matches, and require the complete array and EOF before proving absence.
+- Level: 2. Runtime manager inventory size and stream completeness cannot be established by a type.
+- Enforced by: TestRemovedServiceTasksStreamsCompleteArray and TestConnectorRemovalRecoversThroughUnfilteredTasks, plus the live task-list contract fixtures.
+- Proven: The original bounded unfiltered reader fails with more than 8 MiB of unrelated task history. Mutations restoring bounded buffering or accepting an incomplete array fail the regression tests.
+- Existing violations: 1 shared manager read split into live and post-delete paths; no baseline.
+- Follow-up: none.
+
+## 2026-12-11: Keep global status bound to the rollout service
+
+- Rule: Read global status by the expected service ID on each poll, reject changed identity, and compare the fresh spec with the requested spec (the receipt at final verification).
+- Level: 2. Service-name reuse and concurrent spec changes are runtime facts; exact-ID inspection and comparisons enforce the invariant.
+- Enforced by: TestGlobalVerificationKeepsReceiptIdentity through final rollout verification.
+- Proven: Original name-based reads and an inspect-by-name mutation accept or query a replacement service while the old service's healthy tasks remain visible. Skipping the fresh spec comparison also fails.
+- Existing violations: All targetForSpec callers now supply the expected ID; no baseline.
+- Follow-up: Creation resumption after replacement removal remains deferred to issue #512.

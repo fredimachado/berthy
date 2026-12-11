@@ -542,7 +542,7 @@ func (c *Controller) restoreUpdate(ctx context.Context, app string, i state.Inte
 		if _, ok := ref.(reference.Canonical); !ok {
 			return errors.New("prior image is not pinned")
 		}
-		err = waitImageHealthyTarget(ctx, c.rollout(), i.ServiceID, before.TaskTemplate.ContainerSpec.Image, targetForSpec(c.rollout(), i.Name, i.Before, desired))
+		err = waitImageHealthyTarget(ctx, c.rollout(), i.ServiceID, before.TaskTemplate.ContainerSpec.Image, targetForSpec(c.rollout(), i.ServiceID, i.Before, desired))
 		if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return errors.New(compensationHealth)
 		}
@@ -565,7 +565,7 @@ func (c *Controller) restoreUpdate(ctx context.Context, app string, i state.Inte
 		return err
 	}
 	// Restoring is not a rollout of a new version: it has no attempt limit.
-	_, err = waitHealthyTarget(ctx, c.rollout(), taskMatch{serviceID: i.ServiceID, generation: generation}, targetForSpec(c.rollout(), i.Name, i.Before, desired), startBudget{uptime: uptime}, rolloutTiming{})
+	_, err = waitHealthyTarget(ctx, c.rollout(), taskMatch{serviceID: i.ServiceID, generation: generation}, targetForSpec(c.rollout(), i.ServiceID, i.Before, desired), startBudget{uptime: uptime}, rolloutTiming{})
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return errors.New(compensationHealth)
 	}

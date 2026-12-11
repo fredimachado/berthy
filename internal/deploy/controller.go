@@ -1066,8 +1066,11 @@ func (c *Controller) verifyRollout(ctx context.Context, intents []state.Intent, 
 				return err
 			}
 			verifyCtx, stop := context.WithTimeout(ctx, budget)
-			_, err = waitHealthyTarget(verifyCtx, c.rollout(), taskMatch{serviceID: live.ID, generation: i.Generation}, targetForSpec(c.rollout(), i.Name, live.Spec, 0), startBudget{uptime: uptime}, rolloutTiming{})
+			_, err = waitHealthyTarget(verifyCtx, c.rollout(), taskMatch{serviceID: live.ID, generation: i.Generation}, targetForSpec(c.rollout(), receipt.ID, receipt.Spec, 0), startBudget{uptime: uptime}, rolloutTiming{})
 			stop()
+			if errors.Is(err, errServiceIdentityChanged) || errors.Is(err, errVerifiedServiceChanged) {
+				return finalRolloutFailure(err.Error())
+			}
 			if err != nil {
 				return finalRolloutFailure("final health verification failed")
 			}

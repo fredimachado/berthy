@@ -23,8 +23,10 @@ type Cluster interface {
 	CreateService(ctx context.Context, spec json.RawMessage, auth *RegistryAuth) (string, error)
 	UpdateService(ctx context.Context, id string, version uint64, spec json.RawMessage, auth *RegistryAuth) error
 	DeleteService(ctx context.Context, id string) error
-	// ServiceTasks includes remaining tasks of a deleted service, selected by its exact ID.
+	// ServiceTasks reads a live service through Docker's service filter.
 	ServiceTasks(ctx context.Context, serviceID string) ([]ServiceTask, error)
+	// RemovedServiceTasks streams the unfiltered inventory after deletion, selecting the exact service ID.
+	RemovedServiceTasks(ctx context.Context, serviceID string) ([]ServiceTask, error)
 	InventoryServices(ctx context.Context) ([]InventoryService, error)
 	InspectNetwork(ctx context.Context, name string) (Network, error)
 	Nodes(ctx context.Context) ([]Node, error)

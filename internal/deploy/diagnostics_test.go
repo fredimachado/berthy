@@ -538,7 +538,7 @@ func TestFailureReasonIsPublicAndBounded(t *testing.T) {
 		{"unhealthy exit wins over the kill exit code", []Diagnostic{{Kind: "task", Role: "web", State: "failed", ExitCode: exitCode(137), Health: "unhealthy", HealthLog: []engine.HealthProbe{{ExitCode: 7, Output: "SECRET"}}}}, "x", "role web: container never became healthy (last check: exit 7)"},
 		{"a crash before any check ran is an exit, though Docker calls it unhealthy", []Diagnostic{{Kind: "task", Role: "web", State: "failed", ExitCode: exitCode(1), Health: "unhealthy"}}, "x", "role web: task exited with code 1"},
 		{"checks that passed before a crash are not a failed start", []Diagnostic{{Kind: "task", Role: "web", State: "failed", ExitCode: exitCode(1), Health: "healthy", HealthLog: []engine.HealthProbe{{ExitCode: 0}}}}, "x", "role web: task exited with code 1"},
-		{"swarm error is sanitized", []Diagnostic{{Kind: "task", Role: "web", State: "rejected", Error: "bad\x00image é \n" + strings.Repeat("e", 300)}}, "x", ""},
+		{"swarm error is sanitized", []Diagnostic{{Kind: "task", Role: "web", State: "rejected", Error: "bad\x00image Ã© \n" + strings.Repeat("e", 300)}}, "x", ""},
 		{"pre hook", []Diagnostic{{Kind: "oneoff", Name: "pre_hook", Index: 2, ExitCode: exitCode(3), Logs: "SECRET"}}, "x", "pre-deploy command 2 exited with code 3"},
 		{"post hook", []Diagnostic{{Kind: "oneoff", Name: "post_hook", Index: 1, ExitCode: exitCode(1)}}, "x", "post-deploy command 1 exited with code 1"},
 		{"migration", []Diagnostic{{Kind: "oneoff", Name: "migration_apply", ExitCode: exitCode(2)}}, "x", "migration apply exited with code 2"},
@@ -909,6 +909,8 @@ func TestStartAttemptWordingOfTheReason(t *testing.T) {
 func TestFinalRolloutFallbackIsPublic(t *testing.T) {
 	for _, reason := range []string{
 		"final verification unavailable",
+		"service identity changed during rollout",
+		"service changed after verification",
 		"final health verification failed",
 		"final drain verification failed",
 		"service update did not complete",
