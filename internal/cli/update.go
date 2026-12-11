@@ -76,8 +76,12 @@ func runUpdate(args []string, out, errout io.Writer) (code int) {
 		}
 		return 2
 	}
-	if slices.Contains(args, "--version") {
-		if _, ok := selfupdate.ParseVersion(o.version); !ok {
+	for i := 0; i < len(args); i++ {
+		if args[i] != "--version" {
+			continue
+		}
+		i++
+		if _, ok := selfupdate.ParseVersion(args[i]); !ok {
 			fmt.Fprintln(errout, "--version must be a release version such as v2.1.0")
 			return 2
 		}

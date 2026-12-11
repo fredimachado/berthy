@@ -405,7 +405,7 @@ If this CLI is already the latest release, or is newer than it, nothing is insta
 
 - `--check` reports whether a release is available and changes no file. For example, `kedgr update --check` can print `kedgr v2.2.0 is available; this CLI is v2.1.0`.
 - `--version VERSION` chooses that release instead of the latest. Give the full version with its leading `v`, such as `v2.1.0`. It can choose an older release or a prerelease. If that exact version is already installed, nothing changes.
-- `--json` prints one indented object on stdout. On success it has `ok: true`, `status` (`updated`, `current`, `newer` or `available`), `current` and `version`. An update also includes `path` and `previous`. On failure it has `ok: false` and `error`; the message is also printed on stderr.
+- `--json` prints one indented object on stdout. On success it has `ok: true`, `status` (`updated`, `current`, `newer` or `available`), `current` and `version`. An update also includes `path` and `previous`. On failure it has `ok: false` and `error`; the message is also printed on stderr. Usage errors exit `2` with the message on stderr and nothing on stdout, so they print no JSON object.
 
 The usage line is `usage: kedgr update [--check] [--version VERSION] [--json]`. A missing `--version` value, a positional argument or `--` prints that line and exits `2`. An undeclared flag, such as `--nope`, prints `unknown flag --nope` and exits `2`. An invalid version prints `--version must be a release version such as v2.1.0` and exits `2`. A successful update, check or run with nothing to do exits `0`; a refusal or failure exits `1`.
 

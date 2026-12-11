@@ -62,6 +62,10 @@ func TestUpdateUsage(t *testing.T) {
 		{[]string{"--check", "--version"}, "usage: kedgr update [--check] [--version VERSION] [--json]"},
 		{[]string{"--version", "2.1.0"}, "--version must be a release version such as v2.1.0"},
 		{[]string{"--version", "dev"}, "--version must be a release version such as v2.1.0"},
+		{[]string{"--version", "--check", "--version", "v2.1.0"}, "--version must be a release version such as v2.1.0"},
+		{[]string{"--version", "--json"}, "--version must be a release version such as v2.1.0"},
+		{[]string{"--version", "v2.1.0", "--version", "dev"}, "--version must be a release version such as v2.1.0"},
+		{[]string{"--json", "--version", "dev"}, "--version must be a release version such as v2.1.0"},
 		{[]string{"--version", ""}, "--version must be a release version such as v2.1.0"},
 		{[]string{"--version", "--"}, "usage: kedgr update [--check] [--version VERSION] [--json]"},
 	} {
