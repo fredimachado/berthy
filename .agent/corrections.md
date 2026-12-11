@@ -431,3 +431,12 @@
 - Proven: The original code and a mutation skipping the constraint comparison report ConnectorUnchanged=true after live constraint drift; both fail the test.
 - Existing violations: 1 fixed, 0 baselined. Both ingress plan and apply use connectorCurrent.
 - Follow-up: none.
+
+## 2026-12-11: Replace connectors across Swarm service modes
+
+- Rule: In connector deploy and rollback, replace the bound service when its live replicated/global mode differs from the requested placement, because Swarm refuses mode changes through UpdateService.
+- Level: 2. The mode comes from live Docker state, so runtime comparison and operation tests enforce it rather than a type.
+- Enforced by: TestConnectorModeChangeReplacesService, TestConnectorReplacementCreateFailureRecoversOnApply, and TestConnectorReplacementRemovalRecovery in internal/deploy/connector_replace_test.go.
+- Proven: The original code and a mutation retaining update instead of replacement fail both apply directions, rollback coverage, create retry, and removal recovery. The fake rejects mode updates, retains old tasks after deletion, and checks the durable removal journal and cleared binding before create.
+- Existing violations: 1 shared deploy/rollback path fixed, 0 baselined.
+- Follow-up: none.

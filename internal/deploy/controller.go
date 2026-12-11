@@ -818,7 +818,7 @@ func (c *Controller) Recover(ctx context.Context) error {
 	for _, i := range intents {
 		if i.Kind == "oneoff" {
 			hasHooks = true
-		} else if i.Kind == "schema_source" || i.Kind == "compose_source" || i.Kind == "claims" {
+		} else if i.Kind == "schema_source" || i.Kind == "compose_source" || i.Kind == "claims" || i.Kind == connectorRemoveKind {
 		} else if i.Kind == "compose" {
 			composeRun = true
 		} else if i.Kind == "barrier" {
@@ -854,6 +854,13 @@ func (c *Controller) Recover(ctx context.Context) error {
 	reason = c.captureInterrupted(ctx, op.ID, intents)
 	if err = c.compensateRollout(ctx, op.App, intents); err != nil {
 		return required("service recovery required")
+	}
+	for _, i := range intents {
+		if i.Kind == connectorRemoveKind && i.Phase != "finished" {
+			if err := c.finishConnectorReplacement(ctx, op.ID, i); err != nil {
+				return required(string(errConnectorReplaceRecovery))
+			}
+		}
 	}
 	return c.finishRecovery(ctx, op, state.Outcome{State: "interrupted", Err: "operation interrupted and cleaned up", SchemaBefore: before, SchemaAfter: after, Reason: reason})
 }

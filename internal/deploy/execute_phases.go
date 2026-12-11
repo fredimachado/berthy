@@ -282,7 +282,7 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 		}
 	}
 	intent.Uptime = uptime
-	d.work = append(d.work, roleWork{intent: intent, replicas: replicas, recoveryAllowance: recoveryAllowance, readiness: readiness})
+	d.work = append(d.work, roleWork{intent: intent, replicas: replicas, replace: intent.Kind == "update" && connectorModeChanges(req, role, intent.Before), recoveryAllowance: recoveryAllowance, readiness: readiness})
 	return true
 }
 
@@ -355,6 +355,19 @@ func (c *Controller) rollDeployRoles(ctx context.Context, d *deployRun) bool {
 		timing := rolloutTiming{window: d.budget, cutoff: time.Now().Add(d.budget), hold: hold, drain: d.drain}
 		w.intent.Deadline = timing.cutoff
 		rollCtx, stopRoll := interruptible(ctx)
+		if w.replace {
+			if err := c.replaceConnectorRole(rollCtx, d.opID, w.intent); err != nil {
+				stopRoll()
+				d.outcome = state.Outcome{State: "recovery_required", Err: string(errConnectorReplaceRecovery)}
+				var before beforeServiceMutation
+				if errors.As(err, &before) {
+					d.outcome = state.Outcome{State: "failed", Err: string(errConnectorReplace)}
+				}
+				return false
+			}
+			w.intent.Kind, w.intent.ServiceID, w.intent.Before, w.intent.SeenVersion = "create", "", nil, 0
+			d.work[n] = w
+		}
 		id := w.intent.ServiceID
 		starts := startBudget{limit: attempts, uptime: w.intent.Uptime}
 		var e error

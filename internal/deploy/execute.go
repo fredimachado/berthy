@@ -44,6 +44,7 @@ func (c *Controller) recordPreflight(ctx context.Context, opID, fallback string,
 type roleWork struct {
 	intent   state.Intent
 	replicas int
+	replace  bool
 	// Recovery allowance if this role and every earlier role in the rollout need to be unwound.
 	recoveryAllowance time.Duration
 	// readiness is the role's readiness policy, checked before the barrier. Nil: the role sets none.

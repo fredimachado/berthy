@@ -139,6 +139,12 @@ func (c *Controller) prepare(ctx context.Context, req Request, image string) (re
 	if n.Name != req.Manifest.NetworkName(c.Environment) || n.Driver != "overlay" || n.Scope != "swarm" || !n.Attachable {
 		return Plan{}, errors.New("network must be an attachable swarm overlay")
 	}
+	check = "connector replacement"
+	if replace, err := c.planConnectorReplacement(ctx, req); err != nil {
+		return Plan{}, err
+	} else if replace {
+		p.Notes = append(p.Notes, connectorReplaceNote)
+	}
 	check = "deployment image reference"
 	named, err := reference.ParseNormalizedNamed(image)
 	if err != nil {
