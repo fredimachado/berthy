@@ -679,12 +679,13 @@ func TestJoinRotationSurvivesFailedLabel(t *testing.T) {
 			const joinNodeID = "nodeapi100000000000000001"
 			fake := newJoinClusterFake(t, joinNodeID)
 			fake.failLabel = true
+			fake.failRotate = true
 			mgr := &joinFakeHost{base: installedManagerBox(t, "ops@pg", "172.31.250.10"), isManager: true, fake: fake, nodeID: "nodepg0000000000000000001"}
 			box := &joinFakeHost{base: inactiveFreshBox(t, "ops@api1", "172.31.250.11"), isManager: false, fake: fake, nodeID: joinNodeID}
 			withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
 			t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
 
-			// Run 1: join succeeds, label fails before rotate runs.
+			// Run 1: join succeeds, immediate rotation fails (keeping pending record), and label fails with pending phrase.
 			code, out, errout := runSetupCmd("-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
 			if code != 1 || errout != "" {
 				t.Fatalf("run 1: exit %d, stderr %q\nstdout:\n%s", code, errout, out)
@@ -694,8 +695,8 @@ func TestJoinRotationSurvivesFailedLabel(t *testing.T) {
 				t.Fatalf("run 1 decode: %v\n%s", err, out)
 			}
 			last1 := r1.Steps[len(r1.Steps)-1]
-			if last1.Step != "label" || last1.Status != setup.StatusFailed {
-				t.Fatalf("run 1 last step = %+v, want failed label", last1)
+			if last1.Step != "label" || last1.Status != setup.StatusFailed || !strings.Contains(last1.Detail, "a join token rotation is pending") {
+				t.Fatalf("run 1 last step = %+v, want failed label reporting pending rotation", last1)
 			}
 
 			// The box is now active in the Swarm, and labeling works, but rotate fails once.
@@ -796,12 +797,13 @@ func TestJoinRotationRecoversAfterManifestRoleChange(t *testing.T) {
 
 	fake := newJoinClusterFake(t, joinNodeID)
 	fake.failLabel = true
+	fake.failRotate = true
 	mgr := &joinFakeHost{base: installedManagerBox(t, "ops@pg", "172.31.250.10"), isManager: true, fake: fake, nodeID: "nodepg0000000000000000001"}
 	box := &joinFakeHost{base: inactiveFreshBox(t, "ops@api1", "172.31.250.11"), isManager: false, fake: fake, nodeID: joinNodeID}
 	withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
 	t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
 
-	// Run 1: joins as manager and fails at label before rotation runs.
+	// Run 1: joins as manager, immediate rotation fails (keeping pending record), and label fails.
 	code, out, errout := runSetupCmd("-e", "p5", "--server", "api1", "--manifest-dir", dirManager, "--json")
 	if code != 1 || errout != "" {
 		t.Fatalf("run 1: exit %d, stderr %q\nstdout:\n%s", code, errout, out)
@@ -810,14 +812,15 @@ func TestJoinRotationRecoversAfterManifestRoleChange(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &r1); err != nil {
 		t.Fatalf("run 1 decode: %v\n%s", err, out)
 	}
-	if last := r1.Steps[len(r1.Steps)-1]; last.Step != "label" || last.Status != setup.StatusFailed {
-		t.Fatalf("run 1 last step = %+v, want failed label", last)
+	if last := r1.Steps[len(r1.Steps)-1]; last.Step != "label" || last.Status != setup.StatusFailed || !strings.Contains(last.Detail, "a join token rotation is pending") {
+		t.Fatalf("run 1 last step = %+v, want failed label with pending rotation", last)
 	}
 
-	// Now the node is active in the Swarm, labeling succeeds, and the manifest changes api1 to worker.
+	// Now the node is active in the Swarm, labeling and rotation succeed, and the manifest changes api1 to worker.
 	box.base.probe = strings.ReplaceAll(box.base.probe, "swarm=inactive false", "swarm=active true")
 	fake.mu.Lock()
 	fake.failLabel = false
+	fake.failRotate = false
 	fake.mu.Unlock()
 
 	// Run 2 with worker manifest: must still rotate the pending manager token!
@@ -914,4 +917,118 @@ func TestPlacementStepRefusesIncompleteInventory(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestJoinSwarmStepImmediateRotation(t *testing.T) {
+	const overlay = `servers:
+  pg:
+    ssh: ops@pg
+    address: 172.31.250.10
+    agent: true
+  api1:
+    ssh: ops@api1
+    address: 172.31.250.11
+`
+	const joinNodeID = "nodeapi100000000000000001"
+
+	t.Run("refused join rotates token and clears pending record", func(t *testing.T) {
+		dir := writeClusterManifest(t, overlay)
+		fake := newJoinClusterFake(t, joinNodeID)
+		fake.failJoin = true
+		mgr := &joinFakeHost{base: installedManagerBox(t, "ops@pg", "172.31.250.10"), isManager: true, fake: fake, nodeID: "nodepg0000000000000000001"}
+		box := &joinFakeHost{base: inactiveFreshBox(t, "ops@api1", "172.31.250.11"), isManager: false, fake: fake, nodeID: joinNodeID}
+		withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+		t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
+
+		code, out, errout := runSetupCmd("-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
+		if code != 1 || errout != "" {
+			t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+		}
+		var report setupReport
+		if err := json.Unmarshal([]byte(out), &report); err != nil {
+			t.Fatalf("decode: %v\n%s", err, out)
+		}
+		last := report.Steps[len(report.Steps)-1]
+		if last.Step != "swarm" || last.Status != setup.StatusFailed || last.Detail != "could not join the Swarm" {
+			t.Fatalf("last step = %+v, want failed swarm %q", last, "could not join the Swarm")
+		}
+		fake.mu.Lock()
+		rots := slices.Clone(fake.rotations)
+		fake.mu.Unlock()
+		if !slices.Equal(rots, []string{"worker"}) {
+			t.Fatalf("rotations = %v, want [worker] after refused join", rots)
+		}
+		if mgr.base.pendingRotate["worker"] {
+			t.Fatal("pending worker rotation record was not cleared after immediate rotation")
+		}
+	})
+
+	t.Run("refused join plus failed rotation keeps pending record and reports pending phrase", func(t *testing.T) {
+		dir := writeClusterManifest(t, overlay)
+		fake := newJoinClusterFake(t, joinNodeID)
+		fake.failJoin = true
+		fake.failRotate = true
+		mgr := &joinFakeHost{base: installedManagerBox(t, "ops@pg", "172.31.250.10"), isManager: true, fake: fake, nodeID: "nodepg0000000000000000001"}
+		box := &joinFakeHost{base: inactiveFreshBox(t, "ops@api1", "172.31.250.11"), isManager: false, fake: fake, nodeID: joinNodeID}
+		withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+		t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
+
+		code, out, errout := runSetupCmd("-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
+		if code != 1 || errout != "" {
+			t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+		}
+		var report setupReport
+		if err := json.Unmarshal([]byte(out), &report); err != nil {
+			t.Fatalf("decode: %v\n%s", err, out)
+		}
+		last := report.Steps[len(report.Steps)-1]
+		want := "could not join the Swarm; a join token rotation is pending"
+		if last.Step != "swarm" || last.Status != setup.StatusFailed || last.Detail != want {
+			t.Fatalf("last step = %+v, want failed swarm %q", last, want)
+		}
+		fake.mu.Lock()
+		rots := slices.Clone(fake.rotations)
+		fake.mu.Unlock()
+		if len(rots) != 0 {
+			t.Fatalf("rotations = %v, want none when rotation fails", rots)
+		}
+		if !mgr.base.pendingRotate["worker"] {
+			t.Fatal("pending worker rotation record was not kept after failed rotation")
+		}
+	})
+
+	t.Run("failed label after successful join already rotated token and cleared record", func(t *testing.T) {
+		dir := writeClusterManifest(t, overlay)
+		fake := newJoinClusterFake(t, joinNodeID)
+		fake.failLabel = true
+		mgr := &joinFakeHost{base: installedManagerBox(t, "ops@pg", "172.31.250.10"), isManager: true, fake: fake, nodeID: "nodepg0000000000000000001"}
+		box := &joinFakeHost{base: inactiveFreshBox(t, "ops@api1", "172.31.250.11"), isManager: false, fake: fake, nodeID: joinNodeID}
+		withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+		t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
+
+		code, out, errout := runSetupCmd("-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
+		if code != 1 || errout != "" {
+			t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+		}
+		var report setupReport
+		if err := json.Unmarshal([]byte(out), &report); err != nil {
+			t.Fatalf("decode: %v\n%s", err, out)
+		}
+		last := report.Steps[len(report.Steps)-1]
+		if last.Step != "label" || last.Status != setup.StatusFailed {
+			t.Fatalf("last step = %+v, want failed label", last)
+		}
+		if strings.Contains(last.Detail, "a join token rotation is pending") {
+			t.Fatalf("label detail unexpectedly claimed pending rotation: %q", last.Detail)
+		}
+		fake.mu.Lock()
+		rots := slices.Clone(fake.rotations)
+		fake.mu.Unlock()
+		if !slices.Equal(rots, []string{"worker"}) {
+			t.Fatalf("rotations = %v, want [worker] already rotated before label failed", rots)
+		}
+		if mgr.base.pendingRotate["worker"] {
+			t.Fatal("pending worker rotation record was not cleared after successful join and rotation")
+		}
+	})
 }

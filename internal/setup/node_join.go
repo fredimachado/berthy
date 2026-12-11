@@ -25,6 +25,7 @@ const (
 	defaultOverlayMTU     = 1450
 	overlayMTUHeadroom    = 50
 	secretWrapReplyPrefix = "kedgr-secret-wrap/1 ok "
+	pendingRotationSuffix = "; a join token rotation is pending"
 )
 
 func (s *Session) nodeAdvertiseAddr() string {
@@ -303,6 +304,8 @@ func nodeSwarmStep(ctx context.Context, s *Session) (string, string, error) {
 		}
 		s.joinedNodeID = nodeID
 		s.joinedSwarm = false
+		s.swarmRotatedRole = ""
+		s.swarmRotateFailed = false
 		curRole := "worker"
 		if f.SwarmManager {
 			curRole = "manager"
@@ -314,12 +317,24 @@ func nodeSwarmStep(ctx context.Context, s *Session) (string, string, error) {
 			s.Log.Would(shellQuote(s.helperBin()) + " agent swarm-join " + shellQuote(advertise) + " " + shellQuote(s.Opts.AgentAddress))
 			return StatusWouldChange, fmt.Sprintf("would join as %s advertising %s", role, advertise), nil
 		}
-		if err := runWrappedSwarmJoin(ctx, s, role, advertise); err != nil {
+		rotated, err := runWrappedSwarmJoin(ctx, s, role, advertise)
+		if err != nil {
 			return "", "", err
+		}
+		if rotated {
+			s.swarmRotatedRole = role
+			s.swarmRotateFailed = false
+		} else {
+			s.swarmRotatedRole = ""
+			s.swarmRotateFailed = true
 		}
 		nodeID, err := readSwarmNodeID(ctx, s.R)
 		if err != nil {
-			return "", "", preserveTransport(err, "could not join the Swarm")
+			idErr := preserveTransport(err, "could not join the Swarm")
+			if s.swarmRotateFailed {
+				return "", "", fmt.Errorf("%w"+pendingRotationSuffix, idErr)
+			}
+			return "", "", idErr
 		}
 		s.joinedNodeID = nodeID
 		s.joinedSwarm = true
@@ -408,18 +423,39 @@ func preserveTransport(err error, fallback string) error {
 	return errors.New(fallback)
 }
 
-func runWrappedSwarmJoin(ctx context.Context, s *Session, role, advertise string) error {
+func rotateAndClearJoinToken(ctx context.Context, r Runner, role string) error {
+	script := "exec setpriv --reuid=kedgr --regid=kedgr --init-groups " + shellQuote(binPath) + " agent join-token-rotate " + role
+	res, err := r.Run(ctx, script, nil)
+	if err != nil || res.Code != 0 {
+		return preserveTransport(err, "could not rotate the join token; rotate it with docker swarm join-token --rotate")
+	}
+	return clearPendingJoinRotation(ctx, r, role)
+}
+
+func tryRotateJoinToken(ctx context.Context, r Runner, role string) bool {
+	rotCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nodeRecoveryTimeout)
+	defer cancel()
+	return rotateAndClearJoinToken(rotCtx, r, role) == nil
+}
+
+func runWrappedSwarmJoin(ctx context.Context, s *Session, role, advertise string) (bool, error) {
 	helper := shellQuote(s.helperBin())
 	keyRes, err := s.R.Run(ctx, helper+" agent join-key", nil)
 	if err != nil || keyRes.Code != 0 {
-		return preserveTransport(err, "could not join the Swarm")
+		return false, preserveTransport(err, "could not join the Swarm")
 	}
 	pub := bytes.TrimRight(keyRes.Stdout, "\r\n")
 	if _, err := keywrap.ParsePublicLine(pub); err != nil {
-		return errors.New("could not join the Swarm")
+		return false, errors.New("could not join the Swarm")
 	}
 	if err := recordPendingJoinRotation(ctx, s.agentR, role); err != nil {
-		return err
+		return false, err
+	}
+	failWithRotation := func(joinErr error) (bool, error) {
+		if !tryRotateJoinToken(ctx, s.agentR, role) {
+			return false, fmt.Errorf("%w"+pendingRotationSuffix, joinErr)
+		}
+		return false, joinErr
 	}
 	tokenIn := make([]byte, 0, len(pub)+1+len(ClusterSecretEnd))
 	tokenIn = append(tokenIn, pub...)
@@ -428,11 +464,11 @@ func runWrappedSwarmJoin(ctx context.Context, s *Session, role, advertise string
 	tokenScript := "exec setpriv --reuid=kedgr --regid=kedgr --init-groups " + shellQuote(binPath) + " agent join-token " + role
 	tokRes, err := s.agentR.Run(ctx, tokenScript, bytes.NewReader(tokenIn))
 	if err != nil || tokRes.Code != 0 {
-		return preserveTransport(err, "could not join the Swarm")
+		return failWithRotation(preserveTransport(err, "could not join the Swarm"))
 	}
 	wrapped := bytes.TrimRight(tokRes.Stdout, "\r\n")
 	if !bytes.HasPrefix(wrapped, []byte(secretWrapReplyPrefix)) {
-		return errors.New("could not join the Swarm")
+		return failWithRotation(errors.New("could not join the Swarm"))
 	}
 	joinIn := make([]byte, 0, len(wrapped)+1+len(ClusterSecretEnd))
 	joinIn = append(joinIn, wrapped...)
@@ -441,9 +477,9 @@ func runWrappedSwarmJoin(ctx context.Context, s *Session, role, advertise string
 	joinScript := helper + " agent swarm-join " + shellQuote(advertise) + " " + shellQuote(s.Opts.AgentAddress)
 	joinRes, err := s.R.Run(ctx, joinScript, bytes.NewReader(joinIn))
 	if err != nil || joinRes.Code != 0 {
-		return preserveTransport(err, "could not join the Swarm")
+		return failWithRotation(preserveTransport(err, "could not join the Swarm"))
 	}
-	return nil
+	return tryRotateJoinToken(ctx, s.agentR, role), nil
 }
 
 func readSwarmNodeID(ctx context.Context, r Runner) (string, error) {
@@ -495,26 +531,32 @@ func nodeLabelStep(ctx context.Context, s *Session) (string, string, error) {
 		Labels:  s.Opts.Labels,
 		DryRun:  s.DryRun,
 	}
+	wrapLabelErr := func(err error) error {
+		if s.swarmRotateFailed {
+			return fmt.Errorf("%w"+pendingRotationSuffix, err)
+		}
+		return err
+	}
 	payload, err := json.Marshal(req)
 	if err != nil {
-		return "", "", errors.New("could not encode the node label request")
+		return "", "", wrapLabelErr(errors.New("could not encode the node label request"))
 	}
 	payload = append(payload, '\n')
 	script := shellQuote(binPath) + " agent node-label"
 	res, err := s.agentR.Run(ctx, script, bytes.NewReader(payload))
 	if err != nil {
-		return "", "", fmt.Errorf("labeling the Swarm node: %w", err)
+		return "", "", wrapLabelErr(fmt.Errorf("labeling the Swarm node: %w", err))
 	}
 	if res.Code != 0 {
 		msg := strings.TrimPrefix(failureText(res), "node-label: ")
 		if msg == "" {
 			msg = "could not label the Swarm node"
 		}
-		return "", "", errors.New(msg)
+		return "", "", wrapLabelErr(errors.New(msg))
 	}
 	var out swarmjoin.LabelResult
 	if err := json.Unmarshal(bytes.TrimSpace(res.Stdout), &out); err != nil || len(out.Labels) == 0 {
-		return "", "", errors.New("could not read the node label result")
+		return "", "", wrapLabelErr(errors.New("could not read the node label result"))
 	}
 	detail := strings.Join(out.Labels, " ")
 	if out.Changed {
@@ -526,47 +568,52 @@ func nodeLabelStep(ctx context.Context, s *Session) (string, string, error) {
 	return StatusOK, detail, nil
 }
 
-// nodeRotateStep rotates every Swarm join token on the agent's server that this run used
-// or that an earlier run left with a pending rotation record, regardless of the current manifest role.
+// nodeRotateStep rotates any Swarm join token left pending on the agent's server (regardless of
+// the current manifest role) and reports the join token rotation already performed by nodeSwarmStep.
 func nodeRotateStep(ctx context.Context, s *Session) (string, string, error) {
-	var roles []string
+	var pending []string
 	if s.agentR != nil {
 		var err error
-		roles, err = pendingJoinRotations(ctx, s.agentR)
+		pending, err = pendingJoinRotations(ctx, s.agentR)
 		if err != nil {
 			return "", "", err
 		}
 	}
-	if s.joinedSwarm {
+	if s.joinedSwarm && s.swarmRotatedRole == "" {
 		role := s.joinRole()
-		if !slices.Contains(roles, role) {
-			roles = append(roles, role)
+		if !slices.Contains(pending, role) {
+			pending = append(pending, role)
 		}
-	}
-	if s.DryRun && (s.freshDocker || s.dockerStopped || (s.F != nil && s.F.SwarmState != "active")) {
-		role := s.joinRole()
-		if !slices.Contains(roles, role) {
-			roles = append(roles, role)
-		}
-	}
-	slices.Sort(roles)
-	if len(roles) == 0 {
-		return StatusOK, "no join token was used", nil
 	}
 	if s.DryRun {
+		roles := slices.Clone(pending)
+		if s.freshDocker || s.dockerStopped || (s.F != nil && s.F.SwarmState != "active") {
+			role := s.joinRole()
+			if !slices.Contains(roles, role) {
+				roles = append(roles, role)
+			}
+		}
+		slices.Sort(roles)
+		if len(roles) == 0 {
+			return StatusOK, "no join token was used", nil
+		}
 		return StatusWouldChange, formatRotateDetail("would rotate", roles), nil
 	}
-	for _, role := range roles {
-		script := "exec setpriv --reuid=kedgr --regid=kedgr --init-groups " + shellQuote(binPath) + " agent join-token-rotate " + role
-		res, err := s.agentR.Run(ctx, script, nil)
-		if err != nil || res.Code != 0 {
-			return "", "", preserveTransport(err, "could not rotate the join token; rotate it with docker swarm join-token --rotate")
-		}
-		if err := clearPendingJoinRotation(ctx, s.agentR, role); err != nil {
+	slices.Sort(pending)
+	for _, role := range pending {
+		if err := rotateAndClearJoinToken(ctx, s.agentR, role); err != nil {
 			return "", "", err
 		}
 	}
-	return StatusChanged, formatRotateDetail("rotated", roles), nil
+	reported := slices.Clone(pending)
+	if s.swarmRotatedRole != "" && !slices.Contains(reported, s.swarmRotatedRole) {
+		reported = append(reported, s.swarmRotatedRole)
+	}
+	slices.Sort(reported)
+	if len(reported) == 0 {
+		return StatusOK, "no join token was used", nil
+	}
+	return StatusChanged, formatRotateDetail("rotated", reported), nil
 }
 
 func formatRotateDetail(verb string, roles []string) string {

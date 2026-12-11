@@ -206,6 +206,8 @@ type Session struct {
 	serversAccessChecked bool        // true once GET servers succeeded before mutating a non-agent server
 	joinedNodeID         string      // this server's Swarm node ID, recorded by nodeSwarmStep or leaveClusterStep
 	joinedSwarm          bool        // true when nodeSwarmStep joined the Swarm in this run
+	swarmRotatedRole     string      // non-empty when nodeSwarmStep already rotated and cleared this role's join token
+	swarmRotateFailed    bool        // true when nodeSwarmStep joined but could not immediately rotate the join token
 	leaveWorkerActive    bool        // true when the leaving server is still active in this Swarm
 }
 
