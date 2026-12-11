@@ -13,7 +13,7 @@ import (
 
 func TestServerKeysValidate(t *testing.T) {
 	const (
-		oneAgent = "only one server can set agent: true"
+		oneAgent = "exactly one server sets agent: true in a cluster of several servers"
 		needAddr = "required in a cluster of several servers"
 		agentMgr = "the agent's server is always a manager"
 		reserved = "label keys starting with kedgr. are reserved"
@@ -65,12 +65,15 @@ func TestServerKeysValidate(t *testing.T) {
 `,
 		},
 		{
-			name: "several candidate servers with no agent and no address",
+			name: "several servers with no agent",
 			servers: `  a:
     ssh: ops@10.0.0.5
+    address: 10.0.0.5
   b:
     ssh: ops@10.0.0.6
+    address: 10.0.0.6
 `,
+			want: []Problem{{Path: "servers", Message: "servers: " + oneAgent}},
 		},
 		{
 			name: "several servers with two agents",
@@ -237,10 +240,10 @@ func TestServerKeysValidate(t *testing.T) {
 	}
 
 	// Stored releases (DecodeRelease and ValidateStored) skip the submitted-only multi-server cluster rules
-	// (address required on every server and data placement rules), while submitted manifests (DecodeJSON and
-	// Load, which config validate uses) refuse them.
+	// (address required on every server, one agent, and data placement rules), while submitted manifests
+	// (DecodeJSON and Load, which config validate uses) refuse them.
 	t.Run("stored release exempt from multi-server rules", func(t *testing.T) {
-		legacyYAML := "project: demo\nnetwork: demo\nservers:\n  a:\n    ssh: ops@10.0.0.5\n    agent: true\n  b:\n    ssh: ops@10.0.0.6\n" +
+		legacyYAML := "project: demo\nnetwork: demo\nservers:\n  a:\n    ssh: ops@10.0.0.5\n  b:\n    ssh: ops@10.0.0.6\n" +
 			"apps:\n  db:\n    kind: compose\n    file: db.yml\n"
 		legacyJSON, err := json.Marshal(yamlDoc(t, legacyYAML))
 		if err != nil {
@@ -249,7 +252,8 @@ func TestServerKeysValidate(t *testing.T) {
 		want := []Problem{
 			{Path: "servers.a.address", Message: "servers.a.address: " + needAddr},
 			{Path: "servers.b.address", Message: "servers.b.address: " + needAddr},
-			{Path: "apps.db.placement", Message: "apps.db.placement: an app with data must name its server when the manifest declares a cluster of several servers"},
+			{Path: "servers", Message: "servers: " + oneAgent},
+			{Path: "apps.db.placement", Message: "apps.db.placement: an app with data must name its server in a cluster of several servers"},
 		}
 		_, err = DecodeJSON(legacyJSON)
 		var ps Problems
@@ -280,10 +284,10 @@ func TestServerKeysValidate(t *testing.T) {
 	})
 }
 
-// A v2.1.0-shaped manifest lists several candidate servers without agent: true or address, plus apps with
-// data and no placement. It does not declare a cluster, so config validate (Load) and deploy admission
-// (DecodeJSON) both accept it without applying the cluster address or offline data rules.
-func TestCandidateServersWithoutAgentStayValid(t *testing.T) {
+// A v2.1.0-shaped manifest lists several servers without agent: true or address, plus a Compose app with data
+// and no placement (and image apps with conflicting or unpinned volumes). Two or more servers always form one
+// cluster, so submitted manifests (DecodeJSON and Load) refuse it, while DecodeRelease still decodes a stored release.
+func TestV210MultiServerManifestIsRefused(t *testing.T) {
 	v210 := `project: demo
 network: demo
 servers:
@@ -317,14 +321,38 @@ apps:
         command: ["run"]
         volumes: ["uploads:/uploads"]
 `
-	if _, err := decodeDoc(yamlDoc(t, v210)); err != nil {
-		t.Fatalf("DecodeJSON refused a v2.1.0 candidate-servers manifest: %v", err)
+	want := []Problem{
+		{Path: "servers.a.address", Message: "servers.a.address: required in a cluster of several servers"},
+		{Path: "servers.b.address", Message: "servers.b.address: required in a cluster of several servers"},
+		{Path: "servers", Message: "servers: exactly one server sets agent: true in a cluster of several servers"},
+		{Path: "apps.db.placement", Message: "apps.db.placement: an app with data must name its server in a cluster of several servers"},
+		{Path: "apps.plain.roles.main.placement", Message: "apps.plain.roles.main.placement: an app with data must name its server in a cluster of several servers"},
+		{Path: "apps.api.roles.worker.placement", Message: "apps.api.roles.worker.placement: volume data is also mounted by apps.api.roles.web, which is placed elsewhere"},
+	}
+	raw, err := json.Marshal(yamlDoc(t, v210))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = DecodeJSON(raw)
+	var ps Problems
+	if !errors.As(err, &ps) || !slices.Equal(ps, want) {
+		t.Fatalf("DecodeJSON: %v, want %#v", err, want)
 	}
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(v210), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(dir, "prod"); err != nil {
-		t.Fatalf("Load refused a v2.1.0 candidate-servers manifest: %v", err)
+	_, err = Load(dir, "prod")
+	ps = nil
+	if !errors.As(err, &ps) || len(ps) != len(want) {
+		t.Fatalf("Load: %v, want %d problems", err, len(want))
+	}
+	for i, w := range want {
+		if ps[i].Path != w.Path || ps[i].Message != w.Message {
+			t.Errorf("Load problem %d = %+v, want %+v", i, ps[i], w)
+		}
+	}
+	if _, err := DecodeRelease(raw, false); err != nil {
+		t.Fatalf("DecodeRelease refused a stored v2.1.0 release: %v", err)
 	}
 }

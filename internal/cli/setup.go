@@ -469,8 +469,8 @@ func setupSettings(dir, env, project, network string, protected bool, m *manifes
 	return setupFrom{project: project, network: network, protected: protected}, nil
 }
 
-// setupDestination picks the server entry from the manifest's servers, and its key: the one named by --server, the only
-// one, or the agent: true entry when several are listed. m is nil when the directory has no manifest.
+// setupDestination selects the server entry from the manifest's servers, and its key: the one named by --server, the only
+// one, or the agent: true entry in a cluster of several servers. m is nil when the directory has no manifest.
 func setupDestination(m *manifest.Manifest, env, name string, named bool) (string, manifest.Server, error) {
 	var servers map[string]manifest.Server
 	if m != nil {
@@ -507,7 +507,7 @@ func setupDestination(m *manifest.Manifest, env, name string, named bool) (strin
 	if agentName != "" {
 		return agentName, servers[agentName], nil
 	}
-	return "", manifest.Server{}, fmt.Errorf("the manifest of %s lists servers %s: pass --server NAME", env, joined)
+	return "", manifest.Server{}, fmt.Errorf("servers: exactly one server sets agent: true in a cluster of several servers")
 }
 
 // secretsStep describes the secrets still needing attention after setup.

@@ -15,10 +15,10 @@ import (
 	"kedgr/internal/state"
 )
 
-// legacyDataManifest declares a cluster of two servers (agent: true on a), and a role that mounts a volume and names none.
+// legacyDataManifest was valid before the cluster rules: two servers with no agent or address, and a role that mounts a volume and names none.
 func legacyDataManifest() manifest.Manifest {
 	m := dockerManifest(nil)
-	m.Servers = map[string]manifest.Server{"a": {SSH: "ops@10.0.0.5", Address: "10.0.0.5", Agent: true}, "b": {SSH: "ops@10.0.0.6", Address: "10.0.0.6"}}
+	m.Servers = map[string]manifest.Server{"a": {SSH: "ops@10.0.0.5"}, "b": {SSH: "ops@10.0.0.6"}}
 	app := m.Apps["web"]
 	role := app.Roles["web"]
 	role.Volumes = []string{"data:/data"}
@@ -47,7 +47,7 @@ func TestARollbackReturnsToAReleaseFromBeforeTheDataRules(t *testing.T) {
 	f := &boundFake{}
 	c := &Controller{rolloutHold: zeroTestRolloutHold(), Engine: f, Hosts: hostOf(f), Store: s, Environment: "test"}
 	admin := Actor{ID: "admin", Admin: true}
-	const appData = "an app with data must name its server when the manifest declares a cluster of several servers"
+	const appData = "an app with data must name its server in a cluster of several servers"
 	deploy := Request{DeployRequest: api.DeployRequest{App: "web", Version: "sha256:" + strings.Repeat("a", 64), Manifest: legacyDataManifest()}}
 	var ps manifest.Problems
 	if _, err := c.Plan(ctx, admin, deploy); !errors.As(err, &ps) || !slices.ContainsFunc(ps, func(p manifest.Problem) bool { return strings.Contains(p.Message, appData) }) {
@@ -80,7 +80,7 @@ func TestAComposeRollbackReturnsToAReleaseFromBeforeTheDataRules(t *testing.T) {
 	}
 	// The first release was stored before the data rules: its manifest lists two servers.
 	legacy := composeApp(false)
-	legacy.Servers = map[string]manifest.Server{"a": {SSH: "ops@10.0.0.5", Address: "10.0.0.5", Agent: true}, "b": {SSH: "ops@10.0.0.6", Address: "10.0.0.6"}}
+	legacy.Servers = map[string]manifest.Server{"a": {SSH: "ops@10.0.0.5"}, "b": {SSH: "ops@10.0.0.6"}}
 	raw, err := json.Marshal(legacy)
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +123,7 @@ func TestASchemaRevertReadsASourceFromBeforeTheDataRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacy := revertManifest()
-	legacy.Servers = map[string]manifest.Server{"a": {SSH: "ops@10.0.0.5", Address: "10.0.0.5", Agent: true}, "b": {SSH: "ops@10.0.0.6", Address: "10.0.0.6"}}
+	legacy.Servers = map[string]manifest.Server{"a": {SSH: "ops@10.0.0.5"}, "b": {SSH: "ops@10.0.0.6"}}
 	app := legacy.Apps["app"]
 	role := app.Roles["web"]
 	role.Volumes = []string{"data:/data"}

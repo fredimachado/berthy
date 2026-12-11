@@ -36,7 +36,7 @@ apps:
 func TestConfigValidatePlacement(t *testing.T) {
 	var out, errs bytes.Buffer
 	code := Run([]string{"config", "validate", "-e", "dev", "--manifest-dir", writeAliasDir(t, placementManifest(""))}, &out, &errs)
-	want := "kedgr.yml:16:7: apps.api.roles.web.placement: an app with data must name its server when the manifest declares a cluster of several servers"
+	want := "kedgr.yml:16:7: apps.api.roles.web.placement: an app with data must name its server in a cluster of several servers"
 	if code != 1 || out.Len() != 0 || !strings.Contains(errs.String(), want) {
 		t.Errorf("exit %d, stdout %q, stderr %q; want exit 1 and %q", code, out.String(), errs.String(), want)
 	}
@@ -48,9 +48,9 @@ func TestConfigValidatePlacement(t *testing.T) {
 	}
 }
 
-// A v2.1.0-shaped manifest lists several candidate servers without agent: true or address, plus a Compose app with
-// data and no placement. kedgr config validate accepts it because no server declares a cluster.
-func TestConfigValidateAcceptsV210CandidateServers(t *testing.T) {
+// A v2.1.0-shaped manifest lists several servers without agent: true or address, plus a Compose app with data
+// and no placement. kedgr config validate refuses it with the cluster rules.
+func TestConfigValidateRefusesV210MultiServerManifest(t *testing.T) {
 	v210 := `project: demo
 network: demo
 servers:
@@ -69,7 +69,18 @@ apps:
 		t.Fatal(err)
 	}
 	var out, errs bytes.Buffer
-	if code := Run([]string{"config", "validate", "-e", "dev", "--manifest-dir", dir}, &out, &errs); code != 0 || out.String() != "manifest valid\n" || errs.Len() != 0 {
-		t.Fatalf("v2.1.0 manifest: exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
+	code := Run([]string{"config", "validate", "-e", "dev", "--manifest-dir", dir}, &out, &errs)
+	if code != 1 || out.Len() != 0 {
+		t.Fatalf("v2.1.0 manifest: exit %d, stdout %q, stderr %q; want exit 1", code, out.String(), errs.String())
+	}
+	for _, want := range []string{
+		"servers.a.address: required in a cluster of several servers",
+		"servers.b.address: required in a cluster of several servers",
+		"servers: exactly one server sets agent: true in a cluster of several servers",
+		"apps.db.placement: an app with data must name its server in a cluster of several servers",
+	} {
+		if !strings.Contains(errs.String(), want) {
+			t.Errorf("stderr %q missing %q", errs.String(), want)
+		}
 	}
 }

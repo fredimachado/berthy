@@ -70,7 +70,7 @@ func TestUnplacedConnectorManifestEqualsToday(t *testing.T) {
 		t.Fatalf("unplaced synthesized manifest carried ingress=%v servers=%v", creq.Manifest.Ingress, creq.Manifest.Servers)
 	}
 
-	onServer := placedIngressManifest(t, `{"test":{"ssh":"ops@10.0.0.5","address":"10.0.0.5"},"other":{"ssh":"ops@10.0.0.6","address":"10.0.0.6"}}`, `,"dns":false,"tunnel":"custom-tun","replicas":2,"placement":{"server":"test"}`)
+	onServer := placedIngressManifest(t, `{"test":{"ssh":"ops@10.0.0.5","address":"10.0.0.5","agent":true},"other":{"ssh":"ops@10.0.0.6","address":"10.0.0.6"}}`, `,"dns":false,"tunnel":"custom-tun","replicas":2,"placement":{"server":"test"}`)
 	sreq, err := connectorRequest(onServer, Request{}, ingressEnv, true)
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +122,7 @@ func TestConnectorCurrentTracksPlacementOnly(t *testing.T) {
 	ctx := context.Background()
 	seedDeployed(t, f.store, "api", apiBinding())
 
-	base := placedIngressManifest(t, `{"test":{"ssh":"ops@10.0.0.5","address":"10.0.0.5"},"other":{"ssh":"ops@10.0.0.6","address":"10.0.0.6"}}`, `,"dns":true,"tunnel":"demo-test","placement":{"server":"test"}`)
+	base := placedIngressManifest(t, `{"test":{"ssh":"ops@10.0.0.5","address":"10.0.0.5","agent":true},"other":{"ssh":"ops@10.0.0.6","address":"10.0.0.6"}}`, `,"dns":true,"tunnel":"demo-test","placement":{"server":"test"}`)
 	f.applyIngress("apply-placed", base)
 
 	var spec struct {
@@ -155,10 +155,10 @@ func TestConnectorCurrentTracksPlacementOnly(t *testing.T) {
 	}
 
 	checkCurrent("unchanged", base, true)
-	checkCurrent("dns change", placedIngressManifest(t, `{"test":{"ssh":"ops@10.0.0.5","address":"10.0.0.5"},"other":{"ssh":"ops@10.0.0.6","address":"10.0.0.6"}}`, `,"dns":false,"tunnel":"demo-test","placement":{"server":"test"}`), true)
-	checkCurrent("tunnel change", placedIngressManifest(t, `{"test":{"ssh":"ops@10.0.0.5","address":"10.0.0.5"},"other":{"ssh":"ops@10.0.0.6","address":"10.0.0.6"}}`, `,"dns":true,"tunnel":"other-tunnel","placement":{"server":"test"}`), true)
-	checkCurrent("server address and ssh change", placedIngressManifest(t, `{"test":{"ssh":"root@10.0.0.99","address":"10.0.0.99"},"other":{"ssh":"ops@10.0.0.6","address":"10.0.0.6"}}`, `,"dns":true,"tunnel":"demo-test","placement":{"server":"test"}`), true)
-	checkCurrent("placement server change", placedIngressManifest(t, `{"test":{"ssh":"ops@10.0.0.5","address":"10.0.0.5"},"other":{"ssh":"ops@10.0.0.6","address":"10.0.0.6"}}`, `,"dns":true,"tunnel":"demo-test","placement":{"server":"other"}`), false)
+	checkCurrent("dns change", placedIngressManifest(t, `{"test":{"ssh":"ops@10.0.0.5","address":"10.0.0.5","agent":true},"other":{"ssh":"ops@10.0.0.6","address":"10.0.0.6"}}`, `,"dns":false,"tunnel":"demo-test","placement":{"server":"test"}`), true)
+	checkCurrent("tunnel change", placedIngressManifest(t, `{"test":{"ssh":"ops@10.0.0.5","address":"10.0.0.5","agent":true},"other":{"ssh":"ops@10.0.0.6","address":"10.0.0.6"}}`, `,"dns":true,"tunnel":"other-tunnel","placement":{"server":"test"}`), true)
+	checkCurrent("server address and ssh change", placedIngressManifest(t, `{"test":{"ssh":"root@10.0.0.99","address":"10.0.0.99","agent":true},"other":{"ssh":"ops@10.0.0.6","address":"10.0.0.6"}}`, `,"dns":true,"tunnel":"demo-test","placement":{"server":"test"}`), true)
+	checkCurrent("placement server change", placedIngressManifest(t, `{"test":{"ssh":"ops@10.0.0.5","address":"10.0.0.5","agent":true},"other":{"ssh":"ops@10.0.0.6","address":"10.0.0.6"}}`, `,"dns":true,"tunnel":"demo-test","placement":{"server":"other"}`), false)
 	checkCurrent("placement to labels", placedIngressManifest(t, `{"test":{"ssh":"ops@10.0.0.5","address":"10.0.0.5"}}`, `,"dns":true,"tunnel":"demo-test","placement":{"labels":{"tier":"edge"}}`), false)
 	checkCurrent("placement removed to anywhere", placedIngressManifest(t, `{"test":{"ssh":"ops@10.0.0.5","address":"10.0.0.5"}}`, `,"dns":true,"tunnel":"demo-test"`), false)
 
@@ -821,7 +821,7 @@ func TestUserIngressAppKeepsPinOnRollbackAndDiff(t *testing.T) {
 
 	userIngressManifest := func(server string) manifest.Manifest {
 		t.Helper()
-		raw := `{"project":"demo","network":"overlay","servers":{"a":{"ssh":"ops@10.0.0.1"},"b":{"ssh":"ops@10.0.0.2"}},"apps":{"ingress":{"kind":"image","image":"ghcr.io/acme/proxy","placement":{"server":"` + server + `"},"roles":{"web":{"replicas":1,"health":{"test":["CMD","true"]}}}}}}`
+		raw := `{"project":"demo","network":"overlay","servers":{"a":{"ssh":"ops@10.0.0.1","address":"10.0.0.1","agent":true},"b":{"ssh":"ops@10.0.0.2","address":"10.0.0.2"}},"apps":{"ingress":{"kind":"image","image":"ghcr.io/acme/proxy","placement":{"server":"` + server + `"},"roles":{"web":{"replicas":1,"health":{"test":["CMD","true"]}}}}}}`
 		m, err := manifest.DecodeJSON([]byte(raw))
 		if err != nil {
 			t.Fatalf("decode user ingress manifest (%s): %v", server, err)
