@@ -363,18 +363,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			add(m.startStats())
 		}
 	case dfMsg:
+		if msg.gen != 0 && msg.gen != m.server.gen {
+			break
+		}
 		m.ok("df")
-		if msg.gen == 0 || msg.gen == m.server.gen {
-			for _, c := range m.server.setDF(m.st, msg.dfInfo) {
-				add(c)
-			}
+		for _, c := range m.server.setDF(m.st, msg.dfInfo) {
+			add(c)
 		}
 	case statsSeedMsg:
+		if msg.gen != 0 && msg.gen != m.server.gen {
+			break
+		}
 		m.ok("stats")
-		if msg.gen == 0 || msg.gen == m.server.gen {
-			for _, c := range m.server.seed(m.st, msg.samples) {
-				add(c)
-			}
+		for _, c := range m.server.seed(m.st, msg.samples) {
+			add(c)
 		}
 	case errMsg:
 		m.failed(msg)
@@ -411,6 +413,9 @@ func (m *Model) ok(src string) {
 // failed records a request that did not work. A refusal goes to the status line; an agent that cannot be reached is retried
 // with a growing wait while the last data stays on the screen.
 func (m *Model) failed(e errMsg) {
+	if (e.src == "df" || e.src == "stats") && e.gen != 0 && e.gen != m.server.gen {
+		return
+	}
 	s := &m.status
 	delete(s.inflight, e.src)
 	if e.network {

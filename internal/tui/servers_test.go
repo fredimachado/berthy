@@ -327,3 +327,110 @@ func TestServerTabInitialMultiServerDropsRemoteContainers(t *testing.T) {
 		t.Fatalf("expected stats stream restarted with server=pg, got queries %v", got)
 	}
 }
+
+func TestStaleServerResponseDoesNotAffectCurrentServer(t *testing.T) {
+	t.Run("stale df failure carries generation and leaves current server untouched", func(t *testing.T) {
+		c, _ := agentServer(t, map[string]http.HandlerFunc{
+			"/v1/projects/demo/environments/prod/df": func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, `{"message":"api1 df failed"}`, http.StatusBadGateway)
+			},
+		})
+		m := loadedModel(t, 120, 40)
+		t.Cleanup(m.shutdown)
+		keys(m, "3")
+		send(m, serversMsg{rows: fixtureServersTwo()})
+		// Select api1 (genA), then switch back to pg (genB).
+		keys(m, "up")
+		genA := m.server.gen
+		keys(m, "down")
+		genB := m.server.gen
+		if genA == genB {
+			t.Fatalf("expected different generations after server switch, both %d", genA)
+		}
+
+		// B's df succeeds.
+		send(m, dfMsg{dfInfo: fixtureDF(), gen: genB})
+		if m.status.errs["df"] != "" {
+			t.Fatalf("unexpected df error after B succeeded: %q", m.status.errs["df"])
+		}
+
+		// Execute a real failing fetchDFFor for genA and deliver its message.
+		staleMsg := c.fetchDFFor("api1", genA)()
+		send(m, staleMsg)
+		if m.status.errs["df"] != "" {
+			t.Fatalf("stale df failure from genA polluted genB status: %q", m.status.errs["df"])
+		}
+
+		// A stale network failure must not clear genB's inflight marker or mark agent unreachable.
+		m.status.inflight["df"] = true
+		staleNet, ok := staleMsg.(errMsg)
+		if !ok {
+			t.Fatalf("fetchDFFor error = %T, want errMsg", staleMsg)
+		}
+		staleNet.network = true
+		send(m, staleNet)
+		if !m.status.inflight["df"] || m.status.unreachable {
+			t.Fatalf("stale df network failure altered genB state: inflight=%v unreachable=%v", m.status.inflight["df"], m.status.unreachable)
+		}
+	})
+
+	t.Run("stale df success does not clear current server error or inflight", func(t *testing.T) {
+		m := loadedModel(t, 120, 40)
+		t.Cleanup(m.shutdown)
+		keys(m, "3")
+		send(m, serversMsg{rows: fixtureServersTwo()})
+		keys(m, "up")
+		genA := m.server.gen
+		keys(m, "down")
+
+		send(m, errMsg{src: "df", text: "pg df failed"})
+		m.status.inflight["df"] = true
+		if m.status.errs["df"] != "pg df failed" {
+			t.Fatalf("setup error missing: %q", m.status.errs["df"])
+		}
+
+		send(m, dfMsg{dfInfo: fixtureDF(), gen: genA})
+		if m.status.errs["df"] != "pg df failed" {
+			t.Fatalf("stale df success cleared genB error: %q", m.status.errs["df"])
+		}
+		if !m.status.inflight["df"] {
+			t.Fatal("stale df success cleared genB inflight marker")
+		}
+		if m.server.df != nil {
+			t.Fatal("stale df success overwrote genB df data")
+		}
+	})
+
+	t.Run("stale stats seed failure and success leave current server untouched", func(t *testing.T) {
+		c, _ := agentServer(t, map[string]http.HandlerFunc{
+			"/v1/projects/demo/environments/prod/stats": func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, `{"message":"api1 stats failed"}`, http.StatusBadGateway)
+			},
+		})
+		m := loadedModel(t, 120, 40)
+		t.Cleanup(m.shutdown)
+		keys(m, "3")
+		send(m, serversMsg{rows: fixtureServersTwo()})
+		keys(m, "up")
+		genA := m.server.gen
+		keys(m, "down")
+		genB := m.server.gen
+		_ = genB
+
+		m.status.inflight["stats"] = true
+		staleMsg := c.fetchStatsSeedFor("api1", genA)()
+		if e, ok := staleMsg.(errMsg); ok {
+			e.network = true
+			staleMsg = e
+		}
+		send(m, staleMsg)
+		if !m.status.inflight["stats"] || m.status.unreachable {
+			t.Fatalf("stale stats failure altered genB state: inflight=%v unreachable=%v", m.status.inflight["stats"], m.status.unreachable)
+		}
+
+		send(m, statsSeedMsg{gen: genA, samples: []metrics.Sample{fixtureSample(testNow, 99)}})
+		if !m.status.inflight["stats"] || len(m.server.samples) != 0 {
+			t.Fatalf("stale stats seed altered genB state: inflight=%v samples=%d", m.status.inflight["stats"], len(m.server.samples))
+		}
+	})
+}

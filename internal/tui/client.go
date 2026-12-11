@@ -75,6 +75,7 @@ type (
 	// errMsg is a failed fetch. network is true when the agent could not be reached at all.
 	errMsg struct {
 		src     string
+		gen     int
 		text    string
 		network bool
 	}
@@ -151,27 +152,31 @@ func (c *client) get(path, query string) ([]byte, error) {
 }
 
 // fail turns an error of a fetch into the message of the status line.
-func (c *client) fail(src string, err error) tea.Msg {
+func (c *client) fail(src string, gen int, err error) tea.Msg {
 	var refused *apiError
 	if errors.As(err, &refused) {
-		return errMsg{src: src, text: refused.text}
+		return errMsg{src: src, gen: gen, text: refused.text}
 	}
 	if c.ctx.Err() != nil {
-		return errMsg{src: src, text: "stopped"}
+		return errMsg{src: src, gen: gen, text: "stopped"}
 	}
-	return errMsg{src: src, text: "agent unreachable", network: true}
+	return errMsg{src: src, gen: gen, text: "agent unreachable", network: true}
 }
 
 // fetch runs one request off the interface's loop and decodes its answer with decode, which returns the message to send.
 func (c *client) fetch(src, path, query string, decode func([]byte) (tea.Msg, error)) tea.Cmd {
+	return c.fetchGen(src, 0, path, query, decode)
+}
+
+func (c *client) fetchGen(src string, gen int, path, query string, decode func([]byte) (tea.Msg, error)) tea.Cmd {
 	return func() tea.Msg {
 		data, err := c.get(path, query)
 		if err != nil {
-			return c.fail(src, err)
+			return c.fail(src, gen, err)
 		}
 		msg, err := decode(data)
 		if err != nil {
-			return errMsg{src: src, text: "invalid agent response"}
+			return errMsg{src: src, gen: gen, text: "invalid agent response"}
 		}
 		return msg
 	}
@@ -257,7 +262,7 @@ func (c *client) fetchDF() tea.Cmd {
 }
 
 func (c *client) fetchDFFor(server string, gen int) tea.Cmd {
-	return c.fetch("df", "df", serverQuery("", server), func(b []byte) (tea.Msg, error) {
+	return c.fetchGen("df", gen, "df", serverQuery("", server), func(b []byte) (tea.Msg, error) {
 		v, err := decodeJSON[dfInfo](b)
 		return dfMsg{dfInfo: v, gen: gen}, err
 	})
@@ -269,7 +274,7 @@ func (c *client) fetchStatsSeed() tea.Cmd {
 }
 
 func (c *client) fetchStatsSeedFor(server string, gen int) tea.Cmd {
-	return c.fetch("stats", "stats", serverQuery("since=10m", server), func(b []byte) (tea.Msg, error) {
+	return c.fetchGen("stats", gen, "stats", serverQuery("since=10m", server), func(b []byte) (tea.Msg, error) {
 		v, err := decodeJSON[[]metrics.Sample](b)
 		return statsSeedMsg{gen: gen, samples: v}, err
 	})
