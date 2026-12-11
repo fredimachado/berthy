@@ -183,7 +183,7 @@ You need:
 - A **private address** on that server that stays the same. Use a static address or a DHCP reservation because the agent and Docker's Swarm both bind to it. This guide uses `192.168.50.5`. See [The server's address changed](#the-servers-address-changed) if the server loses that address. Setup does not create the server, its firewall or its VPN. If the host uses `10.0.0.0/8`, before setup initializes a new Swarm, run `docker swarm init --advertise-addr <private-ip> --listen-addr <private-ip>:2377 --default-addr-pool <CIDR>` on the server with a pool disjoint from its assigned networks; setup keeps an existing manager and does not change its pool.
 - An account that is `root` or can run `sudo` **without a password prompt**. Setup runs `sudo -n` and never asks for a password.
 - If that account is not `root`, a writable `/dev/shm` (tmpfs). Setup stages there what it sends to `sudo`, such as the agent binary and the encryption key.
-- Over SSH, a working `ssh` on your laptop that **logs in with a key**. Setup uses the `ssh` on your `PATH`, so your keys, SSH agent, jump hosts and host-key checks apply as usual. Setup gives SSH 30 seconds to connect and checks the connection every 15 seconds, allowing three missed replies. Setup never takes a password and never stores a key. If ssh refuses an unknown or changed host key, setup adds a hint to connect once with `ssh ops@192.168.50.5` to check and accept the key. If the server refuses key login, or `sudo` asks for a password, setup names the section [Log in with a key, and sudo without a password](#log-in-with-a-key-and-sudo-without-a-password).
+- Over SSH, a working `ssh` on your laptop that **logs in with a key**. Setup uses the `ssh` on your `PATH`, so your keys, SSH agent, jump hosts and host-key checks apply as usual. Setup never stores a key. If ssh refuses an unknown or changed host key, setup adds a hint to connect once with `ssh ops@192.168.50.5` to check and accept the key. If the server refuses key login, or `sudo` asks for a password, setup names the section [Log in with a key, and sudo without a password](#log-in-with-a-key-and-sudo-without-a-password).
 - The repository checked out, so setup can read `network`, `protected` and the server's SSH destination (`servers`) from the manifest. Run it from the repository root.
 
 **On a Raspberry Pi**, the firmware starts the kernel with `cgroup_disable=memory`, so the kernel's memory cgroup is off. Docker then cannot enforce an app's `resources.memory`, and `kedgr doctor` (and setup's last step) warns `memory_limit`. Check on the server: `grep -w memory /sys/fs/cgroup/cgroup.controllers` prints the controllers line when memory is on and nothing when it is off. Keep a copy of `/boot/firmware/cmdline.txt`, append ` cgroup_enable=memory cgroup_memory=1` to its single line (it must stay one line), reboot, and check again. Checked on a Raspberry Pi 4 running Debian 13 (trixie), arm64:
@@ -259,27 +259,19 @@ It puts the rule in its own file under `/etc/sudoers.d`, so the main `sudoers` f
 kedgr setup -e prod --host ops@192.168.50.5 --listen 192.168.50.5:7710 --dry-run
 ```
 
-`--dry-run` connects and reports the planned changes. It changes nothing on the server: no package, no service, no setting, no temporary file. Live setup checks release availability when it needs a download and checks whether the listen address is occupied when it needs that address, both before provisioning. A step that would change something reports `would_change`. The last line says how many steps would change.
+`--dry-run` connects and reports the planned changes. It changes nothing on the server: no package, no service, no setting, no temporary file. A step that would change something reports `would_change`. The last line says how many steps would change.
 
 To see the commands behind each step, add `--verbose`. Setup prints the commands it runs on standard error, each with its exit status, and in a dry run it also prints the commands a real run would send for each step that would change something, marked `not run: dry run`. The preview also lists the applicable release availability and listen address probes with that marker. The token and the encryption key never appear in that output.
 
 #### Run it
 
-Make the folder for the CLI configuration first, since setup writes the file into it:
-
 ```bash
-mkdir -p ~/.config/kedgr
-kedgr setup -e prod --host ops@192.168.50.5 --listen 192.168.50.5:7710 \
-  --config ~/.config/kedgr/config.json
+kedgr setup -e prod --host ops@192.168.50.5 --listen 192.168.50.5:7710
 ```
 
-On the server itself (for provisioning tools and images that already carry the binary) use `--local` instead of `--host`:
+Setup writes the CLI configuration for you and creates its folder when it is missing, so there is nothing to prepare on your laptop. To run setup on the server instead of over SSH, see [Run setup on the server itself](#run-setup-on-the-server-itself).
 
-```bash
-sudo kedgr setup -e prod --local --listen 192.168.50.5:7710
-```
-
-`--listen` is needed on the **first** run only. When setup picks the server from the manifest (no `--host`, no `--local`) and that entry has `address`, the agent listens on `<address>:7710` unless `--listen` says otherwise; `--host` and `--local` still need `--listen` on a first install. After that the server's own agent configuration has the address, and a run with a **different** `--listen` is refused (`the agent listens on …; setup does not move it`).
+`--listen` is needed on the **first** run only. After that the server's own agent configuration has the address, and a run with a **different** `--listen` is refused (`the agent listens on …; setup does not move it`). A first run can leave `--listen` out only when setup picks the server from the manifest's `servers` and that entry has `address`; the agent then listens on `<address>:7710` (see [Setup is safe to run again](#setup-is-safe-to-run-again)).
 
 The steps run in this order. Each one checks first and only acts when something is missing, and a failed step stops the run:
 
@@ -334,13 +326,15 @@ admin token for todo/prod (shown once, store it now): <token>
 next steps:
   1. keep the copy of the encryption key that setup saved in /home/me/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key, and store another in a password manager or vault: without the key, the secrets of a lost server are gone
   2. store the admin token above, and set it in $KEDGR_TODO_PROD_TOKEN when you run kedgr
-  3. set the secrets the manifest names: kedgr secret set NAME -e prod --config /home/me/.config/kedgr/config.json
-  4. apply the managed ingress: kedgr ingress apply -e prod --config /home/me/.config/kedgr/config.json
-  5. deploy every app in depends_on order, with --version APP=REF for each image app: kedgr deploy -e prod --config /home/me/.config/kedgr/config.json --version APP=REF (or one app: kedgr deploy APP -e prod --config /home/me/.config/kedgr/config.json --version REF)
+  3. set the secrets the manifest names: kedgr secret set NAME -e prod
+  4. apply the managed ingress: kedgr ingress apply -e prod
+  5. deploy every app in depends_on order, with --version APP=REF for each image app: kedgr deploy -e prod --version APP=REF (or one app: kedgr deploy APP -e prod --version REF)
   6. host problems alert nobody yet: run setup again with --cluster-alerts FILE
 ```
 
-This sample is a non-terminal run with no credential store, so the token comes **after** the step lines. When the store confirms the save, setup prints the token only if you pass `--show-token`. An unconfirmed save may still finish later, so setup shows the token to avoid losing it. Setup prints the next steps only after a successful run that is not a dry run. The ingress item appears only when the manifest declares managed ingress. The ingress step can also come after the deploys. A deploy with hostnames before that step warns that they are unpublished. `ingress apply` publishes them. The next steps name `--config` only when you gave it to setup. Without it, the commands find the CLI configuration on their own. The post-setup secret, ingress and deploy commands name `--project` only when setup ran without a manifest. With one, each of those commands reads the project from `kedgr.yml` in the directory you run it from, or in `--manifest-dir`. A `--local` key-copy handoff still names `--project` even when a manifest supplied the project. Relative `--manifest-dir` and `--config` resolve from the directory where you ran setup, so return there before the other commands. When the key copy could not be saved, `cli_key` says `not saved` with the reason and the first next step says what to do instead. The exit code stays 0. (The sample above is from a run on a test server, shortened where its details differ.)
+This sample is a non-terminal run with no credential store, so the token comes **after** the step lines. When the store confirms the save, setup prints the token only if you pass `--show-token`. An unconfirmed save may still finish later, so setup shows the token to avoid losing it. Setup prints the next steps only after a successful run that is not a dry run. The ingress item appears only when the manifest declares managed ingress. The ingress step can also come after the deploys. A deploy with hostnames before that step warns that they are unpublished. `ingress apply` publishes them. (The sample above is from a run on a test server, shortened where its details differ.)
+
+> **Good to know.** The next steps are written for the run you made. They name `--config` only when you gave it to setup; without it, the commands find the CLI configuration on their own. The secret, ingress and deploy commands name `--project` only when setup ran without a manifest. With one, each of those commands reads the project from `kedgr.yml` in the directory you run it from, or in `--manifest-dir`. Relative `--manifest-dir` and `--config` resolve from the directory where you ran setup, so return there before the other commands.
 
 After a successful text-mode setup with a loaded manifest, terminal input and an available admin token, setup runs the secrets guide after the summary and any token, before printing next steps. It generates declared secrets and asks for the remaining values without echoing them; Enter skips a value. When the guide finishes, next steps name any secrets still missing. If it cannot finish, setup keeps the manual secret commands. A pipe or `--json` skips the guide and prints those commands. A dry run also skips the guide. The guide does not change the setup exit status.
 
@@ -433,7 +427,7 @@ The previous binary stays beside the new one as `kedgr.old`, or `kedgr.exe.old` 
 
    After a successful remote setup (`--host`), setup saves a copy as `~/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key`. On Windows that is `%USERPROFILE%\.kedgr\keys\`. Only your account can use the folder and the file. The last part of the name before `.key` is the key's ID. `kedgr key rotate` and `state-restore` name keys by that ID. Setup never replaces a copy. After a key rotation, the next setup run saves the new key beside the old one. Keep each copy as long as you keep a state snapshot made with that key. The copy is on one machine. Store another in a password manager or your provisioning tool's vault; [Copy the key to a Bitwarden vault](#copy-the-key-to-a-bitwarden-vault) does it for Bitwarden and Vaultwarden.
 
-   With `--local`, setup saves none. It tells you to run setup for that same project and environment over SSH from your own machine, with `--project` and the same build that is installed on the server: the same released version of the CLI, or the same custom Linux binary given with `--binary`. First resolve any interrupted key rotation on that server. If you are not sure about the build or the rotation, check before you copy.
+   With `--local`, setup saves none, and its first next step says how to save one from your own machine (see [Run setup on the server itself](#run-setup-on-the-server-itself)).
 
    If `cli_key` says `not saved`, do what the first next step says: fix the reason, then run the same `kedgr setup` command again, from this same directory and with the same environment; leave out `--new-token` if that run used it, because this run already added that admin token. If it says a folder is not private, look at it first with `ls -ld ~/.kedgr ~/.kedgr/keys` (Windows: `icacls`). Only when it is a real directory that you own, and not a link, make it private on POSIX with `chmod 700 <that directory>`, or move that owned folder aside and let setup create a new one. On macOS an extra access entry shows as `+` in `ls -le`.
 
@@ -441,7 +435,7 @@ The previous binary stays beside the new one as `kedgr.old`, or `kedgr.exe.old` 
 
    If the copy leaks, or someone who had it leaves, replace the key with [`kedgr key rotate`](#rotate-the-encryption-key).
 
-3. **The CLI configuration file.** The `cli_config` step writes it for you, to the file `--config` names or else to the default file (see [How to read the commands](#how-to-read-the-commands)). It maps each environment to an agent address and **the name of the environment variable that holds the token**. It never contains a token:
+3. **The CLI configuration file.** The `cli_config` step writes it for you and creates its folder when it is missing. It writes the file `--config` names, or else the file `KEDGR_CONFIG` names, or else the default file (see [How to read the commands](#how-to-read-the-commands)). It maps each environment to an agent address and **the name of the environment variable that holds the token**. It never contains a token:
 
    ```json
    {
@@ -581,7 +575,9 @@ kedgr.todo.prod.91c0aa11bb22cc33.key: already saved
 
 A second run against a working install repairs what is missing. It preserves the existing encryption key, tokens, and data. Any key copy on your machine stays in place, and apps keep running. Run one `kedgr setup` at a time against a server: two runs that add different environments can read the same `agent.json` and lose one entry. (A setup lock is planned: #53.)
 
-Running it with a **newer CLI**, or with `--binary`, **upgrades the agent**. An older release CLI refuses to replace a newer agent. Upgrade the CLI with `kedgr update` or pass `--binary` to install another build. Only the agent restarts. Apps keep running. Setup uses a retained Kedgr probe on the server to wait for the agent to answer. It allows one minute per hosted environment in the new configuration, plus 30 seconds per start. An agent hosting one environment gets 90 seconds and an agent hosting two gets 150 seconds. A failed or inactive service ends the wait early.
+Running it with a **newer CLI**, or with `--binary`, **upgrades the agent**. An older release CLI refuses to replace a newer agent. Upgrade the CLI with `kedgr update` or pass `--binary` to install another build. Only the agent restarts. Apps keep running.
+
+> **Good to know.** Setup waits for the restarted agent to answer: one minute per hosted environment in the new configuration, plus 30 seconds per start. That is 90 seconds for one environment and 150 seconds for two. A failed or inactive service ends the wait early.
 
 During an upgrade from the previous release to the next, either CLI can use `kedgr ps` and preview a deploy against either agent with a manifest both releases support. If `min_version` requires a newer release, run `kedgr update` to upgrade the CLI, or run `kedgr setup` with the newer CLI to upgrade the agent, as indicated by the refusal. `kedgr doctor` advises upgrading whichever side is older.
 
@@ -600,6 +596,21 @@ From the project directory, with one server, run `kedgr setup -e prod` to repair
 
 The overlay merges `servers` by name. Define the entries in the overlay when each environment uses different servers. If the base manifest has a shared entry, the overlay can change its `ssh` value or remove the entry with `pg: null` under `servers`. `kedgr apply` and deploys store it with the environment settings; `apply` shows a change as `servers: + pg` or `servers: ~ pg`.
 
+#### Run setup on the server itself
+
+This is for provisioning tools and for images that already carry the binary, where setup runs on the server and not over SSH from your machine. If your machine can reach the server over SSH, use `--host` as in [Run it](#run-it) and skip this section.
+
+```bash
+sudo kedgr setup -e prod --project todo --protected --local --listen 192.168.50.5:7710
+```
+
+`--local` takes the place of `--host` and runs the same steps on the machine the command runs on, which must run Linux. A server usually has no copy of the manifest, so the flags say what the manifest would: `--project`, `--protected` for a protected environment, and `--network` when the manifest names one.
+
+What you give up:
+
+- **No copy of the encryption key on your machine.** `cli_key` is skipped, so the only key is the one on the server. Setup's first next step tells you how to save a copy from your own machine, with a setup run over SSH. It asks you to run that from the directory of the manifest when this run read one, or else to give the same `--network` and `--protected` settings as this run. Follow it as printed: it also names the build to use and what to check first.
+- **The CLI configuration and the admin token are on the server.** `cli_config` writes the configuration for the account that ran setup there. `cli_token` saves the admin token in that account's credential store, or shows it when there is no store or the save cannot be confirmed. Keep a shown token privately. Add `--show-token` to print it even when the store saved it, because your own machine needs the token: add the environment there as in [Another laptop](#another-laptop).
+
 #### The other setup options
 
 | Option | Meaning |
@@ -607,9 +618,9 @@ The overlay merges `servers` by name. Define the entries in the overlay when eac
 | `-e <env>` | The environment to set up or remove. |
 | `--host <user>@<server>` | Set up a remote server over SSH, at a destination the manifest does not need to name. |
 | `--server <name>` | Set up the server of that name from the manifest's `servers`. |
-| `--local` | Set up the server the command runs on. Use at most one of `--host`, `--server` and `--local`. |
+| `--local` | Set up the server the command runs on (see [Run setup on the server itself](#run-setup-on-the-server-itself)). Use at most one of `--host`, `--server` and `--local`. |
 | `--listen <address>:<port>` | The private address the agent's API listens on. Required on the first run unless setup picks the server from the manifest and that entry has `address` (`--host` and `--local` still need it). A later run keeps the agent's own address, and a different one is refused. It must be one specific address of the server, not `0.0.0.0` or `::`. |
-| `--config <file>` | The CLI configuration file to update. Without it, `cli_config` uses `KEDGR_CONFIG`, or else the default file. |
+| `--config <file>` | The CLI configuration file to update. Without it, `cli_config` uses `KEDGR_CONFIG`, or else the default file. Setup creates the file and its folder when they are missing. |
 | `--manifest-dir <dir>` | Read from this directory. By default, look for the base manifest in the current directory, then in its `.kedgr` subdirectory. |
 | `--project <name>` | The project, required when the directory has no manifest. |
 | `--network <name>` | The shared network, when the directory has no manifest. |
@@ -3521,7 +3532,7 @@ The order:
 
    ```bash
    kedgr setup -e prod --host ops@192.168.50.5 --listen 192.168.50.5:7710 \
-     --key-file ~/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key --config ~/.config/kedgr/config.json
+     --key-file ~/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key
    ```
 
    Automatic remote setup wraps the key for the `cli_key` download. This rebuild's `--key-file` path is different: setup sends the key bytes themselves over SSH. On the server your login user stages them in a private folder in the memory-backed `/dev/shm`, and setup removes the folder when the step ends. sudo never receives the key on its input, so a sudo that records input (`log_input`) does not record it.

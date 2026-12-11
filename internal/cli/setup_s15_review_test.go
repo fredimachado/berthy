@@ -187,7 +187,7 @@ func TestRebuildExamplesUseTheHostedStateAndSavedKey(t *testing.T) {
 		t.Fatal("next section missing")
 	}
 	g = g[start : start+4+end]
-	if !strings.Contains(g, "--out /var/lib/kedgr/environments/todo/prod/state --key-file ./kedgr.todo.prod.91c0aa11bb22cc33.key") || !strings.Contains(g, "--key-file ~/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key --config") || strings.Contains(g, "`prod.key`") {
+	if !strings.Contains(g, "--out /var/lib/kedgr/environments/todo/prod/state --key-file ./kedgr.todo.prod.91c0aa11bb22cc33.key") || !strings.Contains(g, "--key-file ~/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key") || strings.Contains(g, "`prod.key`") {
 		t.Fatal("guide rebuild uses inconsistent key or state path")
 	}
 	s := string(spec)

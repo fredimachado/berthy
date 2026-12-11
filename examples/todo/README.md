@@ -37,17 +37,14 @@ the CLI configuration and saves the admin token in the local credential store. I
 
 ```bash
 cd examples/todo
-mkdir -p ~/.config/kedgr
-kedgr setup -e dev --host ops@192.168.50.5 --listen 192.168.50.5:7710 \
-  --config ~/.config/kedgr/config.json
-export CFG=~/.config/kedgr/config.json
+kedgr setup -e dev --host ops@192.168.50.5 --listen 192.168.50.5:7710
 ```
 
 Add prod on the same server with another setup run. It keeps the agent's
 listen address and creates a second hosted environment with its own network:
 
 ```bash
-kedgr setup -e prod --host ops@192.168.50.5 --config $CFG
+kedgr setup -e prod --host ops@192.168.50.5
 ```
 
 After each setup run, check `cli_key` for the saved file under `~/.kedgr/keys`.
@@ -59,7 +56,7 @@ Set the secrets the guide lists, then deploy. Without an app name, deploy
 orders by `depends_on` (postgres and redis, then api):
 
 ```bash
-kedgr deploy -e dev --config $CFG --version api=v1.0.1
+kedgr deploy -e dev --version api=v1.0.1
 ```
 
 On protected `prod` with Kedgr v0.6.0, list tags for `ghcr.io/acme/todo-api`,
@@ -67,10 +64,10 @@ preview and confirm a tag at a terminal, or give an explicit digest for
 automation. Replace `v1.0.1` with a tag that `versions` prints:
 
 ```bash
-kedgr versions api -e prod --config $CFG
-kedgr deploy api -e prod --config $CFG --version v1.0.1 --dry-run
-kedgr deploy api -e prod --config $CFG --version v1.0.1
-kedgr deploy api -e prod --config $CFG --version sha256:<64 hex characters> \
+kedgr versions api -e prod
+kedgr deploy api -e prod --version v1.0.1 --dry-run
+kedgr deploy api -e prod --version v1.0.1
+kedgr deploy api -e prod --version sha256:<64 hex characters> \
   --commit "$(git rev-parse HEAD)"
 ```
 
