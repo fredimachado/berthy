@@ -445,11 +445,13 @@ else
     die "could not install Docker on $spare_box"
 fi
 ip_spare=$(bash "$fixture" ip "$spare_box") || die "cannot find spare's address"
-if printf '%s\n' "${T[0]}" |
-  inside "$spare_box" sh -c 'read -r tok && exec docker swarm join --advertise-addr "$1" --token "$tok" "$2:2377"' sh "$ip_spare" "$ip_pg" >"$private/spare-join.out" 2>&1; then
-  fail "fifth throwaway fixture fails docker swarm join with rotated token" "join unexpectedly succeeded"
-else
+spare_rc=0
+printf '%s\n' "${T[0]}" |
+  inside "$spare_box" sh -c 'read -r tok && exec docker swarm join --advertise-addr "$1" --token "$tok" "$2:2377"' sh "$ip_spare" "$ip_pg" >"$private/spare-join.out" 2>&1 || spare_rc=$?
+if [ "$spare_rc" -ne 0 ] && grep -Fq -- "A valid join token is necessary to join this cluster" "$private/spare-join.out"; then
   pass "fifth throwaway fixture fails docker swarm join with rotated token"
+else
+  fail "fifth throwaway fixture fails docker swarm join with rotated token" "exit=$spare_rc output=$(cat "$private/spare-join.out")"
 fi
 unset T
 bash "$fixture" rm "$spare_box" >/dev/null || die "could not remove throwaway fixture $spare_box"
