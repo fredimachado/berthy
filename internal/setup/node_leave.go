@@ -8,11 +8,17 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"kedgr/internal/agent"
 	"kedgr/internal/scope"
 	"kedgr/internal/strictjson"
 	"kedgr/internal/swarmjoin"
+)
+
+const (
+	leaveDownTimeout  = 30 * time.Second
+	leaveDownInterval = 1 * time.Second
 )
 
 // LeaveSteps are the steps of kedgr setup -e ENV --server NAME --leave for a non-agent server.
@@ -290,19 +296,14 @@ func leaveRemoveStep(ctx context.Context, s *Session) (string, string, error) {
 		s.Log.Would(script)
 		return StatusWouldChange, "would remove " + s.Opts.Server + " from the Swarm", nil
 	}
-	// Re-verify before calling server-op remove that NAME still resolves uniquely to the verified node ID.
-	reply, err := resolveManagerNode(ctx, s.agentR, s.Opts.Server, s.nodeAdvertiseAddr())
+	// Re-verify before calling server-op remove that NAME still resolves uniquely to the verified node ID,
+	// waiting briefly for the manager to mark the departed worker down after swarm-leave.
+	present, err = waitForVerifiedNodeDown(ctx, s)
 	if err != nil {
 		return "", "", err
 	}
-	var swarmMatches []swarmjoin.NodeResolveMatch
-	for _, m := range reply.Matches {
-		if m.InSwarm {
-			swarmMatches = append(swarmMatches, m)
-		}
-	}
-	if reply.Ambiguous || len(swarmMatches) != 1 || swarmMatches[0].NodeID != s.joinedNodeID {
-		return "", "", fmt.Errorf("server %s no longer resolves to its verified Swarm node", s.Opts.Server)
+	if !present {
+		return StatusOK, s.Opts.Server + " is already removed from the Swarm", nil
 	}
 	res, err := s.agentR.Run(ctx, script, nil)
 	if err != nil {
@@ -318,4 +319,41 @@ func leaveRemoveStep(ctx context.Context, s *Session) (string, string, error) {
 		}
 	}
 	return StatusChanged, "removed " + s.Opts.Server + " from the Swarm", nil
+}
+
+func waitForVerifiedNodeDown(ctx context.Context, s *Session) (bool, error) {
+	deadline := time.Now().Add(leaveDownTimeout)
+	for {
+		reply, err := resolveManagerNode(ctx, s.agentR, s.Opts.Server, s.nodeAdvertiseAddr())
+		if err != nil {
+			return false, err
+		}
+		var swarmMatches []swarmjoin.NodeResolveMatch
+		for _, m := range reply.Matches {
+			if m.InSwarm {
+				swarmMatches = append(swarmMatches, m)
+			}
+		}
+		if !reply.Ambiguous && len(swarmMatches) == 0 {
+			return false, nil
+		}
+		if reply.Ambiguous || len(swarmMatches) != 1 || swarmMatches[0].NodeID != s.joinedNodeID {
+			return false, fmt.Errorf("server %s no longer resolves to its verified Swarm node", s.Opts.Server)
+		}
+		if swarmMatches[0].State == "down" {
+			return true, nil
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return false, fmt.Errorf("the Swarm manager did not mark %s down after leaving; retry setup --leave once it marks it down", s.Opts.Server)
+		}
+		wait := min(remaining, leaveDownInterval)
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false, ctx.Err()
+		case <-timer.C:
+		}
+	}
 }

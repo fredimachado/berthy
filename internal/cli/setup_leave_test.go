@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"kedgr/internal/engine"
 	"kedgr/internal/setup"
@@ -29,6 +30,8 @@ type leaveFakeHost struct {
 	nodeRoles      map[string]string
 	resolveNodes   []engine.Node
 	resolveRemotes []engine.Remote
+	peerLeft       *bool
+	leftDownAt     int
 	unregisteredID string
 	swarmLeft      bool
 	unitDisabled   bool
@@ -77,6 +80,10 @@ func (h *leaveFakeHost) Run(ctx context.Context, script string, stdin io.Reader)
 	case strings.Contains(script, " agent server-op remove "):
 		h.record("remove")
 		code, out, errout := h.removeCode, h.removeOut, h.removeErr
+		if code == 0 && h.leftDownAt > 0 {
+			code = 1
+			errout = "api1 is ready; drain it and stop it, or use setup --leave\n"
+		}
 		if code == 0 {
 			h.managerRemoved = true
 			h.fake.mu.Lock()
@@ -95,6 +102,9 @@ func (h *leaveFakeHost) Run(ctx context.Context, script string, stdin io.Reader)
 	case strings.Contains(script, " agent swarm-leave"):
 		h.record("swarm-leave")
 		h.swarmLeft = true
+		if h.peerLeft != nil {
+			*h.peerLeft = true
+		}
 		h.mu.Unlock()
 		return h.fake.runHelper(h.isManager, "swarm-leave", nil, in), nil
 
@@ -135,11 +145,19 @@ func (h *leaveFakeHost) Run(ctx context.Context, script string, stdin io.Reader)
 				if r, ok := h.nodeRoles[id]; ok {
 					role = r
 				}
+				nodeState := "ready"
+				if id == h.fake.joinNodeID && h.peerLeft != nil && *h.peerLeft {
+					if h.leftDownAt > 0 {
+						h.leftDownAt--
+					} else {
+						nodeState = "down"
+					}
+				}
 				nodes = append(nodes, engine.Node{
 					ID:           id,
 					Hostname:     labels["kedgr.server"],
 					Role:         role,
-					State:        "ready",
+					State:        nodeState,
 					Availability: "active",
 					Labels:       labels,
 				})
@@ -185,8 +203,9 @@ func makeLeavePair(t *testing.T, joinNodeID string) (*leaveFakeHost, *leaveFakeH
 		serverDigest: testNodeDigest,
 	}
 	boxNode := makeExistingNodeBox(t, fake, joinNodeID, "")
-	mgr := &leaveFakeHost{nodeFakeHost: mgrNode, events: &events}
-	box := &leaveFakeHost{nodeFakeHost: boxNode, events: &events}
+	peerLeft := false
+	mgr := &leaveFakeHost{nodeFakeHost: mgrNode, events: &events, peerLeft: &peerLeft}
+	box := &leaveFakeHost{nodeFakeHost: boxNode, events: &events, peerLeft: &peerLeft}
 	rec := withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
 	return mgr, box, fake, &events, rec
 }
@@ -750,6 +769,24 @@ func TestLeaveIdentityStateRetryAndManagerRefusals(t *testing.T) {
 					t.Fatalf("mutations ran on ambiguous retry: %v", *events)
 				}
 			})
+		}
+	})
+}
+
+func TestLeaveWaitsForNodeDownBeforeRemove(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const joinNodeID = "nodeapi100000000000000001"
+		dir := writeClusterManifest(t, twoServerNodeOverlay)
+		mgr, _, _, events, _ := makeLeavePair(t, joinNodeID)
+		// Swarm reports api1 as still ready for 2 polls after swarm-leave before marking it down.
+		mgr.leftDownAt = 2
+
+		code, out, errout := runSetupCtx(t.Context(), "-e", "p5", "--server", "api1", "--leave", "--manifest-dir", dir, "--json")
+		if code != 0 || errout != "" {
+			t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+		}
+		if !mgr.managerRemoved || !slices.Equal(*events, []string{"drain", "swarm-leave", "disable-node", "unregister", "remove"}) {
+			t.Fatalf("managerRemoved=%v events=%v", mgr.managerRemoved, *events)
 		}
 	})
 }
