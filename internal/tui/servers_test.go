@@ -211,3 +211,119 @@ func TestServerTabSelectSwitchesStatsQuery(t *testing.T) {
 	}
 	checkExactSize(t, plain(m), 120, 40)
 }
+
+func TestServerTabInitialMultiServerDropsRemoteContainers(t *testing.T) {
+	var mu sync.Mutex
+	var queries []string
+	record := func(path, rawQuery string) {
+		mu.Lock()
+		queries = append(queries, path+"?"+rawQuery)
+		mu.Unlock()
+	}
+	snapshot := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), queries...)
+	}
+
+	pgCtr := metrics.Container{ID: "pgonly111111aaaa", Server: "pg", MemoryUsage: 64 << 20}
+	apiCtr := metrics.Container{ID: "workonly2222bbbb", Server: "api1", MemoryUsage: 32 << 20}
+	sampleFor := func(server string) metrics.Sample {
+		s := fixtureSample(testNow, 40)
+		switch server {
+		case "pg":
+			s.Containers = []metrics.Container{pgCtr}
+		case "api1":
+			s.Containers = []metrics.Container{apiCtr}
+		default:
+			// Unscoped aggregate stream includes remote containers via withServers.
+			s.Containers = []metrics.Container{pgCtr, apiCtr}
+		}
+		return s
+	}
+
+	serversJSON, err := json.Marshal(fixtureServersTwo())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dfJSON, err := json.Marshal(fixtureDF())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c, _ := agentServer(t, map[string]http.HandlerFunc{
+		"/v1/projects/demo/environments/prod/servers": func(w http.ResponseWriter, r *http.Request) {
+			record("servers", r.URL.RawQuery)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(serversJSON)
+		},
+		"/v1/projects/demo/environments/prod/df": func(w http.ResponseWriter, r *http.Request) {
+			record("df", r.URL.RawQuery)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(dfJSON)
+		},
+		"/v1/projects/demo/environments/prod/stats": func(w http.ResponseWriter, r *http.Request) {
+			record("stats", r.URL.RawQuery)
+			sm := sampleFor(r.URL.Query().Get("server"))
+			if r.URL.Query().Get("watch") == "1" {
+				b, mErr := json.Marshal(sm)
+				if mErr != nil {
+					http.Error(w, "marshal", http.StatusInternalServerError)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintf(w, "event: stats\ndata: %s\n\n", b)
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+				return
+			}
+			b, mErr := json.Marshal([]metrics.Sample{sm})
+			if mErr != nil {
+				http.Error(w, "marshal", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(b)
+		},
+	})
+
+	m := NewModel(c, "prod", func() time.Time { return testNow })
+	t.Cleanup(m.shutdown)
+	m.noAnim = true
+	send(m, tea.WindowSizeMsg{Width: 120, Height: 40}, appsMsg{apps: fixtureApps()})
+
+	watchdog := time.NewTimer(5 * time.Second)
+	defer watchdog.Stop()
+	_, cmd := m.Update(keypress("3"))
+	pending := []tea.Cmd{cmd}
+	for {
+		out := plain(m)
+		if strings.Contains(out, "Host · pg") && strings.Contains(out, "pgonly111111") && m.server.live {
+			break
+		}
+		if len(pending) == 0 {
+			t.Fatalf("did not reach live pg view:\n%s", out)
+		}
+		var next []tea.Cmd
+		for _, p := range pending {
+			for _, msg := range expand(t, p, watchdog.C) {
+				if _, tick := msg.(spinner.TickMsg); tick {
+					continue
+				}
+				if _, nc := m.Update(msg); nc != nil {
+					next = append(next, nc)
+				}
+			}
+		}
+		pending = next
+	}
+
+	out := plain(m)
+	if strings.Contains(out, "workonly2222") {
+		t.Fatalf("initial agent Server tab showed worker-only remote container:\n%s", out)
+	}
+	got := snapshot()
+	if !slices.Contains(got, "stats?watch=1&server=pg") {
+		t.Fatalf("expected stats stream restarted with server=pg, got queries %v", got)
+	}
+}

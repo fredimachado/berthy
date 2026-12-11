@@ -133,13 +133,8 @@ func (s *serverModel) setServers(rows []api.Server) bool {
 			break
 		}
 	}
-	prev := s.selected
 	s.selected = s.servers[pick].Name
 	s.serverTable.SetCursor(pick)
-	if prev == "" && s.servers[pick].Agent {
-		// The initial stream already reads the agent's own server; keep its samples without flicker.
-		return false
-	}
 	s.resetForServer()
 	return true
 }
