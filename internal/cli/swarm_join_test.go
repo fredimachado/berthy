@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,8 @@ func TestSwarmJoinHelpersRefuseUsageFirst(t *testing.T) {
 		{"join-token-rotate", "usage: kedgr agent join-token-rotate <worker|manager>\n", []string{"manager"}, [][]string{nil, {"manager", "extra"}, {"bogus"}}},
 		{"swarm-leave", "usage: kedgr agent swarm-leave\n", nil, [][]string{{"extra"}}},
 		{"node-label", "usage: kedgr agent node-label\n", nil, [][]string{{"extra"}}},
+		{"reach", "usage: kedgr agent reach ADDRESS:PORT\n", []string{"10.0.0.1:2377"}, [][]string{nil, {"10.0.0.1"}, {"10.0.0.1:0"}, {"0.0.0.0:2377"}, {"bad:2377"}, {"10.0.0.1:2377", "extra"}}},
+		{"host-mtu", "usage: kedgr agent host-mtu ADDRESS\n", []string{"10.0.0.1"}, [][]string{nil, {"bad"}, {"0.0.0.0"}, {"10.0.0.1:2377"}, {"10.0.0.1", "extra"}}},
 	} {
 		bad := append(tc.bad, append(append([]string{}, tc.valid...), "--", "extra"), []string{"--"}, []string{"--help"})
 		for _, args := range bad {
@@ -84,7 +87,7 @@ func takeJoinCall(t *testing.T, calls <-chan swarmjointest.Call) swarmjointest.C
 	}
 }
 
-func TestJoinNeverSendsTheTokenInClear(t *testing.T) {
+func TestJoinHelpersNeverSendTheTokenInClear(t *testing.T) {
 	previous := newSwarmJoinHelper
 	t.Cleanup(func() { newSwarmJoinHelper = previous })
 	for _, role := range []string{"worker", "manager"} {
@@ -163,5 +166,76 @@ func TestJoinNeverSendsTheTokenInClear(t *testing.T) {
 			}
 			assertNoToken()
 		})
+	}
+}
+
+func TestAgentReachAndHostMTU(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if c, err := ln.Accept(); err == nil {
+			_ = c.Close()
+		}
+	}()
+	var out, diag bytes.Buffer
+	code := Run([]string{"agent", "reach", addr}, &out, &diag)
+	_ = ln.Close()
+	<-done
+	if code != 0 || out.Len() != 0 || diag.Len() != 0 {
+		t.Fatalf("reach open listener: exit %d, out %q, err %q", code, out.String(), diag.String())
+	}
+
+	out.Reset()
+	diag.Reset()
+	code = Run([]string{"agent", "reach", addr}, &out, &diag)
+	if code != 1 || out.Len() != 0 || diag.String() != "reach: not reachable\n" {
+		t.Fatalf("reach closed listener: exit %d, out %q, err %q", code, out.String(), diag.String())
+	}
+
+	var haveAddr string
+	var wantMTU int
+	if ifaces, err := net.Interfaces(); err == nil {
+		for _, iface := range ifaces {
+			if iface.MTU <= 0 {
+				continue
+			}
+			addrs, err := iface.Addrs()
+			if err != nil {
+				continue
+			}
+			for _, a := range addrs {
+				if ipn, ok := a.(*net.IPNet); ok && ipn.IP != nil && !ipn.IP.IsUnspecified() && !ipn.IP.IsLinkLocalUnicast() {
+					haveAddr = ipn.IP.String()
+					wantMTU = iface.MTU
+					break
+				}
+			}
+			if haveAddr != "" {
+				break
+			}
+		}
+	}
+	if haveAddr != "" {
+		out.Reset()
+		diag.Reset()
+		code = Run([]string{"agent", "host-mtu", haveAddr}, &out, &diag)
+		if code != 0 || diag.Len() != 0 {
+			t.Fatalf("host-mtu %s: exit %d, out %q, err %q", haveAddr, code, out.String(), diag.String())
+		}
+		if mtu, err := strconv.Atoi(strings.TrimSpace(out.String())); err != nil || mtu != wantMTU {
+			t.Fatalf("host-mtu %s stdout = %q (err %v), want %d", haveAddr, out.String(), err, wantMTU)
+		}
+	}
+
+	out.Reset()
+	diag.Reset()
+	code = Run([]string{"agent", "host-mtu", "192.0.2.254"}, &out, &diag)
+	if code != 1 || out.Len() != 0 || diag.String() != "host-mtu: could not read interface MTU\n" {
+		t.Fatalf("host-mtu absent ip: exit %d, out %q, err %q", code, out.String(), diag.String())
 	}
 }

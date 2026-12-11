@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"syscall"
+	"time"
 
 	"kedgr/internal/agent"
 	"kedgr/internal/node"
@@ -27,6 +29,8 @@ var swarmJoinUsage = map[string]string{
 	"join-token-rotate": "usage: kedgr agent join-token-rotate <worker|manager>",
 	"swarm-leave":       "usage: kedgr agent swarm-leave",
 	"node-label":        "usage: kedgr agent node-label",
+	"reach":             "usage: kedgr agent reach ADDRESS:PORT",
+	"host-mtu":          "usage: kedgr agent host-mtu ADDRESS",
 }
 
 type swarmJoinHelper struct {
@@ -53,6 +57,18 @@ func swarmJoinArgs(name string, args []string) bool {
 			}
 		}
 		return true
+	case "reach":
+		if len(args) != 1 {
+			return false
+		}
+		ap, err := netip.ParseAddrPort(args[0])
+		return err == nil && ap.Addr().Zone() == "" && !ap.Addr().Unmap().IsUnspecified() && ap.Port() != 0
+	case "host-mtu":
+		if len(args) != 1 {
+			return false
+		}
+		address, err := netip.ParseAddr(args[0])
+		return err == nil && address.Zone() == "" && !address.Unmap().IsUnspecified()
 	}
 	return false
 }
@@ -61,6 +77,12 @@ func runSwarmJoinCommand(name string, args []string, stdin io.Reader, out, errou
 	if !swarmJoinArgs(name, args) {
 		fmt.Fprintln(errout, swarmJoinUsage[name])
 		return 2
+	}
+	if name == "reach" {
+		return runAgentReach(args[0], errout)
+	}
+	if name == "host-mtu" {
+		return runAgentHostMTU(args[0], out, errout)
 	}
 	h, ok := newSwarmJoinHelper(name, errout)
 	if !ok {
@@ -151,4 +173,64 @@ func localSwarmJoinHelper(name string, errout io.Writer) (swarmJoinHelper, bool)
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	})
 	return swarmJoinHelper{keyPath: swarmJoinKeyPath, docker: docker}, true
+}
+
+const reachTimeout = 3 * time.Second
+
+func runAgentReach(target string, errout io.Writer) (code int) {
+	ctx, stop := commandContextFor(os.Interrupt, syscall.SIGTERM)
+	defer finishInterrupt(ctx, stop, &code)
+	conn, err := (&net.Dialer{Timeout: reachTimeout}).DialContext(ctx, "tcp", target)
+	if err != nil {
+		fmt.Fprintln(errout, "reach: not reachable")
+		return 1
+	}
+	_ = conn.Close()
+	return 0
+}
+
+func runAgentHostMTU(addrStr string, out, errout io.Writer) int {
+	want, err := netip.ParseAddr(addrStr)
+	if err != nil {
+		fmt.Fprintln(errout, swarmJoinUsage["host-mtu"])
+		return 2
+	}
+	want = want.Unmap()
+	mtu, ok := interfaceMTUForAddr(want)
+	if !ok {
+		fmt.Fprintln(errout, "host-mtu: could not read interface MTU")
+		return 1
+	}
+	if _, err := io.WriteString(out, strconv.Itoa(mtu)+"\n"); err != nil {
+		fmt.Fprintln(errout, "host-mtu: cannot write answer")
+		return 1
+	}
+	return 0
+}
+
+func interfaceMTUForAddr(want netip.Addr) (int, bool) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return 0, false
+	}
+	for _, iface := range ifaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			var ip net.IP
+			switch v := a.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			parsed, ok := netip.AddrFromSlice(ip)
+			if ok && parsed.Unmap() == want && iface.MTU > 0 {
+				return iface.MTU, true
+			}
+		}
+	}
+	return 0, false
 }
