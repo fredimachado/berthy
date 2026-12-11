@@ -456,8 +456,8 @@ func TestAliasRefusesProjectOrConfigChangedAfterExpansion(t *testing.T) {
 	}
 }
 
-// The alias ends in --grep with no value. Lookup leaves "-- --project other" in the tail, and the read parser takes "--" as
-// the grep value, so --project other becomes a real selector. The read-side intent check must refuse that.
+// The alias ends in --grep with no value. Lookup leaves "-- --project other" in the tail, and the read parser refuses "--"
+// even in a flag's value position, so "--project other" is never parsed and neither agent is contacted.
 func TestAliasRefusesProjectChangedThroughReadGrepValue(t *testing.T) {
 	demo, demoReqs := aliasAgent(t)
 	other, otherReqs := aliasAgent(t)
@@ -471,6 +471,28 @@ func TestAliasRefusesProjectChangedThroughReadGrepValue(t *testing.T) {
 	t.Chdir(writeAliasDir(t, aliasManifest+"  peek: logs api --grep\n"))
 	var out, errs bytes.Buffer
 	code := Run([]string{"peek", "--config", cfg, "--", "--project", "other"}, &out, &errs)
+	if code != 2 || out.Len() != 0 || errs.String() != "usage: kedgr logs APP [flags]\n" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
+	}
+	if len(demoReqs()) != 0 || len(otherReqs()) != 0 {
+		t.Fatalf("requests reached an agent: demo %v other %v", demoReqs(), otherReqs())
+	}
+}
+
+// Alias validation skips "--project" as the value of "--role" (a deployment flag), while the read parser reads "--role" as
+// the value of "--server" and selects project "other". The read-side intent check must refuse that before any request.
+func TestAliasRefusesProjectChangedThroughReadServerFlag(t *testing.T) {
+	demo, demoReqs := aliasAgent(t)
+	other, otherReqs := aliasAgent(t)
+	cfg := filepath.Join(t.TempDir(), "both.json")
+	body := fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}},"other":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, demo.URL, other.URL)
+	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
+	t.Chdir(writeAliasDir(t, aliasManifest+"  peek: stats --server --role --project other\n"))
+	var out, errs bytes.Buffer
+	code := Run([]string{"peek", "-e", "dev", "--config", cfg}, &out, &errs)
 	if code == 0 || out.Len() != 0 || !strings.Contains(errs.String(), "alias peek targets a different project") {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
 	}

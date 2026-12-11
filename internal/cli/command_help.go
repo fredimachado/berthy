@@ -96,12 +96,22 @@ func (f readFlag) appliesTo(cmd string) bool {
 	return f.commands == nil || slices.Contains(f.commands, cmd)
 }
 
-func printReadHelp(out io.Writer, cmd string) {
-	usage := cmd + " [flags]"
+// readUsage is the usage line of a command the read parser serves, as its help prints it and as a usage mistake refuses with.
+// server keeps serverUsage for refusals so its full subcommand syntax stays pinned; printReadHelp prints server list help.
+func readUsage(cmd string) string {
 	switch cmd {
 	case "describe", "logs":
-		usage = cmd + " APP [flags]"
+		return "usage: kedgr " + cmd + " APP [flags]"
 	case "server":
+		return serverUsage
+	default:
+		return "usage: kedgr " + cmd + " [flags]"
+	}
+}
+
+func printReadHelp(out io.Writer, cmd string) {
+	usage := strings.TrimPrefix(readUsage(cmd), "usage: kedgr ")
+	if cmd == "server" {
 		usage = "server list [flags]"
 	}
 	var flags []string
