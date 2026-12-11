@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -472,7 +473,6 @@ func TestSetupResolvesTheHostFromTheEnvironmentManifest(t *testing.T) {
 		{name: "invalid", args: []string{"-e", "invalid"}, problem: "servers.pg.ssh", exit: 1},
 		{name: "multiple without agent", args: []string{"--manifest-dir", multi}, problem: "exactly one server sets agent: true in a cluster of several servers", exit: 1},
 		{name: "cluster agent", args: []string{"--manifest-dir", cluster, "--server", "pg"}, host: "ops@base", server: "pg"},
-		{name: "worker server refused", args: []string{"--manifest-dir", cluster, "--server", "db"}, problem: "setting up worker servers with kedgr setup is not available yet", exit: 1, exactErr: true},
 		{name: "named base", args: []string{"--manifest-dir", cluster, "--server", "pg"}, host: "ops@base", server: "pg"},
 		{name: "unknown name", args: []string{"--manifest-dir", cluster, "--server", "api1"}, problem: "has no server \"api1\": use one of db, pg"},
 		{name: "no servers named", args: []string{"-e", "cleared", "--server", "pg"}, problem: "lists no servers"},
@@ -507,6 +507,37 @@ func TestSetupResolvesTheHostFromTheEnvironmentManifest(t *testing.T) {
 			}
 		})
 	}
+	t.Run("worker server joins via node path", func(t *testing.T) {
+		pg := installedManagerBox(t, "ops@base", "172.31.250.10")
+		db := freshServerAt(t, "ops@db", "172.31.250.11")
+		order := withMultiSetupRunners(t, map[string]*setupServer{"ops@base": pg, "ops@db": db})
+		code, out, errout := runSetupCmd("--manifest-dir", cluster, "--server", "db", "--dry-run", "--json")
+		if code != 0 || errout != "" {
+			t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+		}
+		if len(*order) == 0 || (*order)[0] != "ops@db" {
+			t.Fatalf("run order = %v, want ops@db first", *order)
+		}
+		var report struct {
+			Server string             `json:"server"`
+			Steps  []setup.StepResult `json:"steps"`
+			OK     bool               `json:"ok"`
+		}
+		if err := json.Unmarshal([]byte(out), &report); err != nil {
+			t.Fatalf("decode report: %v\n%s", err, out)
+		}
+		if !report.OK || report.Server != "db" {
+			t.Fatalf("report = %+v", report)
+		}
+		var names []string
+		for _, st := range report.Steps {
+			names = append(names, st.Step)
+		}
+		want := []string{"connect", "check", "docker", "user", "binary", "cluster", "preflight", "placement", "swarm", "label", "rotate", "node", "verify"}
+		if !slices.Equal(names, want) {
+			t.Fatalf("worker steps = %v, want %v", names, want)
+		}
+	})
 }
 
 func TestSetupRefusesAnInvalidManifest(t *testing.T) {

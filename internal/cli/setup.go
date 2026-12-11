@@ -90,15 +90,15 @@ type setupTarget struct {
 	local           bool
 	defaultListenIP net.IP
 	labels          map[string]string
-	isNode          bool // a server other than the agent's in a declared multi-server cluster
+	isNode          bool // a server other than the agent's in a multi-server cluster
 	manager         bool
 	agentServer     string
 	agentHost       string
 	agentAddress    string
 }
 
-// clusterAgentServer returns the manifest key of the unique agent: true entry when the manifest declares a cluster of
-// two or more servers, or "" otherwise.
+// clusterAgentServer returns the manifest key of the agent: true entry in a multi-server cluster (two or more servers),
+// or "" otherwise.
 func clusterAgentServer(m *manifest.Manifest) string {
 	if m == nil || len(m.Servers) < 2 {
 		return ""
@@ -116,7 +116,7 @@ func clusterAgentServer(m *manifest.Manifest) string {
 }
 
 // setupTargets returns the ordered servers this setup invocation runs against: the agent's server first and then the
-// remaining servers in name order when the manifest declares a cluster and no target flag was given; otherwise one server.
+// remaining servers in name order in a multi-server cluster with no target flag; otherwise one server.
 func setupTargets(f setupFlags, m *manifest.Manifest) []setupTarget {
 	serverLabels := func(name string) map[string]string {
 		if m == nil || name == "" {
@@ -621,10 +621,6 @@ func parseSetupFlags(args []string, errout io.Writer, fset *flag.FlagSet, opts *
 		if err != nil {
 			return usage("%v", err)
 		}
-		if from.manifest != nil && len(from.manifest.Servers) >= 2 && !dest.Agent {
-			printRefusal(errout, workerSetupUnavailable, !f.asJSON)
-			return setupFlags{}, setupFrom{}, 1
-		}
 		f.host, f.agentServer = dest.SSH, name
 		if dest.Address != "" {
 			f.defaultListenIP = net.ParseIP(dest.Address)
@@ -689,9 +685,6 @@ func setupSettings(dir, env, project, network string, protected bool, m *manifes
 	return setupFrom{project: project, network: network, protected: protected}, nil
 }
 
-// workerSetupUnavailable refuses `kedgr setup --server NAME` when NAME is a worker entry of a multi-server cluster.
-const workerSetupUnavailable = "setting up worker servers with kedgr setup is not available yet"
-
 // setupDestination selects the server entry from the manifest's servers, and its key: the one named by --server, the only
 // server, or the agent: true entry in a cluster of several servers. m is nil when the directory has no manifest.
 func setupDestination(m *manifest.Manifest, env, name string, named bool) (string, manifest.Server, error) {
@@ -717,17 +710,7 @@ func setupDestination(m *manifest.Manifest, env, name string, named bool) (strin
 	case 1:
 		return names[0], servers[names[0]], nil
 	}
-	var agentName string
-	for _, n := range names {
-		if servers[n].Agent {
-			if agentName != "" {
-				agentName = ""
-				break
-			}
-			agentName = n
-		}
-	}
-	if agentName != "" {
+	if agentName := clusterAgentServer(m); agentName != "" {
 		return agentName, servers[agentName], nil
 	}
 	return "", manifest.Server{}, fmt.Errorf("servers: exactly one server sets agent: true in a cluster of several servers")
