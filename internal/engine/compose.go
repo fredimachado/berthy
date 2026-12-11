@@ -496,17 +496,49 @@ type VolumeInfo struct {
 }
 
 // InspectVolume returns the driver, options, labels and creation time of a named volume. Docker answers 404 for a volume it does not
-// hold.
+// hold. An incomplete response (missing or mismatched Name, missing Driver, or missing/malformed Options) fails closed.
 func (e *daemon) InspectVolume(ctx context.Context, name string) (VolumeInfo, error) {
 	p, err := pathID(name)
 	if err != nil {
 		return VolumeInfo{}, err
 	}
-	var v VolumeInfo
-	if err = e.jsonRequest(ctx, "GET", "/volumes/"+p, nil, nil, &v); err != nil {
+	var raw map[string]json.RawMessage
+	if err = e.jsonRequest(ctx, "GET", "/volumes/"+p, nil, nil, &raw); err != nil {
 		return VolumeInfo{}, err
 	}
-	return v, nil
+	return parseVolumeInfo(name, raw)
+}
+
+func parseVolumeInfo(wantName string, raw map[string]json.RawMessage) (VolumeInfo, error) {
+	errBad := errors.New("volume inspect unavailable")
+	var gotName, driver string
+	if nameRaw, ok := raw["Name"]; !ok || json.Unmarshal(nameRaw, &gotName) != nil || gotName != wantName {
+		return VolumeInfo{}, errBad
+	}
+	if driverRaw, ok := raw["Driver"]; !ok || json.Unmarshal(driverRaw, &driver) != nil || driver == "" {
+		return VolumeInfo{}, errBad
+	}
+	optsRaw, ok := raw["Options"]
+	if !ok {
+		return VolumeInfo{}, errBad
+	}
+	var opts map[string]string
+	if json.Unmarshal(optsRaw, &opts) != nil {
+		return VolumeInfo{}, errBad
+	}
+	var labels map[string]string
+	if labelsRaw, ok := raw["Labels"]; ok {
+		if json.Unmarshal(labelsRaw, &labels) != nil {
+			return VolumeInfo{}, errBad
+		}
+	}
+	var createdAt string
+	if createdRaw, ok := raw["CreatedAt"]; ok && string(bytes.TrimSpace(createdRaw)) != "null" {
+		if json.Unmarshal(createdRaw, &createdAt) != nil {
+			return VolumeInfo{}, errBad
+		}
+	}
+	return VolumeInfo{Driver: driver, Options: opts, Labels: labels, CreatedAt: createdAt}, nil
 }
 
 // VolumeExists reports whether Docker holds a volume with this name. Docker answers 404 for a volume it does not hold.

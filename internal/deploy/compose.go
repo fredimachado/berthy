@@ -615,16 +615,16 @@ func buildComposePlan(in composeInputs) ComposePlan {
 		}
 		plan.Services = append(plan.Services, ComposeService{Name: name, Action: "remove"})
 	}
-	declared := map[string]bool{}
+	volumeBlocked := map[string]bool{}
 	for _, key := range sortedKeys(in.Config.Volumes) {
 		v := in.Config.Volumes[key]
 		if v.external() {
 			continue
 		}
-		declared[v.Name] = true
 		// A bind device inside the Compose root is replaced by the next deploy. This applies to administrators and adoptions too.
 		if bindsInside(v.DriverOpts, in.Root) {
 			blockers = append(blockers, deviceBlocker(key))
+			volumeBlocked[v.Name] = true
 		}
 		action := "keep"
 		if !in.VolumeExists[v.Name] {
@@ -633,13 +633,14 @@ func buildComposePlan(in composeInputs) ComposePlan {
 			// Compose keeps the volume as it is, so the plan says keep; the deploy may not claim the file's configuration.
 			// This applies to administrators and adoptions too: only a new volume takes a new configuration.
 			blockers = append(blockers, composeVolumeBlocker(key))
+			volumeBlocked[v.Name] = true
 		}
 		plan.Volumes = append(plan.Volumes, ComposeVolume{Name: v.Name, Action: action})
 	}
 	// An existing project volume whose bind device lies inside the Compose root loses its data when replaceProjectDir runs,
-	// even if the incoming file switched to another volume or dropped the declaration.
+	// even if the incoming file switched to another volume, dropped the declaration, or declared it without bind options.
 	for _, name := range sortedKeys(in.ProjectVolumes) {
-		if declared[name] {
+		if volumeBlocked[name] {
 			continue
 		}
 		if bindsInside(in.ProjectVolumes[name].Options, in.Root) {
@@ -921,6 +922,8 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 			return engine.VolumeInfo{}, false, nil
 		case err != nil:
 			return engine.VolumeInfo{}, false, site.failure(err, errComposePlan)
+		case info.Driver == "":
+			return engine.VolumeInfo{}, false, errComposePlan
 		}
 		inspected[name] = info
 		return info, true, nil

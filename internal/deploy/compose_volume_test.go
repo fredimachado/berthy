@@ -516,6 +516,18 @@ func TestComposePlanRefusesUndeclaredExistingProjectBindVolume(t *testing.T) {
 			},
 			want: []string{deviceBlocker("data")},
 		},
+		{
+			name:     "declared plain volume with unsafe live bind and no hash label is blocked",
+			declared: map[string]composeConfigVolume{"data": {Name: "shop-test-db_data"}},
+			existing: map[string]engine.VolumeInfo{
+				"shop-test-db_data": {
+					Driver:  "local",
+					Options: map[string]string{"type": "none", "o": "bind", "device": root + "/shop-test-db/data"},
+					Labels:  map[string]string{"com.docker.compose.project": "shop-test-db"},
+				},
+			},
+			want: []string{want},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plan := buildComposePlan(composeInputs{
@@ -563,5 +575,11 @@ func TestComposePlanRefusesUndeclaredExistingProjectBindVolume(t *testing.T) {
 	docker.projectVolumes = []string{"-invalid"}
 	if _, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, composeReq("bad-name", composeFileOne, composeApp(false))); !errors.Is(err, errComposePlan) {
 		t.Fatalf("invalid volume name in inventory: err %v, want %v", err, errComposePlan)
+	}
+	// A listed volume whose inspect returns an empty VolumeInfo must fail closed instead of reading as "no bind options".
+	docker.projectVolumes = []string{"shop-test-db_data"}
+	docker.volumeInfo = map[string]engine.VolumeInfo{"shop-test-db_data": {}}
+	if _, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, composeReq("empty-inspect", composeFileOne, composeApp(false))); !errors.Is(err, errComposePlan) {
+		t.Fatalf("empty volume inspect: err %v, want %v", err, errComposePlan)
 	}
 }
