@@ -8,6 +8,8 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"kedgr/internal/api"
 	"kedgr/internal/engine"
@@ -16,13 +18,24 @@ import (
 
 type doctorServerHost struct {
 	nodeDaemon
+	infoDelay  time.Duration
+	portsDelay time.Duration
 }
 
 func (doctorServerHost) Version(context.Context) (engine.DaemonVersion, error) {
 	return engine.DaemonVersion{MinAPIVersion: "1.44", APIVersion: "1.47", Arch: "amd64"}, nil
 }
 
-func (doctorServerHost) Info(context.Context) (engine.DaemonInfo, error) {
+func (h doctorServerHost) Info(ctx context.Context) (engine.DaemonInfo, error) {
+	if h.infoDelay > 0 {
+		timer := time.NewTimer(h.infoDelay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return engine.DaemonInfo{}, ctx.Err()
+		case <-timer.C:
+		}
+	}
 	return engine.DaemonInfo{
 		DockerRootDir: "/var/lib/docker",
 		LoggingDriver: "json-file",
@@ -30,7 +43,16 @@ func (doctorServerHost) Info(context.Context) (engine.DaemonInfo, error) {
 	}, nil
 }
 
-func (doctorServerHost) PublishedPorts(context.Context) ([]engine.PublishedPort, error) {
+func (h doctorServerHost) PublishedPorts(ctx context.Context) ([]engine.PublishedPort, error) {
+	if h.portsDelay > 0 {
+		timer := time.NewTimer(h.portsDelay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
 	return nil, nil
 }
 
@@ -212,4 +234,71 @@ func TestDoctorServersCheckStates(t *testing.T) {
 			}
 		})
 	}
+}
+
+type ctxCheckingCluster struct {
+	serverCluster
+	sawDeadline bool
+	sawErr      error
+}
+
+func (c *ctxCheckingCluster) Nodes(ctx context.Context) ([]engine.Node, error) {
+	_, c.sawDeadline = ctx.Deadline()
+	c.sawErr = ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return c.serverCluster.Nodes(ctx)
+}
+
+func TestDoctorServersCheckUsesFreshBoundedContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		host := doctorServerHost{
+			nodeDaemon: nodeDaemon{node: "n1"},
+			infoDelay:  1 * time.Second,
+			portsDelay: 4500 * time.Millisecond,
+		}
+		hs, err := engine.HostsOf("pg", map[string]engine.Host{"pg": host})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cl := &ctxCheckingCluster{
+			serverCluster: serverCluster{
+				nodes: []engine.Node{{ID: "n1", Hostname: "pg", Role: "manager", State: "ready", ManagerReachability: "reachable"}},
+			},
+		}
+		e := engine.Assemble(cl, hs)
+		h := HandlerWithMetrics(monitoringConfig(""), e, nil)
+		w := serveRequest(t, h, http.MethodGet, "/v1/projects/demo/environments/lab/doctor", monitoringToken("a"))
+		if w.Code != http.StatusOK {
+			t.Fatalf("doctor: %d %s", w.Code, w.Body.String())
+		}
+		var report api.DoctorReport
+		if err := json.Unmarshal(w.Body.Bytes(), &report); err != nil {
+			t.Fatalf("decode doctor: %v", err)
+		}
+		var got *api.Check
+		for i := range report.Checks {
+			if report.Checks[i].Name == "servers" {
+				got = &report.Checks[i]
+				break
+			}
+		}
+		if got == nil {
+			t.Fatalf("servers check missing: %+v", report.Checks)
+		}
+		if !got.OK || got.Detail != "pg agent" {
+			t.Fatalf("servers check = %+v, want OK with detail 'pg agent' (ctx err=%v deadline=%v)", *got, cl.sawErr, cl.sawDeadline)
+		}
+		if !cl.sawDeadline {
+			t.Fatal("serversDoctorCheck ran without a bounded context deadline")
+		}
+		wantBudget := readTimeout +
+			max(doctorIngressTimeout+doctorComposeTimeout, credentialDoctorTimeout) +
+			doctorPeerTimeout + driftTimeout + doctorLogTimeout +
+			hostDoctorTimeout + 5*time.Second + doctorResponseMargin
+		if DoctorRequestTimeout < wantBudget {
+			t.Fatalf("DoctorRequestTimeout = %s, want >= %s to include servers check", DoctorRequestTimeout, wantBudget)
+		}
+	})
 }

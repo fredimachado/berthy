@@ -665,9 +665,11 @@ func (rt *routeRuntime) handleDoctor(call routeCall) {
 	}
 	checks = append(checks, hostDoctorChecks(r.Context(), e, c.Listen)...)
 	if swarmControl {
-		if check, ok := serversDoctorCheck(ctx, e); ok {
+		serversCtx, cancelServers := context.WithTimeout(r.Context(), doctorServersTimeout)
+		if check, ok := serversDoctorCheck(serversCtx, e); ok {
 			checks = append(checks, check)
 		}
+		cancelServers()
 	}
 	if c.clusterChecks != nil {
 		checks = append(checks, c.clusterChecks(r.Context())...)
