@@ -38,6 +38,7 @@ refuses a manifest with an unknown key.
 | Whether the manifest is valid | `kedgr config validate -e ENV` |
 | The merged manifest, and which file set each value | `kedgr config show -e ENV --origin` |
 | The CLI version | `kedgr version` |
+| Update only the CLI to the latest release | `kedgr update` (`--check` reports availability; `--version VERSION` chooses a release) |
 | Which environments this machine knows, and whether each token variable is set | `kedgr context list` |
 
 None of these needs an agent or a token. Run `kedgr docs <section>` before you
