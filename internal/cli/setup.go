@@ -214,12 +214,13 @@ func runSetupWithContext(ctx context.Context, args []string, out, errout io.Writ
 	var agentSession *setup.Session
 	var agentReport, lastReport setupReport
 	serverNames := make([]string, 0, len(targets))
+	multiServer := from.manifest != nil && len(from.manifest.Servers) >= 2
 	for _, target := range targets {
 		if target.server != "" {
 			serverNames = append(serverNames, target.server)
 		}
 		indent := ""
-		if !f.asJSON && target.server != "" {
+		if !f.asJSON && multiServer && target.server != "" {
 			fmt.Fprintln(out, terminalSafe(target.server))
 			indent = "  "
 		}
