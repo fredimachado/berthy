@@ -136,7 +136,7 @@ func TestRetainedDataRefusesRedeployAfterNodeLeaves(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []state.RetainedData{{App: "web", Server: "b", Kind: "image"}}
+		want := []state.RetainedData{{App: "web", Volume: "proj-test_data", Server: "b", Kind: "image"}}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("RetainedData = %+v, want %+v", got, want)
 		}
@@ -204,7 +204,7 @@ func TestRetainedDataRefusesRedeployAfterNodeLeaves(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []state.RetainedData{{App: "db", Server: "b", Kind: "compose"}}
+		want := []state.RetainedData{{App: "db", Volume: "shop-test-db_data", Server: "b", Kind: "compose", Project: "shop-test-db"}}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("RetainedData(db) = %+v, want %+v", got, want)
 		}
@@ -270,7 +270,7 @@ func TestRetainedDataSurvivesVolumeFreeRedeployAndRemoval(t *testing.T) {
 	if op := runRemoveReq(t, c, "c1-rm-keep", "web", false); op.State != "succeeded" {
 		t.Fatalf("remove keeping data: state=%s err=%q", op.State, op.Err)
 	}
-	want := []state.RetainedData{{App: "web", Server: "b", Kind: "image"}}
+	want := []state.RetainedData{{App: "web", Volume: "proj-test_data", Server: "b", Kind: "image"}}
 	if got, err := c.Store.RetainedData(ctx, "web"); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("RetainedData after keep = %+v, err=%v, want %+v", got, err, want)
 	}
@@ -341,7 +341,7 @@ func TestComposeRemoveWithoutVolumesWritesRetainedDataOnlyWhenVolumesExist(t *te
 		if op := runRemoveReq(t, c, "c9-rm-vols", "db", false); op.State != "succeeded" {
 			t.Fatalf("remove compose with volumes: state=%s err=%q", op.State, op.Err)
 		}
-		want := []state.RetainedData{{App: "db", Server: "b", Kind: "compose"}}
+		want := []state.RetainedData{{App: "db", Volume: "shop-test-db_data", Server: "b", Kind: "compose", Project: "shop-test-db"}}
 		if got, err := c.Store.RetainedData(ctx, "db"); err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("RetainedData(db) = %+v, err=%v, want %+v", got, err, want)
 		}
@@ -416,7 +416,7 @@ func TestComposeDownVolumesConfirmsVolumeAbsence(t *testing.T) {
 		if op := runRemoveReq(t, c, "c3-keep", "db", false); op.State != "succeeded" {
 			t.Fatalf("remove keeping volumes: state=%s err=%q", op.State, op.Err)
 		}
-		want := []state.RetainedData{{App: "db", Server: "b", Kind: "compose"}}
+		want := []state.RetainedData{{App: "db", Volume: "shop-test-db_data", Server: "b", Kind: "compose", Project: "shop-test-db"}}
 		if got, err := c.Store.RetainedData(ctx, "db"); err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("RetainedData = %+v, err=%v, want %+v", got, err, want)
 		}
@@ -469,9 +469,143 @@ func TestComposeDownVolumesConfirmsVolumeAbsence(t *testing.T) {
 		if op.State != "failed" {
 			t.Fatalf("remove --volumes when post-down inventory fails: state=%s err=%q, want failed", op.State, op.Err)
 		}
-		want := []state.RetainedData{{App: "db", Server: "b", Kind: "compose"}}
+		want := []state.RetainedData{{App: "db", Volume: "shop-test-db_data", Server: "b", Kind: "compose", Project: "shop-test-db"}}
 		if got, err := c.Store.RetainedData(ctx, "db"); err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("RetainedData after inventory error = %+v, err=%v, want %+v", got, err, want)
 		}
 	})
+}
+
+func TestRetainedDataK1SameAppNewVolumeOnSameServer(t *testing.T) {
+	ctx := context.Background()
+	c, _, hs := newRetainedCluster(t)
+	hs.volumes = map[string]map[string]string{
+		"b": {"proj-test_data": "yes", "proj-test_cache": "yes"},
+	}
+
+	// 1. Deploy web with data on b, remove without --volumes.
+	if st, opErr, planErr := deployPlaced(t, c, "k1-dep-1", placedManifest(onServer("b"), true, "data:/data")); planErr != nil || st != "succeeded" {
+		t.Fatalf("initial deploy: plan=%v state=%s err=%q", planErr, st, opErr)
+	}
+	if op := runRemoveReq(t, c, "k1-rm-1", "web", false); op.State != "succeeded" {
+		t.Fatalf("remove keeping data: state=%s err=%q", op.State, op.Err)
+	}
+
+	// 2. Redeploy web on b mounting only a different volume (cache). The retained row for data MUST survive.
+	if st, opErr, planErr := deployPlaced(t, c, "k1-dep-2", placedManifest(onServer("b"), true, "cache:/cache")); planErr != nil || st != "succeeded" {
+		t.Fatalf("redeploy with cache on b: plan=%v state=%s err=%q", planErr, st, opErr)
+	}
+	wantData := []state.RetainedData{{App: "web", Volume: "proj-test_data", Server: "b", Kind: "image"}}
+	if got, err := c.Store.RetainedData(ctx, "web"); err != nil || !reflect.DeepEqual(got, wantData) {
+		t.Fatalf("RetainedData after redeploying with different volume cache on b = %+v, err=%v, want %+v", got, err, wantData)
+	}
+
+	// 3. Remove the cache release with --volumes: cache is deleted, but data's retained row on b MUST survive.
+	if op := runRemoveReq(t, c, "k1-rm-2", "web", true); op.State != "succeeded" {
+		t.Fatalf("remove cache release --volumes: state=%s err=%q", op.State, op.Err)
+	}
+	if _, stillCache := hs.volumes["b"]["proj-test_cache"]; stillCache {
+		t.Fatal("cache volume was not deleted")
+	}
+	if got, err := c.Store.RetainedData(ctx, "web"); err != nil || !reflect.DeepEqual(got, wantData) {
+		t.Fatalf("RetainedData after removing cache release --volumes = %+v, err=%v, want %+v", got, err, wantData)
+	}
+
+	// 4. A subsequent remove --volumes cleans up the retained data volume on b and clears the row.
+	if op := runRemoveReq(t, c, "k1-rm-3", "web", true); op.State != "succeeded" {
+		t.Fatalf("cleanup retained data --volumes: state=%s err=%q", op.State, op.Err)
+	}
+	if _, stillData := hs.volumes["b"]["proj-test_data"]; stillData {
+		t.Fatal("retained data volume was not deleted on b")
+	}
+	if got, err := c.Store.RetainedData(ctx, "web"); err != nil || len(got) != 0 {
+		t.Fatalf("RetainedData after cleanup = %+v, err=%v, want empty", got, err)
+	}
+}
+
+func TestRetainedDataK2CleanupTargetsRetainedServerNotLatestHistory(t *testing.T) {
+	ctx := context.Background()
+	c, _, hs := newRetainedCluster(t)
+	hs.volumes = map[string]map[string]string{"b": {"proj-test_data": "yes"}}
+
+	// 1. Deploy web with data on b, remove keeping data, redeploy volume-free on a, then remove again.
+	if st, opErr, planErr := deployPlaced(t, c, "k2-dep-1", placedManifest(onServer("b"), true, "data:/data")); planErr != nil || st != "succeeded" {
+		t.Fatalf("initial deploy: plan=%v state=%s err=%q", planErr, st, opErr)
+	}
+	if op := runRemoveReq(t, c, "k2-rm-1", "web", false); op.State != "succeeded" {
+		t.Fatalf("remove keeping data: state=%s err=%q", op.State, op.Err)
+	}
+	if st, opErr, planErr := deployPlaced(t, c, "k2-dep-2", placedManifest(onServer("a"), true)); planErr != nil || st != "succeeded" {
+		t.Fatalf("volume-free redeploy on a: plan=%v state=%s err=%q", planErr, st, opErr)
+	}
+	if op := runRemoveReq(t, c, "k2-rm-2", "web", false); op.State != "succeeded" {
+		t.Fatalf("remove volume-free release: state=%s err=%q", op.State, op.Err)
+	}
+
+	// 2. When b is unreachable, remove --volumes must fail with a refusal naming the remaining volume and b.
+	hs.faults["b"] = &engine.ServerError{Server: "b", Fault: engine.ServerUnreachable}
+	op := runRemoveReq(t, c, "k2-rm-down", "web", true)
+	if op.State != "failed" || !strings.Contains(op.Err, "proj-test_data") || !strings.Contains(op.Err, "b") {
+		t.Fatalf("remove --volumes with unreachable b: state=%s err=%q, want failed naming proj-test_data and b", op.State, op.Err)
+	}
+	if got, err := c.Store.RetainedData(ctx, "web"); err != nil || len(got) != 1 {
+		t.Fatalf("RetainedData after failed cleanup = %+v, err=%v, want 1 row", got, err)
+	}
+
+	// 3. When b is reachable again, remove --volumes deletes proj-test_data on b and clears retained_data.
+	delete(hs.faults, "b")
+	if op := runRemoveReq(t, c, "k2-rm-ok", "web", true); op.State != "succeeded" {
+		t.Fatalf("remove --volumes with b reachable: state=%s err=%q", op.State, op.Err)
+	}
+	if _, stillData := hs.volumes["b"]["proj-test_data"]; stillData {
+		t.Fatal("remove --volumes did not delete proj-test_data on b")
+	}
+	if got, err := c.Store.RetainedData(ctx, "web"); err != nil || len(got) != 0 {
+		t.Fatalf("RetainedData after cleanup = %+v, err=%v, want empty", got, err)
+	}
+}
+
+func TestRetainedData521RenamedAppReusingVolumeKeyRefused(t *testing.T) {
+	ctx := context.Background()
+	c, e, hs := newRetainedCluster(t)
+	hs.volumes = map[string]map[string]string{"b": {"proj-test_data": "yes"}}
+
+	namedManifest := func(app string, p *manifest.Placement, vols ...string) manifest.Manifest {
+		m := placedManifest(p, true, vols...)
+		m.Apps[app] = m.Apps["web"]
+		delete(m.Apps, "web")
+		return m
+	}
+
+	// 1. Deploy app "db" on b mounting data:/data, then remove without --volumes.
+	mDB := namedManifest("db", onServer("b"), "data:/data")
+	req := Request{DeployRequest: api.DeployRequest{RequestID: "521-dep-db", App: "db", Version: "sha256:" + strings.Repeat("b", 64), Manifest: mDB}}
+	if got := runBound(t, c.Store, c, req); got.State != "succeeded" {
+		t.Fatalf("deploy db: state=%s err=%q", got.State, got.Err)
+	}
+	if rm := runRemoveReq(t, c, "521-rm-db", "db", false); rm.State != "succeeded" {
+		t.Fatalf("remove db: state=%s err=%q", rm.State, rm.Err)
+	}
+
+	// 2. Server b leaves Swarm by hand.
+	savedNodes := append([]engine.Node(nil), e.nodes...)
+	e.nodes = []engine.Node{savedNodes[0], savedNodes[2], savedNodes[3]} // a, c, d
+
+	// 3. Renamed app "database" mounting the same volume key "data" on d MUST be refused.
+	mDatabaseD := namedManifest("database", onServer("d"), "data:/data")
+	const wantMoveD = "app database keeps its data on server b; moving it to d is not supported. Back up its volumes, remove the app with its volumes, then deploy it on d and restore"
+	if err := c.checkPlacement(ctx, mDatabaseD, []string{"database"}, true); err == nil || err.Error() != wantMoveD {
+		t.Fatalf("checkPlacement(database on d) = %v, want %q", err, wantMoveD)
+	}
+
+	// 4. Restore b: deploying renamed app "database" on b succeeds and clears the retained row for proj-test_data on b.
+	e.nodes = savedNodes
+	mDatabaseB := namedManifest("database", onServer("b"), "data:/data")
+	reqB := Request{DeployRequest: api.DeployRequest{RequestID: "521-dep-database-b", App: "database", Version: "sha256:" + strings.Repeat("c", 64), Manifest: mDatabaseB}}
+	if got := runBound(t, c.Store, c, reqB); got.State != "succeeded" {
+		t.Fatalf("deploy database on b: state=%s err=%q", got.State, got.Err)
+	}
+	if got, err := c.Store.RetainedData(ctx, ""); err != nil || len(got) != 0 {
+		t.Fatalf("RetainedData after renamed deploy on b = %+v, err=%v, want empty", got, err)
+	}
 }

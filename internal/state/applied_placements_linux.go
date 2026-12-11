@@ -70,14 +70,14 @@ func AppliedPlacements(ctx context.Context, stateDir string, id scope.ID) (Appli
 		if err != nil || !hasRetained {
 			return err
 		}
-		rrows, err := tx.QueryContext(ctx, `SELECT app, server, kind FROM retained_data WHERE environment = ? ORDER BY app, server, kind`, id.Environment)
+		rrows, err := tx.QueryContext(ctx, `SELECT app, volume, server, kind, project FROM retained_data WHERE environment = ? ORDER BY app, volume, server`, id.Environment)
 		if err != nil {
 			return err
 		}
 		defer rrows.Close()
 		for rrows.Next() {
 			var r RetainedData
-			if err := rrows.Scan(&r.App, &r.Server, &r.Kind); err != nil {
+			if err := rrows.Scan(&r.App, &r.Volume, &r.Server, &r.Kind, &r.Project); err != nil {
 				return err
 			}
 			reply.Retained = append(reply.Retained, r)

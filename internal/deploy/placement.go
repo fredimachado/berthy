@@ -227,16 +227,6 @@ func (c *Controller) checkPlacementIn(ctx context.Context, pc placementView, m m
 				roles = append(roles, role)
 			}
 			sort.Strings(roles)
-			dataServers := map[string]bool{}
-			for _, role := range roles {
-				if len(m.RoleVolumes(app, role)) > 0 {
-					if s, pinned := m.RoleWhere(app, role).(manifest.OnServer); pinned {
-						dataServers[s.Server] = true
-					} else {
-						dataServers[pc.agent] = true
-					}
-				}
-			}
 			for _, role := range roles {
 				if !placementName.MatchString(role) {
 					return errPlacementCheck
@@ -245,7 +235,7 @@ func (c *Controller) checkPlacementIn(ctx context.Context, pc placementView, m m
 					return err
 				}
 				for _, v := range m.RoleVolumes(app, role) {
-					if err := c.volumeStays(ctx, pc, app, m.VolumeName(c.Environment, v), m.RoleWhere(app, role), dataServers); err != nil {
+					if err := c.volumeStays(ctx, pc, app, m.VolumeName(c.Environment, v), m.RoleWhere(app, role)); err != nil {
 						return err
 					}
 				}
@@ -359,7 +349,7 @@ func (c *Controller) dataStays(ctx context.Context, m manifest.Manifest, app str
 			return err
 		}
 		for _, v := range volumes {
-			if err := c.volumeStays(ctx, pc, app, m.VolumeName(c.Environment, v), where, nil); err != nil {
+			if err := c.volumeStays(ctx, pc, app, m.VolumeName(c.Environment, v), where); err != nil {
 				return err
 			}
 		}
@@ -422,14 +412,13 @@ func refuseMove(app, from, to string) error {
 	return Refusal("app " + app + " keeps its data on server " + from + "; moving it to " + to + " is not supported. Back up its volumes, remove the app with its volumes, then deploy it on " + to + " and restore")
 }
 
-// retainedDataStays refuses placing app's data away from any server recorded in retained_data, whether or not that
-// server is still a Swarm member. allowedServers holds the servers covered by other volume-bearing roles of the same
-// image app in the proposed manifest.
-func (c *Controller) retainedDataStays(ctx context.Context, pc placementView, app string, where manifest.Where, allowedServers map[string]bool) error {
+// retainedVolumeStays refuses placing Docker volume name away from any server recorded in retained_data for that
+// volume across every app in the environment, whether or not that server is still a Swarm member.
+func (c *Controller) retainedVolumeStays(ctx context.Context, pc placementView, app, volume string, where manifest.Where) error {
 	if c.Store == nil {
 		return nil
 	}
-	retained, err := c.Store.RetainedData(ctx, app)
+	retained, err := c.Store.RetainedDataByVolume(ctx, volume)
 	if err != nil {
 		return placementFailure{err}
 	}
@@ -441,15 +430,47 @@ func (c *Controller) retainedDataStays(ctx context.Context, pc placementView, ap
 		to = s.Server
 	}
 	for _, r := range retained {
-		if r.Server != to && !allowedServers[r.Server] {
+		if r.Server != to {
 			return refuseMove(app, r.Server, to)
 		}
 	}
 	return nil
 }
 
-// accountedRetainedData returns the retained_data rows whose server and kind were checked by the deploy's data-move
-// rules for app in m. An image release that mounts no volumes returns nil so Finish preserves any prior retained_data.
+// retainedComposeStays refuses placing Compose project away from any server holding retained Compose volumes for that
+// project (across all apps) or for app, whether or not that server is still a Swarm member.
+func (c *Controller) retainedComposeStays(ctx context.Context, pc placementView, app, project string, where manifest.Where) error {
+	if c.Store == nil {
+		return nil
+	}
+	byProj, err := c.Store.RetainedDataByProject(ctx, project)
+	if err != nil {
+		return placementFailure{err}
+	}
+	byApp, err := c.Store.RetainedData(ctx, app)
+	if err != nil {
+		return placementFailure{err}
+	}
+	to := pc.agent
+	if s, pinned := where.(manifest.OnServer); pinned {
+		to = s.Server
+	}
+	for _, r := range byProj {
+		if r.Server != to {
+			return refuseMove(app, r.Server, to)
+		}
+	}
+	for _, r := range byApp {
+		if r.Kind == "compose" && r.Server != to {
+			return refuseMove(app, r.Server, to)
+		}
+	}
+	return nil
+}
+
+// accountedRetainedData returns the exact retained_data entries checked by the deploy's data-move rules for app in m:
+// each exact (Docker volume, server) mounted by an image release, or the (Compose project, server) of a Compose release.
+// An image release that mounts no volumes returns nil so Finish preserves any prior retained_data.
 func (c *Controller) accountedRetainedData(m manifest.Manifest, app string) []state.RetainedData {
 	a, ok := m.Apps[app]
 	if !ok {
@@ -468,34 +489,46 @@ func (c *Controller) accountedRetainedData(m manifest.Manifest, app string) []st
 	switch a.Kind {
 	case "compose":
 		if srv := resolve(m.RoleWhere(app, "")); srv != "" {
-			return []state.RetainedData{{App: app, Server: srv, Kind: "compose"}}
+			return []state.RetainedData{{App: app, Server: srv, Kind: "compose", Project: m.ComposeProject(c.Environment, app)}}
 		}
 	case "image":
-		servers := map[string]bool{}
-		for role := range a.Roles {
-			if len(m.RoleVolumes(app, role)) > 0 {
-				if srv := resolve(m.RoleWhere(app, role)); srv != "" {
-					servers[srv] = true
+		type key struct{ volume, server string }
+		seen := map[key]bool{}
+		var out []state.RetainedData
+		for _, role := range sortedKeys(a.Roles) {
+			srv := resolve(m.RoleWhere(app, role))
+			if srv == "" {
+				continue
+			}
+			for _, v := range m.RoleVolumes(app, role) {
+				volName := m.VolumeName(c.Environment, v)
+				k := key{volName, srv}
+				if seen[k] {
+					continue
 				}
+				seen[k] = true
+				out = append(out, state.RetainedData{App: app, Volume: volName, Server: srv, Kind: "image"})
 			}
 		}
-		out := make([]state.RetainedData, 0, len(servers))
-		for _, srv := range sortedKeys(servers) {
-			out = append(out, state.RetainedData{App: app, Server: srv, Kind: "image"})
-		}
+		slices.SortFunc(out, func(a, b state.RetainedData) int {
+			if a.Volume != b.Volume {
+				return strings.Compare(a.Volume, b.Volume)
+			}
+			return strings.Compare(a.Server, b.Server)
+		})
 		return out
 	}
 	return nil
 }
 
 // volumeStays refuses a role whose volume, by its Docker name, is on another server than the one its placement names, in
-// a cluster of several nodes, or whose app has retained_data recorded on another server (even if that server has left
-// the cluster). Every server is asked, because absence needs a complete answer: a listed node with no server
+// a cluster of several nodes, or has retained_data recorded on another server across any app (even if that server has
+// left the cluster). Every server is asked, because absence needs a complete answer: a listed node with no server
 // name fails the check, and a server that cannot answer refuses with its ServerError text. A server's node refuses an unlabelled volume with its scope fault. On the proposed
 // server that volume is never mounted; on another one it may be this role's data from before placement, so the deploy is
 // refused and the volume is never treated as absent.
-func (c *Controller) volumeStays(ctx context.Context, pc placementView, app, name string, where manifest.Where, allowedServers map[string]bool) error {
-	if err := c.retainedDataStays(ctx, pc, app, where, allowedServers); err != nil {
+func (c *Controller) volumeStays(ctx context.Context, pc placementView, app, name string, where manifest.Where) error {
+	if err := c.retainedVolumeStays(ctx, pc, app, name, where); err != nil {
 		return err
 	}
 	to, pinned := where.(manifest.OnServer)
@@ -574,7 +607,8 @@ func (c *Controller) composeDataStays(ctx context.Context, pc placementView, m m
 		}
 		return nil
 	}
-	if err := c.retainedDataStays(ctx, pc, app, where, nil); err != nil {
+	project := m.ComposeProject(c.Environment, app)
+	if err := c.retainedComposeStays(ctx, pc, app, project, where); err != nil {
 		return err
 	}
 	if len(pc.nodes) < 2 {
@@ -589,7 +623,6 @@ func (c *Controller) composeDataStays(ctx context.Context, pc placementView, m m
 			return errPlacementCheck
 		}
 	}
-	project := m.ComposeProject(c.Environment, app)
 	for _, s := range pc.servers() {
 		if s == to {
 			continue

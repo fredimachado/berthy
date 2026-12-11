@@ -8,14 +8,26 @@ import (
 	"fmt"
 	"kedgr/internal/api"
 	"os"
+	"regexp"
 	"slices"
 	"sort"
 	"time"
 
+	"kedgr/internal/dockername"
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
 	"kedgr/internal/state"
 )
+
+// retainedVolumeMessage is the public refusal text when retained-volume cleanup cannot reach a recorded server.
+var retainedVolumeMessage = regexp.MustCompile(`^retained volume [a-zA-Z0-9][a-zA-Z0-9_.-]{0,127} remains on server [A-Za-z0-9][A-Za-z0-9._-]{0,252} and could not be reached$`)
+
+func refuseRetainedVolume(volume, server string) error {
+	if !dockername.Valid(volume) || !resolvedServer.MatchString(server) {
+		return errRemoveVolume
+	}
+	return Refusal("retained volume " + volume + " remains on server " + server + " and could not be reached")
+}
 
 type RemovePlan = api.RemovePlan
 
@@ -89,19 +101,28 @@ func projectNetworks(ctx context.Context, host Host, project string) ([]state.Cl
 	return claims, true, nil
 }
 
+type retainedComposeTarget struct {
+	site    composeSite
+	project string
+	volumes []string
+	rows    []state.RetainedData
+}
+
 // removal is everything a removal needs to know, read once: the plan, and what the run acts on.
 type removal struct {
-	plan           RemovePlan
-	gone           bool // the app has no applied release and was deployed once, so it is already removed
-	retainedOnly   bool // the app is already removed (gone), has retained_data, and req.Volumes is set
-	app            manifest.App
-	m              manifest.Manifest
-	live           []liveBinding     // image apps: the bound services that still exist
-	volumeHosts    map[string]Host   // image apps: Host resolved via volumeHost for each existing declared volume
-	volumeServers  map[string]string // image apps: server name resolved via volumeHost for each existing declared volume
-	checkedServers map[string]bool   // image apps: servers whose declared volumes were checked by existingVolumesFor
-	routes         []state.IngressRoute
-	site           composeSite // Compose apps: the server the project runs on
+	plan            RemovePlan
+	gone            bool // the app has no applied release and was deployed once, so it is already removed
+	retainedOnly    bool // the app is already removed (gone), has retained_data, and req.Volumes is set
+	app             manifest.App
+	m               manifest.Manifest
+	live            []liveBinding           // image apps: the bound services that still exist
+	volumeHosts     map[string]Host         // image apps: Host resolved via volumeHost for each existing volume
+	volumeServers   map[string]string       // image apps: server name resolved for each existing volume
+	absentVolumes   []state.RetainedData    // volumes already confirmed absent on their server
+	retainedImage   []state.RetainedData    // retainedOnly: existing image retained_data rows to delete
+	retainedCompose []retainedComposeTarget // retainedOnly: compose project targets built directly from retained_data
+	routes          []state.IngressRoute
+	site            composeSite // Compose apps: the server the project runs on
 }
 
 type liveBinding struct {
@@ -162,26 +183,8 @@ func (c *Controller) removalFor(ctx context.Context, actor Actor, req Request) (
 			return r, nil
 		}
 		r.retainedOnly = true
-		switch r.app.Kind {
-		case "image":
-			r.plan.Kind = "image"
-			if c.engine() == nil {
-				return nil, errDockerUnavailable
-			}
-			volumes, volumeHosts, volumeServers, checkedServers, err := c.existingVolumesFor(ctx, r.m, r.app)
-			if err != nil {
-				return nil, err
-			}
-			r.volumeHosts = volumeHosts
-			r.volumeServers = volumeServers
-			r.checkedServers = checkedServers
-			r.plan.Volumes = volumes
-		case "compose":
-			if err := c.removalCompose(ctx, actor, req, r); err != nil {
-				return nil, err
-			}
-		default:
-			return nil, errRemovePreflight
+		if err := c.planRetainedCleanup(ctx, r, retained); err != nil {
+			return nil, err
 		}
 		r.plan.Blockers = slices.Compact(r.plan.Blockers)
 		return r, nil
@@ -243,13 +246,13 @@ func (c *Controller) removalImage(ctx context.Context, req Request, r *removal) 
 		r.live = append(r.live, liveBinding{b: b, live: live})
 		r.plan.Services = append(r.plan.Services, b.Name)
 	}
-	volumes, volumeHosts, volumeServers, checkedServers, err := c.existingVolumesFor(ctx, r.m, r.app)
+	volumes, volumeHosts, volumeServers, absent, err := c.existingVolumesFor(ctx, req.App, r.m, r.app)
 	if err != nil {
 		return err
 	}
 	r.volumeHosts = volumeHosts
 	r.volumeServers = volumeServers
-	r.checkedServers = checkedServers
+	r.absentVolumes = absent
 	if req.Volumes {
 		r.plan.Volumes = volumes
 	} else {
@@ -385,27 +388,126 @@ func declaredVolumeEntries(app manifest.App, name func(string) string) []declare
 	return out
 }
 
-// existingVolumesFor resolves each declared volume of app through volumeHost using the applied manifest m, keeps those
-// that exist on their resolved Host (or all of them when the Host cannot report existence), and returns the same Host
-// and server maps so deletion targets the exact daemon that inventoried each volume and retained_data records its server.
-func (c *Controller) existingVolumesFor(ctx context.Context, m manifest.Manifest, app manifest.App) ([]string, map[string]Host, map[string]string, map[string]bool, error) {
-	entries := declaredVolumeEntries(app, func(v string) string { return m.VolumeName(c.Environment, v) })
-	var out []string
-	hosts := make(map[string]Host, len(entries))
-	servers := make(map[string]string, len(entries))
-	checked := make(map[string]bool, len(entries))
-	recordChecked := func(srv string) {
-		if srv == "" && c.hosts() != nil {
-			srv = c.hosts().AgentServer()
+// planRetainedCleanup builds cleanup targets directly from the app's retained_data rows rather than history[0].
+// If a retained server or volume inventory cannot be reached, it returns a refusal naming the remaining volume and server.
+func (c *Controller) planRetainedCleanup(ctx context.Context, r *removal, retained []state.RetainedData) error {
+	r.volumeHosts = map[string]Host{}
+	r.volumeServers = map[string]string{}
+	resolveHost := func(row state.RetainedData) (Host, bool, error) {
+		if c.hosts() == nil {
+			if c.engine() == nil {
+				return nil, false, refuseRetainedVolume(row.Volume, row.Server)
+			}
+			return c.agentHostOr(), false, nil
 		}
-		if srv != "" {
-			checked[srv] = true
+		h, err := c.hosts().Host(ctx, row.Server)
+		if err != nil {
+			return nil, false, refuseRetainedVolume(row.Volume, row.Server)
+		}
+		return h, row.Server != c.hosts().AgentServer(), nil
+	}
+
+	type composeKey struct{ project, server string }
+	composeGroups := map[composeKey][]state.RetainedData{}
+	var composeOrder []composeKey
+	hasImage := false
+	for _, row := range retained {
+		switch row.Kind {
+		case "image":
+			hasImage = true
+			host, _, err := resolveHost(row)
+			if err != nil {
+				return err
+			}
+			ve, ok := host.(interface {
+				VolumeExists(context.Context, string) (bool, error)
+			})
+			if !ok {
+				r.plan.Volumes = append(r.plan.Volumes, row.Volume)
+				r.volumeHosts[row.Volume] = host
+				r.volumeServers[row.Volume] = row.Server
+				r.retainedImage = append(r.retainedImage, row)
+				continue
+			}
+			found, err := ve.VolumeExists(ctx, row.Volume)
+			if err != nil {
+				return refuseRetainedVolume(row.Volume, row.Server)
+			}
+			if found {
+				r.plan.Volumes = append(r.plan.Volumes, row.Volume)
+				r.volumeHosts[row.Volume] = host
+				r.volumeServers[row.Volume] = row.Server
+				r.retainedImage = append(r.retainedImage, row)
+			} else {
+				r.absentVolumes = append(r.absentVolumes, row)
+			}
+		case "compose":
+			k := composeKey{project: row.Project, server: row.Server}
+			if _, exists := composeGroups[k]; !exists {
+				composeOrder = append(composeOrder, k)
+			}
+			composeGroups[k] = append(composeGroups[k], row)
 		}
 	}
+	for _, k := range composeOrder {
+		rows := composeGroups[k]
+		if err := c.composeReady(); err != nil {
+			return err
+		}
+		host, remote, err := resolveHost(rows[0])
+		if err != nil {
+			return err
+		}
+		if _, ok := host.(composeEngine); !ok {
+			return refuseRetainedVolume(rows[0].Volume, rows[0].Server)
+		}
+		pe, ok := host.(projectVolumeEngine)
+		if !ok {
+			return refuseRetainedVolume(rows[0].Volume, rows[0].Server)
+		}
+		vols, err := pe.ProjectVolumes(ctx, k.project)
+		if err != nil {
+			return refuseRetainedVolume(rows[0].Volume, rows[0].Server)
+		}
+		site, err := c.composeSiteOnHost(k.project, k.server, host, remote)
+		if err != nil {
+			return err
+		}
+		r.plan.Volumes = append(r.plan.Volumes, vols...)
+		r.retainedCompose = append(r.retainedCompose, retainedComposeTarget{
+			site:    site,
+			project: k.project,
+			volumes: vols,
+			rows:    rows,
+		})
+	}
+	sort.Strings(r.plan.Volumes)
+	if hasImage {
+		r.plan.Kind = "image"
+	} else if len(r.retainedCompose) > 0 {
+		r.plan.Kind = "compose"
+		r.plan.Project = r.retainedCompose[0].project
+	}
+	return nil
+}
+
+// existingVolumesFor resolves each declared volume of app through volumeHost using the applied manifest m, keeps those
+// that exist on their resolved Host (or all of them when the Host cannot report existence), and returns the same Host
+// and server maps plus any declared volumes already confirmed absent on their server.
+func (c *Controller) existingVolumesFor(ctx context.Context, appName string, m manifest.Manifest, app manifest.App) ([]string, map[string]Host, map[string]string, []state.RetainedData, error) {
+	entries := declaredVolumeEntries(app, func(v string) string { return m.VolumeName(c.Environment, v) })
+	var out []string
+	var absent []state.RetainedData
+	hosts := make(map[string]Host, len(entries))
+	servers := make(map[string]string, len(entries))
 	for _, entry := range entries {
 		host, server, err := c.volumeHost(ctx, m, entry.key)
 		if err != nil {
 			return nil, nil, nil, nil, err
+		}
+		srv := server
+		if srv == "" && c.hosts() != nil {
+			srv = c.hosts().AgentServer()
 		}
 		ve, ok := host.(interface {
 			VolumeExists(context.Context, string) (bool, error)
@@ -414,21 +516,21 @@ func (c *Controller) existingVolumesFor(ctx context.Context, m manifest.Manifest
 			out = append(out, entry.name)
 			hosts[entry.name] = host
 			servers[entry.name] = server
-			recordChecked(server)
 			continue
 		}
 		found, err := ve.VolumeExists(ctx, entry.name)
 		if err != nil {
 			return nil, nil, nil, nil, errors.New("volume inventory unavailable")
 		}
-		recordChecked(server)
 		if found {
 			out = append(out, entry.name)
 			hosts[entry.name] = host
 			servers[entry.name] = server
+		} else if srv != "" {
+			absent = append(absent, state.RetainedData{App: appName, Volume: entry.name, Server: srv, Kind: "image"})
 		}
 	}
-	return out, hosts, servers, checked, nil
+	return out, hosts, servers, absent, nil
 }
 
 // existingVolumes keeps the named volumes Docker holds. An engine that cannot say keeps them all.
@@ -604,28 +706,27 @@ func (c *Controller) removeApp(ctx context.Context, opID string, req Request, r 
 			return removeFailure(err, errRemoveService)
 		}
 		if req.Volumes {
-			keptServers := map[string]bool{}
+			cleared = append(cleared, r.absentVolumes...)
 			for i, name := range r.plan.Volumes {
 				removed, err := c.removeVolumeOn(ctx, volumeHosts[i], name, step)
 				if err != nil {
 					return removeFailure(err, errRemoveVolume)
 				}
-				if !removed {
-					if srv := serverForVolume(name); srv != "" {
-						keptServers[srv] = true
-						kept = append(kept, state.RetainedData{App: req.App, Server: srv, Kind: "image"})
-					}
+				srv := serverForVolume(name)
+				if srv == "" {
+					continue
 				}
-			}
-			for _, srv := range sortedKeys(r.checkedServers) {
-				if !keptServers[srv] {
-					cleared = append(cleared, state.RetainedData{App: req.App, Server: srv, Kind: "image"})
+				row := state.RetainedData{App: req.App, Volume: name, Server: srv, Kind: "image"}
+				if removed {
+					cleared = append(cleared, row)
+				} else {
+					kept = append(kept, row)
 				}
 			}
 		} else {
 			for _, name := range r.plan.KeptVolumes {
 				if srv := serverForVolume(name); srv != "" {
-					kept = append(kept, state.RetainedData{App: req.App, Server: srv, Kind: "image"})
+					kept = append(kept, state.RetainedData{App: req.App, Volume: name, Server: srv, Kind: "image"})
 				}
 			}
 		}
@@ -648,19 +749,17 @@ func (c *Controller) removeApp(ctx context.Context, opID string, req Request, r 
 		}
 		if req.Volumes {
 			if srv != "" {
-				cleared = append(cleared, state.RetainedData{App: req.App, Server: srv, Kind: "compose"})
+				cleared = append(cleared, state.RetainedData{App: req.App, Server: srv, Kind: "compose", Project: r.plan.Project})
 			}
-		} else {
-			keepCompose := true
-			if pe, ok := r.site.host.(projectVolumeEngine); ok {
-				remaining, err := pe.ProjectVolumes(ctx, r.plan.Project)
-				if err != nil {
-					return removeFailure(r.site.failure(err, errRemoveCompose), errRemoveCompose)
+		} else if pe, ok := r.site.host.(projectVolumeEngine); ok {
+			remaining, err := pe.ProjectVolumes(ctx, r.plan.Project)
+			if err != nil {
+				return removeFailure(r.site.failure(err, errRemoveCompose), errRemoveCompose)
+			}
+			if srv != "" {
+				for _, vol := range remaining {
+					kept = append(kept, state.RetainedData{App: req.App, Volume: vol, Server: srv, Kind: "compose", Project: r.plan.Project})
 				}
-				keepCompose = len(remaining) > 0
-			}
-			if keepCompose && srv != "" {
-				kept = append(kept, state.RetainedData{App: req.App, Server: srv, Kind: "compose"})
 			}
 		}
 	}
@@ -715,72 +814,49 @@ func (c *Controller) removeApp(ctx context.Context, opID string, req Request, r 
 	return state.Outcome{State: "succeeded"}
 }
 
-// removeRetainedVolumes deletes the kept volumes of an app that was already removed without --volumes, and clears its
-// retained_data rows once volume removal is confirmed.
+// removeRetainedVolumes deletes the kept volumes built directly from retained_data for an already-removed app, and
+// clears each row only once that volume's removal is confirmed on its recorded server.
 func (c *Controller) removeRetainedVolumes(ctx context.Context, opID string, req Request, r *removal, step func(string), journal *int) state.Outcome {
 	var kept, cleared []state.RetainedData
-	serverForVolume := func(name string) string {
-		if srv := r.volumeServers[name]; srv != "" {
-			return srv
+	cleared = append(cleared, r.absentVolumes...)
+	var imageClaims []state.Claim
+	for _, row := range r.absentVolumes {
+		if row.Kind == "image" {
+			imageClaims = append(imageClaims, state.Claim{Kind: state.ClaimVolume, Name: row.Volume})
 		}
-		if c.hosts() != nil {
-			return c.hosts().AgentServer()
-		}
-		return ""
 	}
-	switch r.plan.Kind {
-	case "image":
-		volumeHosts := make([]Host, len(r.plan.Volumes))
-		for i, name := range r.plan.Volumes {
-			host := r.volumeHosts[name]
-			if host == nil {
-				return removeFailure(errRemoveVolume, errRemoveVolume)
-			}
-			volumeHosts[i] = host
+	for _, row := range r.retainedImage {
+		host := r.volumeHosts[row.Volume]
+		if host == nil {
+			return removeFailure(refuseRetainedVolume(row.Volume, row.Server), errRemoveVolume)
 		}
-		keptServers := map[string]bool{}
-		for i, name := range r.plan.Volumes {
-			removed, err := c.removeVolumeOn(ctx, volumeHosts[i], name, step)
-			if err != nil {
-				return removeFailure(err, errRemoveVolume)
-			}
-			if !removed {
-				if srv := serverForVolume(name); srv != "" {
-					keptServers[srv] = true
-					kept = append(kept, state.RetainedData{App: req.App, Server: srv, Kind: "image"})
-				}
-			}
+		removed, err := c.removeVolumeOn(ctx, host, row.Volume, step)
+		if err != nil {
+			return removeFailure(err, errRemoveVolume)
 		}
-		for _, srv := range sortedKeys(r.checkedServers) {
-			if !keptServers[srv] {
-				cleared = append(cleared, state.RetainedData{App: req.App, Server: srv, Kind: "image"})
-			}
+		if removed {
+			cleared = append(cleared, row)
+			imageClaims = append(imageClaims, state.Claim{Kind: state.ClaimVolume, Name: row.Volume})
+		} else {
+			kept = append(kept, row)
 		}
-		declared := declaredVolumes(r.app, func(v string) string { return r.m.VolumeName(c.Environment, v) })
-		var claims []state.Claim
-		for _, name := range declared {
-			claims = append(claims, state.Claim{Kind: state.ClaimVolume, Name: name})
-		}
-		c.settle(ctx, claims)
-	case "compose":
-		if err := c.removeProject(ctx, opID, r.site, r.plan.Project, true, journal); err != nil {
+	}
+	if len(imageClaims) > 0 {
+		c.settle(ctx, imageClaims)
+	}
+	for _, target := range r.retainedCompose {
+		if err := c.removeProject(ctx, opID, target.site, target.project, true, journal); err != nil {
 			return removeFailure(err, errRemoveCompose)
 		}
-		prior, err := c.composeRemovalTargets(ctx, r.plan.Project, true)
+		prior, err := c.composeRemovalTargets(ctx, target.project, true)
 		if err != nil {
 			return state.Outcome{State: "failed", Err: string(errRemoveState)}
 		}
 		c.settle(ctx, prior)
-		for _, name := range r.plan.Volumes {
+		for _, name := range target.volumes {
 			step("removed volume " + name)
 		}
-		srv := r.site.server
-		if srv == "" && c.hosts() != nil {
-			srv = c.hosts().AgentServer()
-		}
-		if srv != "" {
-			cleared = append(cleared, state.RetainedData{App: req.App, Server: srv, Kind: "compose"})
-		}
+		cleared = append(cleared, target.rows...)
 	}
 	if err := c.Store.ForgetAppRetaining(ctx, opID, req.App, kept, cleared); err != nil {
 		return state.Outcome{State: "failed", Err: string(errRemoveState)}

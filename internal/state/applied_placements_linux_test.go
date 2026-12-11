@@ -36,7 +36,7 @@ func TestAppliedPlacementsReadsWhileOwned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ForgetAppRetaining(ctx, rmOp.ID, "old", []RetainedData{{App: "old", Server: "pg", Kind: "compose"}}, nil); err != nil {
+	if err := s.ForgetAppRetaining(ctx, rmOp.ID, "old", []RetainedData{{App: "old", Volume: "alpha-prod-old_data", Server: "pg", Kind: "compose", Project: "alpha-prod-old"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Finish(ctx, rmOp.ID, Outcome{State: "succeeded"}); err != nil {
@@ -60,7 +60,7 @@ func TestAppliedPlacementsReadsWhileOwned(t *testing.T) {
 			t.Errorf("app[%d] = %+v, want %+v", i, got.Apps[i], want[i])
 		}
 	}
-	wantRetained := []RetainedData{{App: "old", Server: "pg", Kind: "compose"}}
+	wantRetained := []RetainedData{{App: "old", Volume: "alpha-prod-old_data", Server: "pg", Kind: "compose", Project: "alpha-prod-old"}}
 	if !reflect.DeepEqual(got.Retained, wantRetained) {
 		t.Errorf("retained = %+v, want %+v", got.Retained, wantRetained)
 	}
