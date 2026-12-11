@@ -626,6 +626,122 @@ func TestSecretGenerateByNameWithAManifestAgreesWithTheDeclaredRoute(t *testing.
 	}
 }
 
+type clusterGenerateEngine struct {
+	*generateComposeEngine
+	nodes []engine.Node
+}
+
+func (e *clusterGenerateEngine) Nodes(context.Context) ([]engine.Node, error) { return e.nodes, nil }
+
+type clusterGenerateHosts struct {
+	hosts  map[string]deploy.Host
+	faults map[string]error
+	byNode map[string]string
+}
+
+func (h *clusterGenerateHosts) Host(_ context.Context, server string) (deploy.Host, error) {
+	if err := h.faults[server]; err != nil {
+		return nil, err
+	}
+	host, ok := h.hosts[server]
+	if !ok {
+		return nil, &engine.UnknownServerError{Server: server}
+	}
+	return host, nil
+}
+func (h *clusterGenerateHosts) Servers(context.Context) ([]string, error) {
+	return []string{"a", "b"}, nil
+}
+func (h *clusterGenerateHosts) AgentServer() string { return "a" }
+func (h *clusterGenerateHosts) ServerOf(_ context.Context, node string) (string, error) {
+	if s, ok := h.byNode[node]; ok {
+		return s, nil
+	}
+	return "", &engine.UnknownServerError{Server: node}
+}
+
+func TestSecretGenerateChecksWorkerServerOnBothRoutes(t *testing.T) {
+	nodes := []engine.Node{
+		{ID: "n1", State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": "a"}},
+		{ID: "n2", State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": "b"}},
+	}
+	const servers = `"servers":{"a":{"ssh":"ops@10.0.0.5","address":"10.0.0.5","agent":true},"b":{"ssh":"ops@10.0.0.6","address":"10.0.0.6"}}`
+	composeManifest := `{"project":"demo","network":"overlay",` + servers + `,"apps":{"db":{"kind":"compose","file":"compose.yml","placement":{"server":"b"},"env":{"secret":["DB_PASS"]}}},"secrets":{"DB_PASS":{"generate":{"format":"hex"}}}}`
+	composeFiles := `{"db":"volumes: {data: {external: true, name: worker-pg}}"}`
+	imageManifest := `{"project":"demo","network":"overlay",` + servers + `,"apps":{"db":{"kind":"image","image":"ghcr.io/acme/db","env":{"secret":["DB_PASS"]},"roles":{"web":{"volumes":["pgdata:/data"],"placement":{"server":"b"}}}}},"secrets":{"DB_PASS":{"generate":{"format":"hex"}}}}`
+
+	t.Run("existing volume only on worker blocks both routes", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, manifest, files, volume string
+		}{
+			{"compose", composeManifest, composeFiles, "worker-pg"},
+			{"image", imageManifest, "", "demo-lab_pgdata"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newApprovalFixture(t, false, nil)
+				agentHost := &generateComposeEngine{volumes: map[string]bool{}}
+				workerHost := &generateComposeEngine{volumes: map[string]bool{tc.volume: true}}
+				f.ctrl.Engine = &clusterGenerateEngine{generateComposeEngine: agentHost, nodes: nodes}
+				f.ctrl.Hosts = &clusterGenerateHosts{
+					hosts:  map[string]deploy.Host{"a": agentHost, "b": workerHost},
+					byNode: map[string]string{"n1": "a", "n2": "b"},
+				}
+				filesPart := ""
+				if tc.files != "" {
+					filesPart = `,"compose_files":` + tc.files
+				}
+				named := f.call("POST", "/secrets/generate", apAdminToken, `{"name":"DB_PASS","manifest":`+tc.manifest+filesPart+`}`)
+				if named.Code != 409 || !strings.Contains(named.Body.String(), "the volume "+tc.volume+" of app db exists") {
+					t.Fatalf("named: %d %s", named.Code, named.Body.String())
+				}
+				declared := f.call("POST", "/secrets/generate-declared", apAdminToken, `{"manifest":`+tc.manifest+filesPart+`}`)
+				if declared.Code != 200 || !strings.Contains(declared.Body.String(), `"outcome":"refuse"`) || !strings.Contains(declared.Body.String(), `"volume":"`+tc.volume+`"`) {
+					t.Fatalf("declared: %d %s", declared.Code, declared.Body.String())
+				}
+				if _, ok := storedValue(t, f, "DB_PASS"); ok {
+					t.Fatal("refusal stored secret")
+				}
+			})
+		}
+	})
+
+	t.Run("unreachable worker refuses both routes", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, manifest, files string
+		}{
+			{"compose", composeManifest, composeFiles},
+			{"image", imageManifest, ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newApprovalFixture(t, false, nil)
+				agentHost := &generateComposeEngine{volumes: map[string]bool{}}
+				f.ctrl.Engine = &clusterGenerateEngine{generateComposeEngine: agentHost, nodes: nodes}
+				f.ctrl.Hosts = &clusterGenerateHosts{
+					hosts:  map[string]deploy.Host{"a": agentHost},
+					faults: map[string]error{"b": &engine.ServerError{Server: "b", Fault: engine.ServerUnreachable}},
+					byNode: map[string]string{"n1": "a", "n2": "b"},
+				}
+				filesPart := ""
+				if tc.files != "" {
+					filesPart = `,"compose_files":` + tc.files
+				}
+				const want = "the state of app db cannot be established, so nothing is generated"
+				named := f.call("POST", "/secrets/generate", apAdminToken, `{"name":"DB_PASS","manifest":`+tc.manifest+filesPart+`}`)
+				if named.Code != 400 || !strings.Contains(named.Body.String(), want) {
+					t.Fatalf("named: %d %s", named.Code, named.Body.String())
+				}
+				declared := f.call("POST", "/secrets/generate-declared", apAdminToken, `{"manifest":`+tc.manifest+filesPart+`}`)
+				if declared.Code != 400 || !strings.Contains(declared.Body.String(), want) {
+					t.Fatalf("declared: %d %s", declared.Code, declared.Body.String())
+				}
+				if _, ok := storedValue(t, f, "DB_PASS"); ok {
+					t.Fatal("unreachable worker stored secret")
+				}
+			})
+		}
+	})
+}
+
 func TestGenerateDeclaredRefusesForeignComposeProject(t *testing.T) {
 	f := newApprovalFixture(t, false, nil)
 	engine5 := &generateComposeEngine{forbidden: true}
