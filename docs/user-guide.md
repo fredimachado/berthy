@@ -608,8 +608,8 @@ sudo kedgr setup -e prod --project todo --protected --local --listen 192.168.50.
 
 What you give up:
 
-- **No copy of the encryption key on your machine.** `cli_key` is skipped, so the only key is the one on the server. Setup's first next step tells you how to save a copy from your own machine, with a setup run over SSH. It asks you to run that from the directory of the manifest when this run read one, or else to give the same `--network` and `--protected` settings as this run. Follow it as printed: it also names the build to use and what to check first.
-- **The CLI configuration and the admin token are on the server.** `cli_config` writes the configuration for the account that ran setup there. `cli_token` saves the admin token in that account's credential store, or shows it when there is no store or the save cannot be confirmed. Keep a shown token privately. Add `--show-token` to print it even when the store saved it, because your own machine needs the token: add the environment there as in [Another laptop](#another-laptop).
+- **No key copy on your machine from this run.** `cli_key` is skipped. If you have no copy yet, setup's first next step tells you how to save one from your own machine, with a setup run over SSH. It asks you to run that from the directory of the manifest when this run read one, or else to give the same `--network` and `--protected` settings as this run. Follow it as printed: it also names the build to use and what to check first.
+- **The CLI configuration and the admin token are on the server.** `cli_config` writes the configuration for the account that ran setup there. `cli_token` saves the admin token in that account's credential store, or shows it when there is no store or the save cannot be confirmed. Keep a shown token privately. Your own machine needs the token too, to add the environment as in [Another laptop](#another-laptop), so add `--show-token` to the first `--local` run: it prints the token even when the store saved it. Setup prints only a token that the same run creates; if that run is over, `--new-token --show-token` creates and prints another admin token.
 
 #### The other setup options
 
