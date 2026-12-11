@@ -585,7 +585,7 @@ func TestJoinStepRefusals(t *testing.T) {
 			name: "placement refuses OnLabels data app",
 			setup: func(mgr, _ *joinFakeHost, _ *joinClusterFake) {
 				mgr.hasApplied = "applied"
-				mgr.appliedPlacements = `{"apps":[{"app":"api","kind":"image","labels":{"tier":"api"},"has_data":true,"pinned":false}]}`
+				mgr.appliedPlacements = `{"apps":[{"app":"api","kind":"image","has_data":true,"pinned":false,"roles":[{"role":"api","has_data":true,"labels":{"tier":"api"}}]}]}`
 			},
 			step: "placement",
 			want: "app shop/p5/api has data and names no server; set placement.server before adding a server",
