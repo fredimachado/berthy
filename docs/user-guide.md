@@ -1218,7 +1218,7 @@ Three details matter:
 
 #### Data that does not move
 
-An app's existing volumes stay on their server. In a cluster of two or more servers, a deploy checks where a Compose app's applied release ran and asks every server whether each image role's volumes exist before changing anything. A placement change that would move a data-bearing app to another server is refused with:
+An app's existing volumes stay on their server. In a cluster of two or more servers, a deploy checks where a Compose app's applied release ran and asks every server whether each image role's volumes exist before changing anything. Removing an app without `--volumes` also records which server kept its volumes, so a later deploy to another server stays refused even if that server has since left Swarm, until `kedgr remove <app> --volumes` confirms the volumes are gone or the app is deployed back on that server. A placement change that would move a data-bearing app to another server is refused with:
 
 `app <app> keeps its data on server <from>; moving it to <to> is not supported. Back up its volumes, remove the app with its volumes, then deploy it on <to> and restore`
 
@@ -2018,6 +2018,20 @@ Name      Role             State  Availability  Node         Address        Task
 desktop   manager (agent)  ready  active        agent        172.21.112.66  3      -
 worker-1  worker           down   drain         unreachable  10.0.0.5       0      kedgr.server=worker-1, zone=b
 ```
+
+#### Drain, activate and remove a server
+
+```bash
+kedgr server drain api2 -e prod --timeout 10m
+kedgr server activate api2 -e prod
+kedgr server remove api2 -e prod
+```
+
+These commands act on the Swarm cluster over SSH to the manifest's `agent: true` server, where they run Kedgr's local helper as the `kedgr` user. Each accepts `--project`, `--manifest-dir`, `--dry-run` and `--json` (printing one JSON result object). `drain` also accepts `--timeout` (default `10m`).
+
+- **`kedgr server drain NAME`** checks every hosted environment on that agent before changing the node. It refuses the agent's own server (`<name> is the agent's server`), any applied app with data on `NAME` (`app <project>/<env>/<app> has data on <name>`), any app removed without `--volumes` whose volumes were kept on `NAME` (`app <project>/<env>/<app> kept its data on <name>; remove its volumes or deploy it there first`), any applied app with data that names no server (`app <project>/<env>/<app> has data and names no server; set placement.server before draining a server`), and any role whose placement has no other ready, active server (`app <project>/<env>/<app> role <role>: no other ready, active server matches its placement`). Once the checks pass, it sets the node's availability to `drain` and waits up to `--timeout` until every moved task is confirmed ready elsewhere (`drained <name>; every moved task is ready elsewhere`). If a moved service is not confirmed ready in time (or a remote host faults during the wait), the command exits 1 with `drained <name>, but <project>/<env>/<app> role <role> is not confirmed ready elsewhere after <timeout>` (with the server fault appended after `; `) and leaves the node drained.
+- **`kedgr server activate NAME`** sets a drained node's availability back to `active` (`activated <name>`). If the node is not drained, it prints `<name> is not drained` and exits 0.
+- **`kedgr server remove NAME`** removes a `down` or left node from Swarm and unregisters it from the agent (restarting `kedgr.service` once). It refuses the agent's own server, a ready node (`<name> is ready; drain it and stop it, or use setup --leave`), any applied app placed on `NAME` (`app <project>/<env>/<app> is placed on <name>; move it first`), any applied app with data that names no server, and any app whose kept volumes remain on `NAME` (`app <project>/<env>/<app> kept its data on <name>; remove its volumes or deploy it there first`). To remove a running server cleanly, drain it first, stop the server, and then run `kedgr server remove`.
 
 #### Logs
 
