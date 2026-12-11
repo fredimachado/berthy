@@ -94,6 +94,24 @@ func (e *manager) RemoveNode(ctx context.Context, id string) error {
 	return e.jsonRequestAt(ctx, dockerAPI, "DELETE", "/nodes/"+p, nil, nil, nil, serviceMutationDeadline)
 }
 
+// SetNodeAvailability returns a copy of a Swarm node spec JSON with its Availability field set to availability,
+// preserving every other spec member.
+func SetNodeAvailability(spec json.RawMessage, availability string) (json.RawMessage, error) {
+	if availability != "active" && availability != "drain" && availability != "pause" {
+		return nil, fmt.Errorf("invalid node availability")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(spec, &fields); err != nil || fields == nil {
+		return nil, fmt.Errorf("invalid node spec")
+	}
+	raw, err := json.Marshal(availability)
+	if err != nil {
+		return nil, err
+	}
+	fields["Availability"] = raw
+	return json.Marshal(fields)
+}
+
 // UpdateNode replaces the node's spec at version. A version that is no longer the node's is ErrNodeVersionConflict.
 func (e *manager) UpdateNode(ctx context.Context, id string, version uint64, spec json.RawMessage) error {
 	p, err := pathID(id)
