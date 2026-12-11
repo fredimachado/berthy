@@ -38,7 +38,21 @@ Kedgr makes choices so that you do not have to. If you disagree with several of 
 
 You need a Linux server with systemd (amd64 or arm64), a private address on it, and an account that is `root` or has passwordless `sudo`, and SSH key login to that account: setup never types a password ([how to set both up](docs/user-guide.md#log-in-with-a-key-and-sudo-without-a-password)). Setup does not create the server, its firewall or your VPN. Read the [user guide](docs/user-guide.md#step-1-prepare-a-server-and-set-it-up) before you point it at a server you care about.
 
-**1. Install the CLI** from the [release](https://github.com/fredimachado/kedgr/releases/tag/v2.2.0). The files are named `kedgr-<os>-<arch>` for linux and darwin on amd64 and arm64, plus `kedgr-windows-amd64.exe`, `checksums.txt` and `checksums.txt.sig`.
+**1. Install the CLI.** On Linux and macOS:
+
+```bash
+curl -fsSL https://kedgr.pages.dev/install.sh | sh
+```
+
+On Windows (PowerShell):
+
+```powershell
+irm https://kedgr.pages.dev/install.ps1 | iex
+```
+
+Each script downloads the release binary, checks it against `checksums.txt`, and installs it (on Windows, into `%LOCALAPPDATA%\Programs\kedgr`, added to the user `PATH`). Set `KEDGR_VERSION` to install a specific release instead of the latest.
+
+Or download by hand from the [release](https://github.com/fredimachado/kedgr/releases/tag/v2.2.0). The files are named `kedgr-<os>-<arch>` for linux and darwin on amd64 and arm64, plus `kedgr-windows-amd64.exe`, `checksums.txt` and `checksums.txt.sig`:
 
 ```bash
 VERSION=v2.2.0 OS=linux ARCH=amd64     # OS: linux or darwin. ARCH: amd64 or arm64.
@@ -48,6 +62,8 @@ sha256sum --ignore-missing -c checksums.txt    # on macOS, compare the hash with
 chmod +x kedgr-$OS-$ARCH && sudo mv kedgr-$OS-$ARCH /usr/local/bin/kedgr
 kedgr version
 ```
+
+On Windows, download `kedgr-windows-amd64.exe` and `checksums.txt`, check the hash with `Get-FileHash kedgr-windows-amd64.exe -Algorithm SHA256`, and put the renamed `kedgr.exe` on your `PATH`.
 
 A CLI newer than v2.1.0 can install later releases with `kedgr update`.
 
@@ -191,7 +207,7 @@ Main documentation and sources:
 
 ## Status
 
-The latest release is [v2.2.0](https://github.com/fredimachado/kedgr/releases/tag/v2.2.0). Built and released: the agent and CLI, projects (one agent hosts any number of environments), image and Compose deploys, managed ingress, health checks, alerts, scheduled commands, backups, the terminal UI, the MCP server, approvals, and `kedgr setup`. Backups can be encrypted before upload, and setup verifies signed checksums when downloading the agent. Image deploys can check HTTP readiness before recording a release, and `--lock-wait` lets commands wait for the deploy lock. The MCP server offers its write tool only to agent tokens with deploy or admin scope, and the terminal UI context picker shows app health and the latest operation outcome. The Server tab and `kedgr stats` show the CPU temperature, core count and uptime, and scripts in `scripts/vault/` keep the encryption key copies and new secrets in a Bitwarden or Vaultwarden vault. v2.2.0 adds `kedgr migrate`, which moves a hosted environment to another server with its state, key, tokens and volumes, shows progress while it runs, and with `--cleanup` removes the copy a finished or given-up move left behind. `kedgr server list` lists the Swarm cluster's servers, and through `kedgr node` the agent rolls out, reads logs, runs exec and collects stats for replicas on other servers; joining a server is still done by hand. `kedgr update` replaces the CLI with the latest signed release. Upgrade the agent as well as the CLI: migrate, server list and replicas on other servers come from the agent. Install v2.2.0 by hand once, because v2.1.0 and earlier have no `kedgr update`. If a manifest has an alias named `update`, rename it before upgrading the CLI: the built-in command now takes that name, and the manifest's aliases are refused until the alias is renamed. From v2.1.0 on, when an app key and another workload's name are the same, a bare name in `kedgr logs`, `kedgr describe` and the MCP tools means the managed app: write `swarm:NAME` or `compose:NAME` for the other workload. If you upgrade from Berthy, first follow the upgrade actions in the [v2.0.0 release notes](https://github.com/fredimachado/kedgr/releases/tag/v2.0.0). If you still run v0.9.1, first run `berthy state-backup` with that version's CLI for each environment, because an older agent cannot read state that a v1.0 or later agent has opened, and review the upgrade actions in the [v1.0.0 release notes](https://github.com/fredimachado/kedgr/releases/tag/v1.0.0) as well.
+The latest release is [v2.2.0](https://github.com/fredimachado/kedgr/releases/tag/v2.2.0). Built and released: the agent and CLI, projects (one agent hosts any number of environments), image and Compose deploys, managed ingress, health checks, alerts, scheduled commands, backups, the terminal UI, the MCP server, approvals, and `kedgr setup`. Backups can be encrypted before upload, and setup verifies signed checksums when downloading the agent. Image deploys can check HTTP readiness before recording a release, and `--lock-wait` lets commands wait for the deploy lock. The MCP server offers its write tool only to agent tokens with deploy or admin scope, and the terminal UI context picker shows app health and the latest operation outcome. The Server tab and `kedgr stats` show the CPU temperature, core count and uptime, and scripts in `scripts/vault/` keep the encryption key copies and new secrets in a Bitwarden or Vaultwarden vault. v2.2.0 adds `kedgr migrate`, which moves a hosted environment to another server with its state, key, tokens and volumes, shows progress while it runs, and with `--cleanup` removes the copy a finished or given-up move left behind. `kedgr server list` lists the Swarm cluster's servers, and through `kedgr node` the agent rolls out, reads logs, runs exec and collects stats for replicas on other servers; joining a server is still done by hand. `kedgr update` replaces the CLI with the latest signed release. Upgrade the agent as well as the CLI: migrate, server list and replicas on other servers come from the agent. Install v2.2.0 by hand once, because v2.1.0 and earlier have no `kedgr update`. If a manifest has an alias named `update`, rename it before upgrading the CLI: the built-in command now takes that name, and the manifest's aliases are refused until the alias is renamed. From v2.1.0 on, when an app key and another workload's name are the same, a bare name in `kedgr logs`, `kedgr describe` and the MCP tools means the managed app: write `swarm:NAME` or `compose:NAME` for the other workload. If you upgrade from Berthy, first follow the upgrade actions in the [v2.0.0 release notes](https://github.com/fredimachado/kedgr/releases/tag/v2.0.0), or [move a Berthy server to Kedgr without a state snapshot](docs/user-guide.md#move-a-berthy-server-to-kedgr-without-a-state-snapshot) if an environment has no state snapshot. If you still run v0.9.1, first run `berthy state-backup` with that version's CLI for each environment, because an older agent cannot read state that a v1.0 or later agent has opened, and review the upgrade actions in the [v1.0.0 release notes](https://github.com/fredimachado/kedgr/releases/tag/v1.0.0) as well.
 
 Kedgr was called Berthy up to v1.0.1. The dated runs below and the verification records under docs/ use the name as it was then.
 
