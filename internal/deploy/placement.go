@@ -217,7 +217,7 @@ func (c *Controller) checkPlacementIn(ctx context.Context, pc placementView, m m
 			if err := pc.check(ctx, app, "", m.RoleWhere(app, ""), true); err != nil {
 				return err
 			}
-			if err := c.composeDataStays(ctx, pc, app, m.RoleWhere(app, "")); err != nil {
+			if err := c.composeDataStays(ctx, pc, m, app, m.RoleWhere(app, "")); err != nil {
 				return err
 			}
 		case "image":
@@ -469,27 +469,65 @@ func unlabelledVolume(app, volume, server string) Refusal {
 	return Refusal("app " + app + ": volume " + volume + " on server " + server + " was not created by Kedgr and may hold data; Kedgr will not mount it" + unlabelledHint)
 }
 
-// composeDataStays refuses a Compose app placed on another server than the one its applied release ran on, in a cluster
-// of several nodes. A release that named no server ran on the agent's server, where Compose ran before placement. An app
-// with no applied release has no data yet.
-func (c *Controller) composeDataStays(ctx context.Context, pc placementView, app string, where manifest.Where) error {
-	to, pinned := where.(manifest.OnServer)
-	if !pinned || len(pc.nodes) < 2 {
-		return nil
+// composeDataStays refuses a Compose app placed on another server than the one its applied release ran on, or — when
+// it has no applied release (for example after kedgr remove without --volumes) in a cluster of several nodes — than
+// any other server that still holds volumes of its Compose project. A release that named no server ran on the agent's
+// server, where Compose ran before placement. An applied release on another server is still refused even if the
+// cluster has shrunk to one node.
+func (c *Controller) composeDataStays(ctx context.Context, pc placementView, m manifest.Manifest, app string, where manifest.Where) error {
+	to := pc.agent
+	if s, pinned := where.(manifest.OnServer); pinned {
+		to = s.Server
 	}
 	applied, isCompose, err := c.appliedCompose(ctx, app)
 	if err != nil {
 		return placementFailure{err}
 	}
-	if !isCompose {
+	if isCompose {
+		from := pc.agent
+		if s, ok := applied.RoleWhere(app, "").(manifest.OnServer); ok {
+			from = s.Server
+		}
+		if from != to {
+			return refuseMove(app, from, to)
+		}
 		return nil
 	}
-	from := pc.agent
-	if s, ok := applied.RoleWhere(app, "").(manifest.OnServer); ok {
-		from = s.Server
+	if len(pc.nodes) < 2 {
+		return nil
 	}
-	if from != to.Server {
-		return refuseMove(app, from, to.Server)
+	if !placementName.MatchString(to) {
+		return errPlacementCheck
+	}
+	// Absence needs every node asked: a listed node without a server name could hold the project's volumes.
+	for _, n := range pc.nodes {
+		if _, ok := pc.server[n.ID]; !ok {
+			return errPlacementCheck
+		}
+	}
+	project := m.ComposeProject(c.Environment, app)
+	for _, s := range pc.servers() {
+		if s == to {
+			continue
+		}
+		if !resolvedServer.MatchString(s) {
+			return errPlacementCheck
+		}
+		h, err := pc.host(ctx, s)
+		if err != nil {
+			return serverRefusal(err)
+		}
+		pe, ok := h.(projectVolumeEngine)
+		if !ok {
+			return errPlacementCheck
+		}
+		vols, err := pe.ProjectVolumes(ctx, project)
+		if err != nil {
+			return volumeFailure(ctx, s, err)
+		}
+		if len(vols) > 0 {
+			return refuseMove(app, s, to)
+		}
 	}
 	return nil
 }

@@ -106,6 +106,48 @@ func TestDataDoesNotMove(t *testing.T) {
 			t.Fatalf("check: %v", err)
 		}
 	})
+	t.Run("compose removed without volumes, redeployed on another server", func(t *testing.T) {
+		c, _, hs := placementCluster(t)
+		ctx := context.Background()
+		seedComposeRelease(t, c.Store, placedCompose(onServer("a")))
+		op, _, err := c.Store.Admit(ctx, state.Admission{RequestID: "rm-db", ActorID: "admin", Kind: "remove", App: "db", PublicRequest: json.RawMessage(`{}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Store.ForgetApp(ctx, op.ID, "db"); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Store.Finish(ctx, op.ID, state.Outcome{State: "succeeded"}); err != nil {
+			t.Fatal(err)
+		}
+		hs.projectVolumes = map[string]map[string][]string{
+			"a": {"shop-test-db": {"shop-test-db_data"}},
+		}
+		err = c.checkPlacement(ctx, placedCompose(onServer("b")), []string{"db"}, true)
+		if err == nil || err.Error() != movedComposeData || !PublicMessage(movedComposeData) {
+			t.Fatalf("check: %v, want %q", err, movedComposeData)
+		}
+	})
+	t.Run("compose removed without volumes, another server cannot answer", func(t *testing.T) {
+		c, _, hs := placementCluster(t)
+		hs.faults["c"] = &engine.ServerError{Server: "c", Fault: engine.ServerUnreachable}
+		err := c.checkPlacement(context.Background(), placedCompose(onServer("b")), []string{"db"}, true)
+		if err == nil || err.Error() != "server c is unreachable" {
+			t.Fatalf("check: %v, want %q", err, "server c is unreachable")
+		}
+	})
+	t.Run("compose applied on worker, cluster shrank to one node", func(t *testing.T) {
+		const movedFromB = "app db keeps its data on server b; moving it to a is not supported. Back up its volumes, remove the app with its volumes, then deploy it on a and restore"
+		c, e, _ := placementCluster(t)
+		seedComposeRelease(t, c.Store, placedCompose(onServer("b")))
+		e.nodes = e.nodes[:1] // only agent node a remains
+		for _, place := range []*manifest.Placement{onServer("a"), nil} {
+			err := c.checkPlacement(context.Background(), placedCompose(place), []string{"db"}, true)
+			if err == nil || err.Error() != movedFromB || !PublicMessage(movedFromB) {
+				t.Fatalf("check(%v): %v, want %q", place, err, movedFromB)
+			}
+		}
+	})
 }
 
 // A plan of a placed role comes out byte-identical when it is re-planned at approval, even after every node rejoined the

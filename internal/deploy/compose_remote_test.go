@@ -405,11 +405,13 @@ func TestComposeReadsDockerStateOnTheAppsServer(t *testing.T) {
 		want    string // the deploy's error, or "" for success
 		reads   []string
 	}{
-		{name: "b answers", reads: []string{"b ComposeContainers", "b InspectImageContent", "b InspectVolume", "b ps", "b InspectContainer"}},
+		// With no applied release yet, placement preflight checks other servers (a ProjectVolumes) to confirm the
+		// project has no retained volumes there (L3); every Compose state read stays on b.
+		{name: "b answers", reads: []string{"a ProjectVolumes", "b ComposeContainers", "b InspectImageContent", "b InspectVolume", "b ps", "b InspectContainer"}},
 		{name: "b cannot be reached", lookup: &engine.ServerError{Server: "b", Fault: engine.ServerUnreachable}, want: "server b is unreachable"},
-		{name: "a plan read gets no answer", failing: "b ComposeContainers", want: "server b is unreachable", reads: []string{"b ComposeContainers"}},
-		{name: "an image read gets no answer", failing: "b InspectImageContent", want: "server b is unreachable", reads: []string{"b ComposeContainers", "b InspectImageContent"}},
-		{name: "the wait's ps gets no answer", failing: "b ps", want: "server b is unreachable", reads: []string{"b ComposeContainers", "b InspectImageContent", "b InspectVolume", "b ps"}},
+		{name: "a plan read gets no answer", failing: "b ComposeContainers", want: "server b is unreachable", reads: []string{"a ProjectVolumes", "b ComposeContainers"}},
+		{name: "an image read gets no answer", failing: "b InspectImageContent", want: "server b is unreachable", reads: []string{"a ProjectVolumes", "b ComposeContainers", "b InspectImageContent"}},
+		{name: "the wait's ps gets no answer", failing: "b ps", want: "server b is unreachable", reads: []string{"a ProjectVolumes", "b ComposeContainers", "b InspectImageContent", "b InspectVolume", "b ps"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runner := &fakeCompose{config: configOne, hashes: hashOne}

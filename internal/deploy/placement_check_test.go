@@ -62,18 +62,28 @@ func (e *placementEngine) CreateVolume(context.Context, string, map[string]strin
 // placementHosts is the servers of a placementEngine's nodes: the agent's server a, and each other node by name. A server
 // in faults answers that error; every other server's host is the engine.
 type placementHosts struct {
-	e       *placementEngine
-	servers []string
-	byNode  map[string]string
-	faults  map[string]error
-	volumes map[string]map[string]string // by server, then by Docker volume name: "yes" or "unlabelled"
+	e              *placementEngine
+	servers        []string
+	byNode         map[string]string
+	faults         map[string]error
+	volumes        map[string]map[string]string   // by server, then by Docker volume name: "yes" or "unlabelled"
+	projectVolumes map[string]map[string][]string // by server, then by Compose project name
 }
 
 func (h *placementHosts) Host(_ context.Context, server string) (Host, error) {
 	if err := h.faults[server]; err != nil {
 		return nil, err
 	}
-	return volumeHost{h.e, server, h.volumes[server]}, nil
+	return composeVolumeHost{volumeHost{h.e, server, h.volumes[server]}, h.projectVolumes[server]}, nil
+}
+
+type composeVolumeHost struct {
+	volumeHost
+	projectVolumes map[string][]string
+}
+
+func (h composeVolumeHost) ProjectVolumes(_ context.Context, project string) ([]string, error) {
+	return append([]string(nil), h.projectVolumes[project]...), nil
 }
 
 // volumeHost is one server's host in a placementCluster. It answers VolumeExists from that server's volumes: "yes" for
