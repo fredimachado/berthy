@@ -13,6 +13,11 @@ func Rename(oldpath, newpath string) error {
 	return retry(func() error { return os.Rename(oldpath, newpath) }, refused)
 }
 
+// Remove is os.Remove, tried again on Windows while it is refused.
+func Remove(path string) error {
+	return retry(func() error { return os.Remove(path) }, refused)
+}
+
 // RemoveAll is os.RemoveAll, tried again on Windows while it is refused.
 func RemoveAll(path string) error {
 	return retry(func() error { return os.RemoveAll(path) }, refused)
