@@ -124,6 +124,10 @@ func (p *progressLine) Message(writeLine func()) {
 }
 
 func (p *progressLine) Finish(out io.Writer, r setup.StepResult, words bool) {
+	p.FinishIndented(out, "", r, words)
+}
+
+func (p *progressLine) FinishIndented(out io.Writer, indent string, r setup.StepResult, words bool) {
 	p.Close()
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -131,12 +135,12 @@ func (p *progressLine) Finish(out io.Writer, r setup.StepResult, words bool) {
 	if words {
 		marker = styleFor(out, true).Status(r.Status)
 		if p.step == terminalSafe(r.Step) && !p.started.IsZero() {
-			fmt.Fprintf(out, "%s %-10s  %s (%.1fs)\n", marker, terminalSafe(r.Step), terminalSafe(r.Detail), time.Since(p.started).Seconds())
+			fmt.Fprintf(out, "%s%s %-10s  %s (%.1fs)\n", indent, marker, terminalSafe(r.Step), terminalSafe(r.Detail), time.Since(p.started).Seconds())
 			p.step, p.label = "", ""
 			return
 		}
 	}
-	fmt.Fprintf(out, "%s %-10s  %s\n", marker, terminalSafe(r.Step), terminalSafe(r.Detail))
+	fmt.Fprintf(out, "%s%s %-10s  %s\n", indent, marker, terminalSafe(r.Step), terminalSafe(r.Detail))
 	p.step, p.label = "", ""
 }
 

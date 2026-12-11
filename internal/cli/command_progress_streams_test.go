@@ -177,7 +177,7 @@ func TestSetupCommandProgressStreams(t *testing.T) {
 					wantOut = "failed connect     could not run commands on ops@s1: fixture failure (0.2s)\nsetup of shop/p5 on ops@s1: failed at connect\n"
 				}
 				if mode == "json" {
-					wantOut = "{\n  \"project\": \"shop\",\n  \"environment\": \"p5\",\n  \"target\": \"ops@s1\",\n  \"dry_run\": true,\n  \"steps\": [\n    {\n      \"step\": \"connect\",\n      \"status\": \"failed\",\n      \"detail\": \"could not run commands on ops@s1: fixture failure\"\n    }\n  ],\n  \"ok\": false\n}\n"
+					wantOut = "{\"project\":\"shop\",\"environment\":\"p5\",\"target\":\"ops@s1\",\"dry_run\":true,\"steps\":[{\"step\":\"connect\",\"status\":\"failed\",\"detail\":\"could not run commands on ops@s1: fixture failure\"}],\"ok\":false}\n"
 				}
 				if got := out.String(); got != wantOut {
 					t.Errorf("final stdout = %q, want %q", got, wantOut)

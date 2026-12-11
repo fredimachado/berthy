@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -24,6 +26,7 @@ var swarmJoinUsage = map[string]string{
 	"swarm-join":        "usage: kedgr agent swarm-join ADVERTISE MANAGER_ADDRESS",
 	"join-token-rotate": "usage: kedgr agent join-token-rotate <worker|manager>",
 	"swarm-leave":       "usage: kedgr agent swarm-leave",
+	"node-label":        "usage: kedgr agent node-label",
 }
 
 type swarmJoinHelper struct {
@@ -35,7 +38,7 @@ var newSwarmJoinHelper = localSwarmJoinHelper
 
 func swarmJoinArgs(name string, args []string) bool {
 	switch name {
-	case "join-key", "swarm-leave":
+	case "join-key", "swarm-leave", "node-label":
 		return len(args) == 0
 	case "join-token", "join-token-rotate":
 		return len(args) == 1 && (args[0] == "worker" || args[0] == "manager")
@@ -78,6 +81,19 @@ func runSwarmJoinCommand(name string, args []string, stdin io.Reader, out, errou
 		err = h.docker.Rotate(ctx, args[0])
 	case "swarm-leave":
 		err = h.docker.Leave(ctx)
+	case "node-label":
+		var req swarmjoin.LabelRequest
+		req, err = swarmjoin.ParseLabelRequest(stdin)
+		if err == nil {
+			var res swarmjoin.LabelResult
+			res, err = h.docker.LabelNode(ctx, req)
+			if err == nil {
+				answer, err = json.Marshal(res)
+				if err == nil {
+					answer = append(answer, '\n')
+				}
+			}
+		}
 	}
 	if err != nil {
 		fmt.Fprintln(errout, name+":", err)
@@ -116,6 +132,14 @@ func localSwarmJoinHelper(name string, errout io.Writer) (swarmJoinHelper, bool)
 	} else if os.Geteuid() != 0 {
 		fmt.Fprintln(errout, name+": must run as root")
 		return swarmJoinHelper{}, false
+	} else if name == "node-label" {
+		if f, err := agent.LoadFile("/etc/kedgr/agent.json"); err == nil && f.ValidateResolved(agent.ResolveLocal) == nil && f.DockerSocket != "" {
+			socket = f.DockerSocket
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			// Ignore unreadable agent.json only when absent on a fresh server.
+			fmt.Fprintln(errout, name+": cannot load the installed agent configuration")
+			return swarmJoinHelper{}, false
+		}
 	}
 	if name == "join-key" {
 		if err := os.MkdirAll(filepath.Dir(swarmJoinKeyPath), 0700); err != nil {

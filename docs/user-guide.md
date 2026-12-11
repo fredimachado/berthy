@@ -284,6 +284,7 @@ The steps run in this order. Each one checks first and only acts when something 
 | `network` | Creates the attachable overlay network for this hosted environment (`todo-prod` by default, or the name in the manifest), unless it exists. An existing network that is not an attachable overlay stops the run. Setup also checks the ingress and shared overlay subnets against the host's assigned network prefixes. |
 | `user` | Creates the `kedgr` system user and adds it to the `docker` group. |
 | `binary` | Installs the Kedgr binary as `/usr/local/bin/kedgr` (see "Where the binary comes from"). |
+| `label` | When setup picks a server from the manifest's `servers`, sets `kedgr.server=<name>` on its Swarm node (refusing if the node already carries another name: `server at ADDRESS is named OTHER in the cluster; use that name`) and applies `servers.<name>.labels`. |
 | `key` | Prepares `/var/lib/kedgr/environments/todo/prod/state` and its encryption key at `/var/lib/kedgr/environments/todo/prod/key`. It also prepares `/var/lib/kedgr/cluster/state` and its independent key at `/var/lib/kedgr/cluster/key`. Setup preserves existing keys. |
 | `token` | Creates the first `admin` token. The agent keeps only its digest. |
 | `config` | Writes `/etc/kedgr/agent.json`. It sets the listen address, `docker_socket` (`/var/run/docker.sock`), the cluster paths, and the hosted environment's state directory, key file, `protected` setting, network and tokens. |
@@ -348,12 +349,46 @@ A **second run** keeps the existing token and shows no new token. With a stored 
 ✓ cli_key     the copy of the encryption key is in /home/me/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key
 ```
 
-If you want a machine-readable result, add `--json`. It prints one object and nothing else. An unstored token is in it as `"token"`, and the next steps as `"next_steps"`. A confirmed save adds `"token_stored": true` and omits `token` unless `--show-token` was given. `key_copy` is the path of the key copy on this machine. It is absent when none was saved:
+When the manifest declares a cluster of several servers (one entry sets `agent: true`) and you pass none of `--server`, `--host` and `--local`, `kedgr setup` runs the agent's server first and then the remaining servers in name order, stopping with exit 1 on the first failed server. Each server's name is printed as a heading line with its steps indented under it:
+
+<!-- kedgr-output: setup-servers.golden -->
+```text
+pg
+  ✓ connect     ops@192.168.50.5
+  ✓ check       linux amd64, systemd, 192.168.50.5 assigned
+  ✓ docker      Docker 29.9.3, running, enabled
+  ✓ swarm       manager
+  ✓ network     todo-prod (attachable overlay)
+  ✓ user        kedgr, in the docker group
+  ✓ binary      this CLI (v0.0.1-test) is installed
+  ✓ label       kedgr.server=pg tier=db
+  ✓ key         the key and the state directory are in place
+  ✓ token       the tokens of /etc/kedgr/agent.json are kept
+  ✓ config      updated /etc/kedgr/agent.json (listen 192.168.50.5:7710, 1 environment)
+  ✓ service     restarted kedgr.service (configuration changed)
+  ✓ cli_config  wrote prod at http://192.168.50.5:7710 to config.json (token in $KEDGR_TODO_PROD_TOKEN)
+  – cli_token   no admin token on this machine: set $KEDGR_TODO_PROD_TOKEN, or run setup with --new-token
+  ✓ verify      the agent answers; run kedgr doctor with an admin token to check it fully
+  – cli_key     not saved: this machine has no home folder; run setup again once that is fixed
+api1
+  ✓ connect     ops@192.168.50.6
+  ✓ check       linux amd64, systemd, 192.168.50.6 assigned
+  ✓ docker      Docker 29.9.3, running, enabled
+  ✓ user        kedgr, in the docker group
+  ✓ binary      this CLI (v0.0.1-test) is installed
+setup of todo/prod on pg, api1: done
+
+next steps:
+  1. setup saved no copy of the encryption key (cli_key above says why): fix that, then run the same kedgr setup command again, from this same directory and with the same environment
+  2. set the secrets the manifest names: kedgr secret set NAME -e prod --manifest-dir <dir>
+  3. deploy every app in depends_on order, with --version APP=REF for each image app: kedgr deploy -e prod --manifest-dir <dir> --version APP=REF (or one app: kedgr deploy APP -e prod --manifest-dir <dir> --version REF)
+  4. host problems alert nobody yet: run setup again with --cluster-alerts FILE
+```
+
+If you want a machine-readable result, add `--json`. It prints one JSON object per line (JSON Lines), one for each server setup runs, with `"server"` naming the server when setup picked it from the manifest. With one server, the output is one line. An unstored token is in the agent server's object as `"token"`, and the next steps as `"next_steps"`. A confirmed save adds `"token_stored": true` and omits `token` unless `--show-token` was given. `key_copy` is the path of the key copy on this machine. It is absent when none was saved:
 
 ```json
-{"project": "todo", "environment": "prod", "target": "ops@192.168.50.5", "dry_run": false, "ok": true,
- "steps": [{"step": "docker", "status": "ok", "detail": "Docker 29.9.3, running, enabled"}],
- "token": "<token>", "key_copy": "/home/me/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key", "next_steps": ["..."]}
+{"project":"todo","environment":"prod","server":"pg","target":"ops@192.168.50.5","dry_run":false,"ok":true,"steps":[{"step":"docker","status":"ok","detail":"Docker 29.9.3, running, enabled"}],"token":"<token>","key_copy":"/home/me/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key","next_steps":["..."]}
 ```
 
 Exit codes: `0` all steps fine, `1` a step failed (the output names it) or the manifest could not be loaded (before setup starts), `2` the command line is wrong (usage is printed). If a later step fails after the configuration holding the token went live, setup prints the token if the save was not confirmed or `--show-token` was given. If activation is interrupted while installing or rolling back the configuration and setup cannot tell which configuration remains, the failed run also shows the token in case the server kept it. The token is not saved or treated as live in that case. A key copy that could not be saved does not change the exit code.

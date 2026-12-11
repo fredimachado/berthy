@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"kedgr/internal/keywrap"
-	"kedgr/internal/setup"
 	"kedgr/internal/swarmjoin/swarmjointest"
 )
 
@@ -61,14 +60,14 @@ func TestSwarmJoinCommitsOnlyACompleteValue(t *testing.T) {
 			c := fakeDocker(t, calls)
 			path := filepath.Join(t.TempDir(), "join.key")
 			pub := bytes.TrimSuffix(mustKey(t, path), []byte("\n"))
-			wrapped, err := c.JoinToken(t.Context(), "worker", strings.NewReader(string(pub)+ending+setup.ClusterSecretEnd))
+			wrapped, err := c.JoinToken(t.Context(), "worker", strings.NewReader(string(pub)+ending+keywrap.SecretEnd))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if call := takeCall(t, calls); call.Method != "GET" || call.Path != "/swarm" {
 				t.Fatal("join-token did not read the manager")
 			}
-			wire := append(bytes.TrimSuffix(wrapped, []byte("\n")), []byte(ending+setup.ClusterSecretEnd)...)
+			wire := append(bytes.TrimSuffix(wrapped, []byte("\n")), []byte(ending+keywrap.SecretEnd)...)
 			if err := c.Join(t.Context(), path, "10.0.0.2", "10.0.0.1", bytes.NewReader(wire)); err != nil {
 				t.Fatal(err)
 			}

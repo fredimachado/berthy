@@ -55,6 +55,30 @@ func goldenSetup(t *testing.T) string {
 	return out.String()
 }
 
+func goldenSetupServers(t *testing.T) string {
+	t.Setenv("NO_COLOR", "1")
+	dir := t.TempDir()
+	base := "project: todo\nnetwork: todo-prod\napps:\n  api:\n    kind: image\n    image: ghcr.io/acme/api\n    roles:\n      web: {}\n"
+	overlay := "servers:\n  pg:\n    ssh: ops@192.168.50.5\n    address: 192.168.50.5\n    agent: true\n    labels:\n      tier: db\n  api1:\n    ssh: ops@192.168.50.6\n    address: 192.168.50.6\n"
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.yml"), []byte(base), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "kedgr.prod.yml"), []byte(overlay), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pg := installedServer(t, "ops@192.168.50.5")
+	pg.probe = strings.ReplaceAll(pg.probe, "172.31.250.10", "192.168.50.5")
+	pg.config = strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(pg.config, "172.31.250.10", "192.168.50.5"), "p5net", "todo-prod"), `"shop"`, `"todo"`), `"p5"`, `"prod"`)
+	api1 := installedServer(t, "ops@192.168.50.6")
+	api1.probe = strings.ReplaceAll(api1.probe, "172.31.250.10", "192.168.50.6")
+	withMultiSetupRunners(t, map[string]*setupServer{"ops@192.168.50.5": pg, "ops@192.168.50.6": api1})
+	code, out, errs := runSetupCmd("-e", "prod", "--manifest-dir", dir)
+	if code != 0 || errs != "" {
+		t.Fatalf("setup servers exit %d, stderr %q\n%s", code, errs, out)
+	}
+	return strings.ReplaceAll(out, shellWord(dir), "<dir>")
+}
+
 func goldenDoctor(t *testing.T) string {
 	t.Setenv("NO_COLOR", "1")
 	stampCLI(t, "v1.0.0")

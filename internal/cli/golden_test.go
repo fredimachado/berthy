@@ -104,6 +104,7 @@ func appsOnTwoServers() []api.App {
 func TestCLIOutput(t *testing.T) {
 	cases := map[string]func(*testing.T) string{
 		"setup-summary.golden":          goldenSetup,
+		"setup-servers.golden":          goldenSetupServers,
 		"doctor.golden":                 goldenDoctor,
 		"held-deploy.golden":            goldenHeldDeploy,
 		"skill-install.golden":          func(t *testing.T) string { return goldenSkillInstall(t, false) },

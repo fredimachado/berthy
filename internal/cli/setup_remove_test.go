@@ -181,7 +181,7 @@ func removalReport(t *testing.T, out string) setupReport {
 	if err := json.Unmarshal([]byte(out), &report); err != nil {
 		t.Fatalf("invalid removal report: %v, %q", err, out)
 	}
-	if !strings.Contains(out, `"remove": true`) {
+	if !strings.Contains(out, `"remove":true`) {
 		t.Fatalf("report lacks remove=true: %q", out)
 	}
 	return report

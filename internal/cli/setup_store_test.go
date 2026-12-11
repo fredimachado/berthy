@@ -165,7 +165,7 @@ func TestSetupShowTokenPrintsItToo(t *testing.T) {
 
 func TestSetupJSONOmitsAStoredToken(t *testing.T) {
 	r, out, _, _ := setupWithStore(t)
-	if !r.TokenStored || strings.Contains(out, `"token":`) || !strings.Contains(out, `"token_stored": true`) {
+	if !r.TokenStored || strings.Contains(out, `"token":`) || !strings.Contains(out, `"token_stored":true`) {
 		t.Fatal("wrong JSON token fields")
 	}
 }

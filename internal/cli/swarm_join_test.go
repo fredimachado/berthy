@@ -38,6 +38,7 @@ func TestSwarmJoinHelpersRefuseUsageFirst(t *testing.T) {
 		{"swarm-join", "usage: kedgr agent swarm-join ADVERTISE MANAGER_ADDRESS\n", []string{"10.0.0.2", "10.0.0.1"}, [][]string{nil, {"10.0.0.2"}, {"10.0.0.2", "10.0.0.1", "extra"}, {"--", "10.0.0.1"}, {"10.0.0.2", "--"}, {"bad", "10.0.0.1"}, {"10.0.0.2", "0.0.0.0"}}},
 		{"join-token-rotate", "usage: kedgr agent join-token-rotate <worker|manager>\n", []string{"manager"}, [][]string{nil, {"manager", "extra"}, {"bogus"}}},
 		{"swarm-leave", "usage: kedgr agent swarm-leave\n", nil, [][]string{{"extra"}}},
+		{"node-label", "usage: kedgr agent node-label\n", nil, [][]string{{"extra"}}},
 	} {
 		bad := append(tc.bad, append(append([]string{}, tc.valid...), "--", "extra"), []string{"--"}, []string{"--help"})
 		for _, args := range bad {

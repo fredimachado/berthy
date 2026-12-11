@@ -58,7 +58,9 @@ type Options struct {
 	DefaultListenIP net.IP
 	// Server is the manifest's servers key of the server being set up when the target came from the manifest's servers,
 	// and empty otherwise. The config step writes it to agent.json's server.
-	Server             string
+	Server string
+	// Labels are the manifest's servers.<name>.labels for the server being set up.
+	Labels             map[string]string
 	Protected          bool
 	NoInstallDocker    bool
 	ClusterAlertsGiven bool
@@ -206,6 +208,25 @@ type Step struct {
 func Steps() []Step {
 	return slices.Concat(PrepareSteps(), InstallSteps(),
 		[]Step{{"cli_config", cliConfigStep}, {"cli_token", tokenStoreStep}, VerifyStep(), {"cli_key", keyCopyStep}})
+}
+
+// AgentSteps is Steps with the Swarm node label step placed after binary (once Swarm is active and the helper binary is
+// staged, and before install steps mutate state or config).
+func AgentSteps() []Step {
+	return slices.Concat(PrepareSteps(), []Step{LabelStep()}, InstallSteps(),
+		[]Step{{"cli_config", cliConfigStep}, {"cli_token", tokenStoreStep}, VerifyStep(), {"cli_key", keyCopyStep}})
+}
+
+// NodeSteps are the steps of a server other than the agent's in a cluster. Chunk 2 runs the common host-preparation
+// steps; chunk 3 adds cluster, preflight, placement, swarm, label, rotate, node and verify after binary.
+func NodeSteps() []Step {
+	return []Step{
+		{"connect", connectStep},
+		{"check", nodeCheckStep},
+		{"docker", dockerStep},
+		{"user", userStep},
+		{"binary", binaryStep},
+	}
 }
 
 // ProbeSteps connect and read what the server holds. A move sets Opts.Network before them, since check is the first step

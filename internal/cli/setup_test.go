@@ -39,14 +39,15 @@ const requestedNetwork = "__requested_network__"
 
 // setupServer is a Runner for a server that is already set up, or lacks Docker or the agent.
 type setupServer struct {
-	key       []byte
-	keyAnswer func(context.Context, []byte) (setup.Result, error)
-	probe     string
-	config    string // what reading the agent's configuration returns
-	scripts   []string
-	stdins    [][]byte
-	target    string
-	waits     []int // exit codes of the restart-and-wait scripts
+	key         []byte
+	keyAnswer   func(context.Context, []byte) (setup.Result, error)
+	labelAnswer func(context.Context, []byte) (setup.Result, error)
+	probe       string
+	config      string // what reading the agent's configuration returns
+	scripts     []string
+	stdins      [][]byte
+	target      string
+	waits       []int // exit codes of the restart-and-wait scripts
 	// probes, when set, are the probe's answers in turn: the server changes as setup changes it. The last one repeats.
 	probes     []string
 	probeReads int
@@ -80,6 +81,11 @@ func (s *setupServer) Run(ctx context.Context, script string, stdin io.Reader) (
 		}
 		answer, err := keywrap.Wrap(in, s.key)
 		return setup.Result{Stdout: answer}, err
+	case strings.Contains(script, " agent node-label"):
+		if s.labelAnswer != nil {
+			return s.labelAnswer(ctx, in)
+		}
+		return defaultLabelAnswer(in, s.config == ""), nil
 	case strings.Contains(script, "uid=$(id -u)"):
 		return setup.Result{Stdout: []byte("0\nroot\n")}, nil
 	case setuptest.IsResolveScript(script):
@@ -396,7 +402,7 @@ func TestSetupResolvesTheHostFromTheEnvironmentManifest(t *testing.T) {
 		{name: "cleared", args: []string{"-e", "cleared"}, problem: "a server in the manifest, or --local"},
 		{name: "invalid", args: []string{"-e", "invalid"}, problem: "servers.pg.ssh", exit: 1},
 		{name: "multiple without agent", args: []string{"--manifest-dir", multi}, problem: "exactly one server sets agent: true in a cluster of several servers", exit: 1},
-		{name: "cluster agent", args: []string{"--manifest-dir", cluster}, host: "ops@base", server: "pg"},
+		{name: "cluster agent", args: []string{"--manifest-dir", cluster, "--server", "pg"}, host: "ops@base", server: "pg"},
 		{name: "worker server refused", args: []string{"--manifest-dir", cluster, "--server", "db"}, problem: "setting up worker servers with kedgr setup is not available yet", exit: 1, exactErr: true},
 		{name: "named base", args: []string{"--manifest-dir", cluster, "--server", "pg"}, host: "ops@base", server: "pg"},
 		{name: "unknown name", args: []string{"--manifest-dir", cluster, "--server", "api1"}, problem: "has no server \"api1\": use one of db, pg"},
@@ -618,7 +624,7 @@ func TestSetupJSONHasTheTokenAndTheNextSteps(t *testing.T) {
 	second := installedServer(t, "ops@s1")
 	withSetupRunner(t, second)
 	_, out, _ = runSetupCmd("-e", "p5", "--host", "ops@s1", "--network", "p5net", "--manifest-dir", projectDir(t), "--json")
-	if strings.Contains(out, `"token": `) || !strings.Contains(out, `"next_steps"`) {
+	if strings.Contains(out, `"token":`) || !strings.Contains(out, `"next_steps"`) {
 		t.Fatalf("second report:\n%s", out)
 	}
 }
@@ -1109,7 +1115,7 @@ func TestSetupReportNamesTheProject(t *testing.T) {
 	}
 	withSetupRunner(t, freshServer(t, "ops@s1"))
 	code, out, errout = runSetupCmd("-e", "p5", "--host", "ops@s1", "--listen", "172.31.250.10:7710", "--manifest-dir", projectDir(t), "--json")
-	if code != 0 || !strings.Contains(out, `"project": "shop"`) {
+	if code != 0 || !strings.Contains(out, `"project":"shop"`) {
 		t.Fatalf("exit %d: %s %s", code, out, errout)
 	}
 }
@@ -1358,16 +1364,17 @@ func TestAgentServerFromTheAgentEntry(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "kedgr.p5.yml"), []byte(overlay), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		server := freshServer(t, "ops@pg")
-		made := withSetupRunner(t, server)
+		pg := freshServerAt(t, "ops@pg", "172.31.250.10")
+		api1 := freshServerAt(t, "ops@api1", "172.31.250.11")
+		order := withMultiSetupRunners(t, map[string]*setupServer{"ops@pg": pg, "ops@api1": api1})
 		code, out, errout := runSetupCmd("-e", "p5", "--manifest-dir", dir)
 		if code != 0 || errout != "" {
 			t.Fatalf("exit %d: %s\n%s", code, errout, out)
 		}
-		if made[0] != "ops@pg" || made[1] != false {
-			t.Fatalf("runner made with %v, want ops@pg", made)
+		if len(*order) != 2 || (*order)[0] != "ops@pg" || (*order)[1] != "ops@api1" {
+			t.Fatalf("runner order = %v, want [ops@pg ops@api1]", *order)
 		}
-		cfg := readWrittenConfig(t, server)
+		cfg := readWrittenConfig(t, pg)
 		if cfg.Server != "pg" {
 			t.Fatalf("agent.json server = %q, want %q", cfg.Server, "pg")
 		}

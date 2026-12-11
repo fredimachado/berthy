@@ -66,6 +66,7 @@ var keyCopyNow = time.Now
 type setupReport struct {
 	Project     string             `json:"project"`
 	Environment string             `json:"environment"`
+	Server      string             `json:"server,omitempty"`
 	Target      string             `json:"target"`
 	DryRun      bool               `json:"dry_run"`
 	Remove      bool               `json:"remove,omitempty"`
@@ -77,6 +78,77 @@ type setupReport struct {
 	KeyCopy       string   `json:"key_copy,omitempty"`
 	NextSteps     []string `json:"next_steps,omitempty"`
 	clusterSecret bool
+}
+
+// setupTarget is one server in a setup run.
+type setupTarget struct {
+	server          string
+	host            string
+	local           bool
+	defaultListenIP net.IP
+	labels          map[string]string
+	isNode          bool // a server other than the agent's in a declared multi-server cluster
+}
+
+// clusterAgentServer returns the manifest key of the unique agent: true entry when the manifest declares a cluster of
+// two or more servers, or "" otherwise.
+func clusterAgentServer(m *manifest.Manifest) string {
+	if m == nil || len(m.Servers) < 2 {
+		return ""
+	}
+	var found string
+	for _, n := range slices.Sorted(maps.Keys(m.Servers)) {
+		if m.Servers[n].Agent {
+			if found != "" {
+				return ""
+			}
+			found = n
+		}
+	}
+	return found
+}
+
+// setupTargets returns the ordered servers this setup invocation runs against: the agent's server first and then the
+// remaining servers in name order when the manifest declares a cluster and no target flag was given; otherwise one server.
+func setupTargets(f setupFlags, m *manifest.Manifest) []setupTarget {
+	serverLabels := func(name string) map[string]string {
+		if m == nil || name == "" {
+			return nil
+		}
+		return m.Servers[name].Labels
+	}
+	if f.local || f.hostGiven || f.remove || f.clusterSecretGiven {
+		return []setupTarget{{server: f.agentServer, host: f.host, local: f.local, defaultListenIP: f.defaultListenIP, labels: serverLabels(f.agentServer)}}
+	}
+	agentName := clusterAgentServer(m)
+	if f.serverGiven {
+		isNode := agentName != "" && f.agentServer != agentName
+		return []setupTarget{{server: f.agentServer, host: f.host, defaultListenIP: f.defaultListenIP, labels: serverLabels(f.agentServer), isNode: isNode}}
+	}
+	if agentName != "" {
+		agentSrv := m.Servers[agentName]
+		targets := []setupTarget{{
+			server:          agentName,
+			host:            agentSrv.SSH,
+			defaultListenIP: net.ParseIP(agentSrv.Address),
+			labels:          agentSrv.Labels,
+		}}
+		for _, n := range slices.Sorted(maps.Keys(m.Servers)) {
+			if n == agentName {
+				continue
+			}
+			srv := m.Servers[n]
+			targets = append(targets, setupTarget{
+				server:          n,
+				host:            srv.SSH,
+				defaultListenIP: net.ParseIP(srv.Address),
+				labels:          srv.Labels,
+				isNode:          true,
+			})
+		}
+		return targets
+	}
+	return []setupTarget{{server: f.agentServer, host: f.host, defaultListenIP: f.defaultListenIP, labels: serverLabels(f.agentServer)}}
 }
 
 // runSetup runs "setup": it connects to a server over ssh, or runs on it, and gets it ready for the agent. Exit 0 means every
@@ -101,20 +173,99 @@ func runSetupWithContext(ctx context.Context, args []string, out, errout io.Writ
 	if f.clusterSecretGiven {
 		return runSetupClusterSecret(ctx, f, from, os.Stdin, out, errout)
 	}
-	where := "on " + f.host
-	if f.local {
+	targets := setupTargets(f, from.manifest)
+	where := "on " + targets[0].host
+	if targets[0].local {
 		where = "on this server"
+	} else if len(targets) > 1 {
+		names := make([]string, len(targets))
+		for i, t := range targets {
+			names[i] = t.server
+		}
+		where = "on " + strings.Join(names, ", ")
 	}
 	printBanner(errout, scope.ID{Project: from.project, Environment: f.env}, where, f.envFromVariable, !f.asJSON)
+
+	progress := newProgressLine(errout, !f.asJSON && !f.verbose && stderrTerminal(errout))
+	words := !f.verbose && stderrTerminal(out)
+
+	var agentSession *setup.Session
+	var agentReport, lastReport setupReport
+	serverNames := make([]string, 0, len(targets))
+	for _, target := range targets {
+		if target.server != "" {
+			serverNames = append(serverNames, target.server)
+		}
+		indent := ""
+		if !f.asJSON && target.server != "" {
+			fmt.Fprintln(out, terminalSafe(target.server))
+			indent = "  "
+		}
+		report, session := runSetupTarget(ctx, f, from, target, progress, indent, words, out, errout)
+		lastReport = report
+		if !target.isNode {
+			agentSession, agentReport = session, report
+		}
+		if f.asJSON {
+			if code := writeSetupJSONLine(f, from, report, session, target.isNode, out, errout); code != 0 {
+				progress.Close()
+				return code
+			}
+			if !report.OK {
+				progress.Close()
+				return 1
+			}
+			continue
+		}
+		if !report.OK {
+			progress.Close()
+			if target.isNode {
+				fmt.Fprintln(out, setupSummary(report, styleFor(out, true)))
+				if agentSession != nil && agentSession.Token != "" && (agentSession.TokenLive && (!agentSession.TokenStored || f.showToken)) {
+					fmt.Fprintf(out, "\nadmin token for %s (%s): %s\n", terminalSafe(from.project+"/"+f.env), styleFor(out, true).paint(toneWarning, "shown once, store it now"), agentSession.Token)
+				}
+				return 1
+			}
+			return writeSetupReport(ctx, f, from, report, session, out, errout)
+		}
+	}
+	progress.Close()
+	if f.asJSON {
+		return 0
+	}
+	if len(targets) == 1 && targets[0].isNode {
+		fmt.Fprintln(out, setupSummary(lastReport, styleFor(out, true)))
+		return 0
+	}
+	summary := agentReport
+	if len(targets) > 1 {
+		summary.Target = strings.Join(serverNames, ", ")
+	}
+	return writeSetupReport(ctx, f, from, summary, agentSession, out, errout)
+}
+
+func runSetupTarget(ctx context.Context, f setupFlags, from setupFrom, target setupTarget, progress *progressLine, indent string, words bool, out, errout io.Writer) (setupReport, *setup.Session) {
 	var preflightErr error
 	var steps []setup.Step
-	opts := setup.Options{Local: f.local, Env: f.env, Project: from.project, CLIConfig: f.config}
-	if f.remove {
+	opts := setup.Options{Local: target.local, Env: f.env, Project: from.project, CLIConfig: f.config}
+	switch {
+	case f.remove:
 		steps = setup.RemovalSteps(f.purge)
-	} else {
-		steps = setup.Steps()
+	case target.isNode:
+		steps = setup.NodeSteps()
+		opts.Server = target.server
+		opts.Labels = target.labels
+		opts.DefaultListenIP = target.defaultListenIP
+		opts.Binary, opts.NoInstallDocker = f.binary, f.noInstall
+		opts.Build, opts.ReleaseURL = setupBuild(), os.Getenv("KEDGR_RELEASE_URL")
+	default:
+		if target.server != "" {
+			steps = setup.AgentSteps()
+		} else {
+			steps = setup.Steps()
+		}
 		preflightErr = checkSetupTokenEnv(from.project, f.env, f.config)
-		if !f.local {
+		if !target.local {
 			if h, err := KeyHome(); err == nil && filepath.IsAbs(h) {
 				opts.KeyHome = h
 			}
@@ -122,30 +273,29 @@ func runSetupWithContext(ctx context.Context, args []string, out, errout io.Writ
 		opts.NewWrapKey = setupNewWrapKey
 		opts.Network, opts.Protected = from.network, from.protected
 		opts.ClusterAlertsGiven, opts.ClusterAlerts = f.clusterAlertsGiven, f.clusterAlerts
-		opts.ListenIP, opts.ListenPort, opts.DefaultListenIP = f.listenIP, f.listenPort, f.defaultListenIP
-		opts.Server = f.agentServer
+		opts.ListenIP, opts.ListenPort, opts.DefaultListenIP = f.listenIP, f.listenPort, target.defaultListenIP
+		opts.Server = target.server
+		opts.Labels = target.labels
 		opts.Binary, opts.KeyFile, opts.NewToken, opts.NoInstallDocker = f.binary, f.keyFile, f.newToken, f.noInstall
 		opts.Build, opts.ReleaseURL, opts.Doctor = setupBuild(), os.Getenv("KEDGR_RELEASE_URL"), setupDoctor
 		opts.Tokens = agentclient.Tokens(ctx)
 	}
 
-	report := setupReport{Project: from.project, Environment: f.env, Target: f.host, DryRun: f.dry, Remove: f.remove, Steps: []setup.StepResult{}}
-	if f.local {
+	report := setupReport{Project: from.project, Environment: f.env, Server: target.server, Target: target.host, DryRun: f.dry, Remove: f.remove, Steps: []setup.StepResult{}}
+	if target.local {
 		report.Target = "this server"
 	}
-	progress := newProgressLine(errout, !f.asJSON && !f.verbose && stderrTerminal(errout))
-	words := !f.verbose && stderrTerminal(out)
 	opts.StepStarted = progress.Start
 	show := func(r setup.StepResult) {
 		report.Steps = append(report.Steps, r)
 		if !f.asJSON {
-			progress.Finish(out, r, words)
+			progress.FinishIndented(out, indent, r, words)
 		}
 	}
 	var session *setup.Session
 	if preflightErr != nil {
 		show(setup.StepResult{Step: "check", Status: setup.StatusFailed, Detail: terminalSafe(preflightErr.Error())})
-	} else if runner, err := newSetupRunner(f.host, f.local); err != nil {
+	} else if runner, err := newSetupRunner(target.host, target.local); err != nil {
 		show(setup.StepResult{Step: "connect", Status: setup.StatusFailed, Detail: terminalSafe(err.Error())})
 	} else {
 		report.Target = runner.Target()
@@ -156,8 +306,41 @@ func runSetupWithContext(ctx context.Context, args []string, out, errout io.Writ
 		}
 		report.OK = setup.Run(ctx, session, steps, show)
 	}
-	progress.Close()
-	return writeSetupReport(ctx, f, from, report, session, out, errout)
+	return report, session
+}
+
+func writeSetupJSONLine(f setupFlags, from setupFrom, report setupReport, session *setup.Session, isNode bool, out, errout io.Writer) int {
+	if !isNode {
+		populateSetupReportOutcome(f, from, &report, session, secretsStep{declared: !f.remove && from.manifest != nil && len(from.manifest.Secrets) > 0})
+	}
+	enc := json.NewEncoder(out)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(report); err != nil {
+		fmt.Fprintln(errout, "could not write the report")
+		return 1
+	}
+	return 0
+}
+
+func populateSetupReportOutcome(f setupFlags, from setupFrom, report *setupReport, session *setup.Session, secretStep secretsStep) {
+	// A failed run also shows an uncertain token because the server may have kept its configuration.
+	if !f.remove && session != nil && session.Token != "" && (session.TokenLive && (!session.TokenStored || f.showToken) || !report.OK && session.TokenUncertain) {
+		report.Token = session.Token
+	}
+	if !f.remove && session != nil {
+		report.TokenStored = session.TokenStored
+		if report.OK && !f.dry {
+			report.KeyCopy = session.KeyCopyPath
+		}
+	}
+	manifestDir := ""
+	if !f.remove && report.OK && !f.dry && f.dirGiven {
+		manifestDir = f.dir
+	}
+	if !f.remove && session != nil && report.OK && !f.dry {
+		report.NextSteps = setupNextSteps(nextSteps{id: scope.ID{Project: from.project, Environment: f.env}, keyCopy: report.KeyCopy, keyUnsettled: session.KeyUnsettled, keyFileGiven: f.keyFileGiven, envFromVariable: f.envFromVariable, newToken: f.newToken, config: f.config, local: f.local, tokenEnv: session.TokenEnv, storeToken: report.Token != "" && !session.TokenStored, ingress: from.ingress, manifestDir: manifestDir, secrets: secretStep, inferProject: from.manifest != nil,
+			clusterSetup: f.clusterSetupCommand(from.project), clusterSecrets: session.ClusterAlertSecretNames()})
+	}
 }
 
 func setupCommandLog(errout io.Writer, json bool) *setup.CommandLog {
@@ -216,10 +399,9 @@ func writeSetupReport(ctx context.Context, f setupFlags, from setupFrom, report 
 			clusterSetup: f.clusterSetupCommand(from.project), clusterSecrets: session.ClusterAlertSecretNames()})
 	}
 	if f.asJSON {
-		// Keep characters in next steps readable.
+		// Keep characters in next steps readable; emit one JSON object per line (JSON Lines).
 		enc := json.NewEncoder(out)
 		enc.SetEscapeHTML(false)
-		enc.SetIndent("", "  ")
 		if err := enc.Encode(report); err != nil {
 			fmt.Fprintln(errout, "could not write the report")
 			return 1
@@ -243,6 +425,7 @@ type setupFlags struct {
 	local, newToken, showToken, noInstall, dry, asJSON, verbose bool
 	remove, purge                                               bool
 	envFromVariable, keyFileGiven, dirGiven                     bool
+	hostGiven, serverGiven                                      bool
 	listenIP, defaultListenIP                                   net.IP
 	listenPort                                                  int
 	server, clusterSecret                                       string
@@ -415,6 +598,7 @@ func parseSetupFlags(args []string, errout io.Writer, fset *flag.FlagSet, opts *
 			f.defaultListenIP = net.ParseIP(dest.Address)
 		}
 	}
+	f.hostGiven, f.serverGiven = hostGiven, serverGiven
 	return *f, from, 0
 }
 
