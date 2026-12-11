@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -467,5 +468,100 @@ func TestComposePlanRefusesABindDeviceInsideTheComposeDirectory(t *testing.T) {
 				t.Fatalf("blockers %q, want device blocker=%t", plan.Blockers, tc.blocked)
 			}
 		})
+	}
+}
+
+func TestComposePlanRefusesUndeclaredExistingProjectBindVolume(t *testing.T) {
+	const (
+		root = "/srv/compose"
+		want = "volume shop-test-db_data binds a path inside the server's Compose directory, which the next deploy replaces; move its data out of that directory and remove the volume first"
+	)
+	if got := existingDeviceBlocker("shop-test-db_data"); got != want || !PublicMessage(got) {
+		t.Fatalf("existingDeviceBlocker = %q (public %t), want %q (public)", got, PublicMessage(got), want)
+	}
+	for _, tc := range []struct {
+		name     string
+		declared map[string]composeConfigVolume
+		existing map[string]engine.VolumeInfo
+		want     []string
+	}{
+		{
+			name:     "existing bind inside root when file declares only data_v2",
+			declared: map[string]composeConfigVolume{"data_v2": {Name: "shop-test-db_data_v2"}},
+			existing: map[string]engine.VolumeInfo{
+				"shop-test-db_data": {Driver: "local", Options: map[string]string{"type": "none", "o": "bind", "device": root + "/shop-test-db/data"}},
+			},
+			want: []string{want},
+		},
+		{
+			name:     "existing bind inside root when file drops volumes",
+			existing: map[string]engine.VolumeInfo{
+				"shop-test-db_data": {Driver: "local", Options: map[string]string{"type": "none", "o": "rbind", "device": root + "/shop-test-db/data"}},
+			},
+			want: []string{want},
+		},
+		{
+			name:     "existing bind outside root gets no blocker",
+			declared: map[string]composeConfigVolume{"data_v2": {Name: "shop-test-db_data_v2"}},
+			existing: map[string]engine.VolumeInfo{
+				"shop-test-db_data": {Driver: "local", Options: map[string]string{"type": "none", "o": "bind", "device": "/srv/data"}},
+			},
+			want: nil,
+		},
+		{
+			name:     "declared volume gets only declared blocker, no double blocker",
+			declared: map[string]composeConfigVolume{"data": {Name: "shop-test-db_data", Driver: "local", DriverOpts: map[string]string{"type": "none", "o": "bind", "device": root + "/shop-test-db/data"}}},
+			existing: map[string]engine.VolumeInfo{
+				"shop-test-db_data": {Driver: "local", Options: map[string]string{"type": "none", "o": "bind", "device": root + "/shop-test-db/data"}},
+			},
+			want: []string{deviceBlocker("data")},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := buildComposePlan(composeInputs{
+				Project:        "shop-test-db",
+				App:            "db",
+				Root:           root,
+				Admin:          true,
+				Config:         composeConfigFile{Services: map[string]composeConfigService{"database": {Image: "alpine:3.20"}}, Volumes: tc.declared},
+				ProjectVolumes: tc.existing,
+			})
+			if !slices.Equal(plan.Blockers, tc.want) {
+				t.Fatalf("blockers %q, want %q", plan.Blockers, tc.want)
+			}
+		})
+	}
+
+	runner := &fakeCompose{
+		config: `{"services":{"database":{"image":"alpine:3.20","volumes":[{"type":"volume","source":"data_v2","target":"/data"}]}},"volumes":{"data_v2":{"name":"shop-test-db_data_v2"}}}`,
+		hashes: hashOne,
+	}
+	docker := newComposeDocker()
+	c, _ := composeController(t, runner, docker)
+	docker.projectVolumes = []string{"shop-test-db_data"}
+	docker.volumeInfo = map[string]engine.VolumeInfo{
+		"shop-test-db_data": {
+			Driver:  "local",
+			Options: map[string]string{"type": "none", "o": "bind", "device": filepath.Join(c.composeDir("shop-test-db"), "data")},
+			Labels:  composeOwned(nil),
+		},
+	}
+	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, composeReq("switch-vol", composeFileOne, composeApp(false)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(plan.Compose.Blockers, []string{want}) {
+		t.Fatalf("controller plan blockers %q, want [%q]", plan.Compose.Blockers, want)
+	}
+
+	// An incomplete or failed project-volume inventory fails the plan closed rather than treating it as empty.
+	docker.projectVolumesErr = context.DeadlineExceeded
+	if _, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, composeReq("inv-err", composeFileOne, composeApp(false))); !errors.Is(err, errComposePlan) {
+		t.Fatalf("failed inventory: err %v, want %v", err, errComposePlan)
+	}
+	docker.projectVolumesErr = nil
+	docker.projectVolumes = []string{"-invalid"}
+	if _, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, composeReq("bad-name", composeFileOne, composeApp(false))); !errors.Is(err, errComposePlan) {
+		t.Fatalf("invalid volume name in inventory: err %v, want %v", err, errComposePlan)
 	}
 }

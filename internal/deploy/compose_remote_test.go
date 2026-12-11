@@ -417,11 +417,12 @@ func TestComposeReadsDockerStateOnTheAppsServer(t *testing.T) {
 	}{
 		// With no applied release yet, placement preflight checks other servers (a ProjectVolumes) to confirm the
 		// project has no retained volumes there (L3); every Compose state read stays on b.
-		{name: "b answers", reads: []string{"a ProjectVolumes", "b ComposeContainers", "b InspectImageContent", "b InspectVolume", "b ps", "b InspectContainer"}},
+		{name: "b answers", reads: []string{"a ProjectVolumes", "b ComposeContainers", "b InspectImageContent", "b InspectVolume", "b ProjectVolumes", "b ps", "b InspectContainer"}},
 		{name: "b cannot be reached", lookup: &engine.ServerError{Server: "b", Fault: engine.ServerUnreachable}, want: "server b is unreachable"},
 		{name: "a plan read gets no answer", failing: "b ComposeContainers", want: "server b is unreachable", reads: []string{"a ProjectVolumes", "b ComposeContainers"}},
 		{name: "an image read gets no answer", failing: "b InspectImageContent", want: "server b is unreachable", reads: []string{"a ProjectVolumes", "b ComposeContainers", "b InspectImageContent"}},
-		{name: "the wait's ps gets no answer", failing: "b ps", want: "server b is unreachable", reads: []string{"a ProjectVolumes", "b ComposeContainers", "b InspectImageContent", "b InspectVolume", "b ps"}},
+		{name: "project volume inventory gets no answer", failing: "b ProjectVolumes", want: "server b is unreachable", reads: []string{"a ProjectVolumes", "b ComposeContainers", "b InspectImageContent", "b InspectVolume", "b ProjectVolumes"}},
+		{name: "the wait's ps gets no answer", failing: "b ps", want: "server b is unreachable", reads: []string{"a ProjectVolumes", "b ComposeContainers", "b InspectImageContent", "b InspectVolume", "b ProjectVolumes", "b ps"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runner := &fakeCompose{config: configOne, hashes: hashOne}
@@ -706,6 +707,49 @@ func TestRemoteComposeRelativeVolumeDeviceIsBlocked(t *testing.T) {
 	}
 	if got := deviceBlocker("data"); got != want || !PublicMessage(got) {
 		t.Errorf("the volume device refusal %q, public %t; want %q, public", got, PublicMessage(got), want)
+	}
+	op, _, err := admit(t, c, context.Background(), admin, composeReq("deploy", composeFileOne, m))
+	if err == nil {
+		if got := waitOperation(t, c, op.ID); got.State != "failed" || got.Err != want {
+			t.Fatalf("deploy: %s %q, want failed with %q", got.State, got.Err, want)
+		}
+	} else if err.Error() != want {
+		t.Errorf("deploy refused with %q, want %q", err, want)
+	}
+	if slices.Contains(calls.taken(), "b up replace") {
+		t.Errorf("Compose runs %q, want no up on b", calls.taken())
+	}
+}
+
+// An existing project volume on b that binds inside b's Compose root blocks a deploy even after the incoming Compose
+// file switches to a new named volume, preventing replaceProjectDir on b from deleting its data.
+func TestRemoteComposeExistingBindVolumeBlocksSwitchToNewVolume(t *testing.T) {
+	project := "shop-test-db"
+	runner := &fakeCompose{
+		config: `{"services":{"database":{"image":"alpine:3.20","volumes":[{"type":"volume","source":"data_v2","target":"/data"}]}},"volumes":{"data_v2":{"name":"shop-test-db_data_v2"}}}`,
+		hashes: hashOne,
+	}
+	c, calls, m := remoteComposeController(t, runner)
+	hs := c.Hosts.(networkHosts)
+	b := hs.by["b"].(networkHost)
+	b.composeDocker = newComposeDocker()
+	b.composeDocker.projectVolumes = []string{"shop-test-db_data"}
+	b.composeDocker.volumeInfo = map[string]engine.VolumeInfo{
+		"shop-test-db_data": {
+			Driver:  "local",
+			Options: map[string]string{"type": "none", "o": "bind", "device": nodeproto.ComposeDir(project) + "/data"},
+			Labels:  composeOwned(nil),
+		},
+	}
+	hs.by["b"] = b
+	admin := Actor{ID: "admin", Admin: true}
+	want := existingDeviceBlocker("shop-test-db_data")
+	plan, err := c.Plan(context.Background(), admin, composeReq("switch-vol", composeFileOne, m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(plan.Compose.Blockers, []string{want}) {
+		t.Fatalf("existing bind volume on b: blockers %q, want [%q]", plan.Compose.Blockers, want)
 	}
 	op, _, err := admit(t, c, context.Background(), admin, composeReq("deploy", composeFileOne, m))
 	if err == nil {
