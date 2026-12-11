@@ -455,6 +455,10 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (plan Plan, 
 			return Plan{}, nil, errors.New("adoption selector must match the running digest")
 		}
 	}
+	check = "adoption placement"
+	if err := c.checkPlacement(ctx, req.Manifest, []string{req.App}, true); err != nil {
+		return Plan{}, nil, err
+	}
 	return p, bindings, nil
 }
 

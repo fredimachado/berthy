@@ -2,7 +2,9 @@ package deploy
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -276,5 +278,64 @@ func seedComposeRelease(t *testing.T, s *state.Store, m manifest.Manifest) {
 	}
 	if err := s.Finish(ctx, op.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: "db", Digest: digestOf("compose"), Manifest: raw}}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Image adoption runs the live placement and data-location checks before recording a binding or applied release.
+// Pinning an adopted service to worker b while its live volume sits on the agent a is refused with no state written (L6).
+func TestAdoptionChecksPlacementAndDataLocation(t *testing.T) {
+	ctx := context.Background()
+	admin := Actor{ID: "admin", Admin: true}
+	c, e, hs := placementCluster(t)
+	hs.volumes = map[string]map[string]string{"a": {"proj-test_data": "yes"}}
+
+	adoptManifest := func(server string) manifest.Manifest {
+		m := placedManifest(onServer(server), true, "data:/data")
+		app := m.Apps["web"]
+		app.Image = "docker.io/example/web"
+		role := app.Roles["web"]
+		role.Service = "existing"
+		app.Roles = map[string]manifest.Role{"web": role}
+		m.Apps["web"] = app
+		return m
+	}
+
+	mConflict := adoptManifest("b")
+	e.spec = adoptedService(t, mConflict.Apps["web"].Roles["web"], "json-file")
+
+	runAdmin := func(req Request) state.Operation {
+		t.Helper()
+		op, _, err := admit(t, c, ctx, admin, req)
+		if err != nil {
+			t.Fatalf("admit(%s): %v", req.RequestID, err)
+		}
+		return waitOperation(t, c, op.ID)
+	}
+
+	// 1. Conflicting pin (worker b while volume is on agent a) is refused in Plan and Execute, leaving no binding or release.
+	reqConflict := Request{DeployRequest: api.DeployRequest{RequestID: "adopt-conflict", Kind: "deploy", App: "web", Adopt: true, Manifest: mConflict}}
+	if _, err := c.Plan(ctx, admin, reqConflict); err == nil || err.Error() != movedData || !PublicMessage(movedData) {
+		t.Fatalf("Plan adoption with conflicting pin = %v, want %q", err, movedData)
+	}
+	if op := runAdmin(reqConflict); op.State != "failed" || op.Err != movedData {
+		t.Fatalf("Execute adoption with conflicting pin = %s %q, want failed %q", op.State, op.Err, movedData)
+	}
+	if bindings, err := c.Store.Bindings(ctx, "web"); err != nil || len(bindings) != 0 {
+		t.Fatalf("refused adoption wrote bindings: %v, %v", bindings, err)
+	}
+	if _, err := c.Store.Applied(ctx, "web"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("refused adoption wrote applied release: %v", err)
+	}
+
+	// 2. Matching pin (agent a where the volume actually lives) succeeds and records the binding and applied release.
+	reqMatch := Request{DeployRequest: api.DeployRequest{RequestID: "adopt-match", Kind: "deploy", App: "web", Adopt: true, Manifest: adoptManifest("a")}}
+	if _, err := c.Plan(ctx, admin, reqMatch); err != nil {
+		t.Fatalf("Plan adoption with matching pin: %v", err)
+	}
+	if op := runAdmin(reqMatch); op.State != "succeeded" {
+		t.Fatalf("Execute adoption with matching pin = %s %q", op.State, op.Err)
+	}
+	if bindings, err := c.Store.Bindings(ctx, "web"); err != nil || len(bindings) != 1 || bindings[0].Name != "existing" {
+		t.Fatalf("matching adoption bindings = %v, %v", bindings, err)
 	}
 }
