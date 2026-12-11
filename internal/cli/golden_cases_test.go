@@ -43,7 +43,7 @@ func goldenSetup(t *testing.T) string {
 	old := hiddenInput
 	hiddenInput = func() (func(context.Context) ([]byte, error), bool) { return nil, false }
 	t.Cleanup(func() { hiddenInput = old })
-	f := setupFlags{env: "prod", config: "/home/me/.config/kedgr/config.json"}
+	f := setupFlags{env: "prod"}
 	from := setupFrom{project: "todo", manifest: &manifest.Manifest{}, ingress: true}
 	report := setupReport{Project: "todo", Environment: "prod", Target: "ops@192.168.50.5", OK: true}
 	session := &setup.Session{KeyCopyPath: "/home/me/.kedgr/keys/kedgr.todo.prod.91c0aa11bb22cc33.key", Token: "<token>", TokenLive: true, TokenEnv: "KEDGR_TODO_PROD_TOKEN"}

@@ -1703,6 +1703,41 @@ func TestCLIConfigStep(t *testing.T) {
 			t.Errorf("the file was written")
 		}
 	})
+	t.Run("an explicit path in a missing folder", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "fresh", "deeper")
+		path := filepath.Join(dir, "config.json")
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("the directory already exists: %v", err)
+		}
+		r := run(t, path, false)
+		if r.Status != StatusChanged {
+			t.Fatalf("cli_config = %+v", r)
+		}
+		dst, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !modeIs(dst, 0o700) {
+			t.Errorf("directory mode = %v", dst.Mode())
+		}
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !modeIs(st, 0o600) {
+			t.Errorf("file mode = %v", st.Mode())
+		}
+	})
+	t.Run("a dry run creates no folder", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "fresh", "deeper")
+		path := filepath.Join(dir, "config.json")
+		if r := run(t, path, true); r.Status != StatusWouldChange {
+			t.Fatalf("cli_config = %+v", r)
+		}
+		if _, err := os.Stat(dir); err == nil {
+			t.Errorf("the folder was created")
+		}
+	})
 	t.Run("without --config it writes the default file", func(t *testing.T) {
 		r := run(t, "", false)
 		dir, err := os.UserConfigDir()

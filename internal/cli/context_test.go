@@ -125,6 +125,57 @@ func TestContextAddCreatesTheFileAndItsDirectory(t *testing.T) {
 	}
 }
 
+func TestContextAddCreatesTheDirectoryOfAnExplicitConfig(t *testing.T) {
+	isolatedUserConfig(t)
+	dir := filepath.Join(t.TempDir(), "fresh", "deeper")
+	cfg := filepath.Join(dir, "config.json")
+	t.Setenv("CTX_EXPLICIT_TOKEN", "tok")
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("the directory already exists: %v", err)
+	}
+	code, out, errs := runCLI("context", "add", "--project", "demo", "-e", "dev", "--url", "http://127.0.0.1:9", "--token-env", "CTX_EXPLICIT_TOKEN", "--config", cfg)
+	if code != 0 {
+		t.Fatalf("add: exit %d stderr %q stdout %q", code, errs, out)
+	}
+	dst, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && dst.Mode().Perm() != 0o700 {
+		t.Errorf("directory mode = %v", dst.Mode())
+	}
+	got, err := agentclient.ReadConfig(cfg)
+	if err != nil || got.Projects["demo"].Environments["dev"] != (agentclient.Environment{URL: "http://127.0.0.1:9", TokenEnv: "CTX_EXPLICIT_TOKEN"}) {
+		t.Fatalf("file: %+v %v", got, err)
+	}
+}
+
+func TestContextAddLeavesAnExistingDirectoryAsItIs(t *testing.T) {
+	isolatedUserConfig(t)
+	dir := filepath.Join(t.TempDir(), "existing")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := filepath.Join(dir, "config.json")
+	t.Setenv("CTX_KEEP_TOKEN", "tok")
+	code, out, errs := runCLI("context", "add", "--project", "demo", "-e", "dev", "--url", "http://127.0.0.1:9", "--token-env", "CTX_KEEP_TOKEN", "--config", cfg)
+	if code != 0 {
+		t.Fatalf("add: exit %d stderr %q stdout %q", code, errs, out)
+	}
+	dst, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && dst.Mode().Perm() != 0o755 {
+		t.Errorf("directory mode = %v", dst.Mode())
+	}
+}
+
 func TestContextAddUpdatesAnEntryAndKeepsTheOthers(t *testing.T) {
 	isolatedUserConfig(t)
 	cfg := filepath.Join(t.TempDir(), "config.json")
