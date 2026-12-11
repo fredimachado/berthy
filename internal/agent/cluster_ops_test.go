@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -256,6 +258,127 @@ func TestDiskCheckNamesKeepTheAgentServers(t *testing.T) {
 		}
 		if res := byName["disk:api1:/"].Run(context.Background()); res.State != monitor.Critical {
 			t.Errorf("remote disk:api1:/ = %+v, want critical from remote collector", res)
+		}
+	})
+}
+
+type flakyNodesCluster struct {
+	engine.Cluster
+	mu    sync.Mutex
+	nodes []engine.Node
+	err   error
+}
+
+func (c *flakyNodesCluster) Nodes(context.Context) ([]engine.Node, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err != nil {
+		return nil, c.err
+	}
+	return c.nodes, nil
+}
+
+func TestClusterChecksInventoryFailurePreservesServerAlerts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer synctest.Wait()
+		defer cancel()
+
+		agentCol := metrics.New(fixedHost{metrics.Host{Mounts: []metrics.Mount{
+			{Path: "/", Total: 10 << 30, Available: 8 << 30},
+		}}}, nilDocker{})
+		remoteCol := metrics.New(fixedHost{metrics.Host{Mounts: []metrics.Mount{
+			{Path: "/", Total: 10 << 30, Available: 500 << 20},
+		}}}, nilDocker{})
+		go agentCol.Run(ctx)
+		go remoteCol.Run(ctx)
+		synctest.Wait()
+
+		cl := &flakyNodesCluster{
+			nodes: []engine.Node{
+				{ID: "n1", Hostname: "pg", Role: "manager", State: "ready", ManagerReachability: "reachable"},
+				{ID: "n2", Hostname: "api1", Role: "worker", State: "ready"},
+			},
+		}
+		hs, err := engine.HostsOf("pg", map[string]engine.Host{"pg": opsHost{nodeDaemon: nodeDaemon{node: "n1"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dialFail := func(context.Context) (net.Conn, error) {
+			return nil, errors.New("connection refused")
+		}
+		hs.RegisterForTest(engine.Remote{NodeID: "n2", Address: netip.MustParseAddrPort("127.0.0.1:7711"), Token: []byte("tok")}, dialFail)
+
+		sh, f, _, _ := clusterRouteFile(t)
+		f.Server = "pg"
+		sh.Engine = engine.Assemble(cl, hs)
+		sh.Collector = agentCol
+		sh.Collectors = map[string]*metrics.Collector{"n2": remoteCol}
+		h := openClusterRouteHost(t, sh, f)
+
+		// First build succeeds and includes server:api1 and disk:api1:/.
+		initial := h.cluster.checks(ctx)
+		byName := map[string]monitor.Check{}
+		for _, ch := range initial {
+			byName[ch.Name()] = ch
+		}
+		if _, ok := byName["server:api1"]; !ok {
+			t.Fatalf("initial checks missing server:api1: %v", sortedCheckNames(byName))
+		}
+		if _, ok := byName["disk:api1:/"]; !ok {
+			t.Fatalf("initial checks missing disk:api1:/: %v", sortedCheckNames(byName))
+		}
+
+		// Record a persisted critical state for server:api1, then simulate a failed inventory read on rebuild.
+		m := &monitor.Monitor{
+			Store:  h.cluster.store,
+			Checks: h.cluster.checks,
+		}
+		go m.Run(ctx)
+		synctest.Wait()
+
+		// Advance past 2 failures (2 * 30s) so server:api1 becomes critical in the store.
+		<-time.After(65 * time.Second)
+		synctest.Wait()
+
+		stored, err := h.cluster.store.Checks(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		foundCrit := false
+		for _, st := range stored {
+			if st.Name == "server:api1" && st.State == "critical" {
+				foundCrit = true
+			}
+		}
+		if !foundCrit {
+			t.Fatalf("expected persisted critical state for server:api1 before inventory failure, got %+v", stored)
+		}
+
+		// Now fail Swarm inventory reads and trigger a monitor rebuild.
+		cl.mu.Lock()
+		cl.err = errors.New("swarm manager unavailable")
+		cl.mu.Unlock()
+
+		m.Kick()
+		<-time.After(6 * time.Second)
+		synctest.Wait()
+
+		after, err := h.cluster.store.Checks(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stillCrit := false
+		for _, st := range after {
+			if st.Name == "server:api1" && st.State == "critical" {
+				stillCrit = true
+			}
+		}
+		if !stillCrit {
+			t.Fatalf("inventory failure during rebuild erased server:api1 alert; store has %+v", after)
+		}
+		if got := h.cluster.checks(ctx); got != nil {
+			t.Fatalf("checks() during inventory failure returned %d checks, want nil (incomplete rebuild)", len(got))
 		}
 	})
 }

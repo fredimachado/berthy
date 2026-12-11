@@ -154,7 +154,11 @@ func (c *Cluster) checks(ctx context.Context) []monitor.Check {
 	}
 	out = append(out, monitor.MemoryCheck(samples))
 	out = append(out, hostChecks(c.shared.Engine, c.alertConfig.Listen)...)
-	out = append(out, c.clusterMultiServerChecks(ctx)...)
+	multi, ok := c.clusterMultiServerChecks(ctx)
+	if !ok {
+		return nil
+	}
+	out = append(out, multi...)
 	if c.alerts != nil {
 		for _, channel := range c.publicAlertChannels(ctx) {
 			out = append(out, monitor.AlertSecretCheck(channel.name, func(ctx context.Context) (bool, string) {

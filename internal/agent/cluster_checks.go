@@ -44,10 +44,11 @@ func clusterCheckServer(name, agentServer string) string {
 }
 
 // clusterMultiServerChecks builds the cluster-level checks for Swarm managers, each registered remote server's
-// kedgr node, and each remote server's disk mounts.
-func (c *Cluster) clusterMultiServerChecks(ctx context.Context) []monitor.Check {
+// kedgr node, and each remote server's disk mounts. It returns ok=false when Swarm node inventory cannot be
+// read so the monitor treats the rebuild as incomplete and keeps its last successful check set.
+func (c *Cluster) clusterMultiServerChecks(ctx context.Context) ([]monitor.Check, bool) {
 	if c.shared.Engine == nil {
-		return nil
+		return nil, true
 	}
 	var out []monitor.Check
 	if cl := c.shared.Engine.Cluster(); cl != nil {
@@ -55,7 +56,7 @@ func (c *Cluster) clusterMultiServerChecks(ctx context.Context) []monitor.Check 
 	}
 	hs := c.shared.Engine.Hosts()
 	if hs == nil {
-		return out
+		return out, true
 	}
 	dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -63,7 +64,14 @@ func (c *Cluster) clusterMultiServerChecks(ctx context.Context) []monitor.Check 
 	agentSrv := hs.AgentServer()
 	for _, nodeID := range hs.RegisteredNodeIDs() {
 		name, err := names.ServerOf(dctx, nodeID)
-		if err != nil || name == "" || name == agentSrv {
+		if err != nil {
+			var unknown *engine.UnknownNodeError
+			if errors.As(err, &unknown) {
+				continue
+			}
+			return nil, false
+		}
+		if name == "" || name == agentSrv {
 			continue
 		}
 		out = append(out, serverNodeCheck(name, hs))
@@ -74,7 +82,14 @@ func (c *Cluster) clusterMultiServerChecks(ctx context.Context) []monitor.Check 
 			continue
 		}
 		name, err := names.ServerOf(dctx, nodeID)
-		if err != nil || name == "" || name == agentSrv {
+		if err != nil {
+			var unknown *engine.UnknownNodeError
+			if errors.As(err, &unknown) {
+				continue
+			}
+			return nil, false
+		}
+		if name == "" || name == agentSrv {
 			continue
 		}
 		sample, ok := col.Latest()
@@ -91,7 +106,7 @@ func (c *Cluster) clusterMultiServerChecks(ctx context.Context) []monitor.Check 
 			out = append(out, monitor.NamedDiskCheck("disk:"+name+":"+path, col.Latest, path, path == holder))
 		}
 	}
-	return out
+	return out, true
 }
 
 func (c *Cluster) remoteDockerDataRoot(ctx context.Context, server, nodeID string) string {
