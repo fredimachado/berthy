@@ -32,7 +32,11 @@ func updateFixture(t *testing.T) (selfupdate.Config, *selfupdatetest.Site, []byt
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := filepath.Join(t.TempDir(), "kedgr.exe")
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "kedgr.exe")
 	if err := os.WriteFile(target, previousUpdateBinary(binary), 0700); err != nil {
 		t.Fatal(err)
 	}
