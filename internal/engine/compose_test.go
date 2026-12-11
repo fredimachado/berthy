@@ -330,8 +330,12 @@ func TestInspectVolumeRefusesIncompleteResponse(t *testing.T) {
 		{"empty driver", `{"Name":"shop-db_data","Driver":"","Options":null}`, true},
 		{"missing options", `{"Name":"shop-db_data","Driver":"local"}`, true},
 		{"malformed options", `{"Name":"shop-db_data","Driver":"local","Options":"bad"}`, true},
+		{"null device option", `{"Name":"shop-db_data","Driver":"local","Options":{"o":"bind","device":null}}`, true},
+		{"number option value", `{"Name":"shop-db_data","Driver":"local","Options":{"o":"bind","device":123}}`, true},
 		{"malformed labels", `{"Name":"shop-db_data","Driver":"local","Options":null,"Labels":"bad"}`, true},
+		{"null label value", `{"Name":"shop-db_data","Driver":"local","Options":null,"Labels":{"com.docker.compose.project":null}}`, true},
 		{"valid plain volume with null options", `{"Name":"shop-db_data","Driver":"local","Options":null,"Labels":null}`, false},
+		{"valid empty options object", `{"Name":"shop-db_data","Driver":"local","Options":{},"Labels":{}}`, false},
 		{"valid bind volume", `{"Name":"shop-db_data","Driver":"local","Options":{"o":"bind","device":"/srv/data"}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

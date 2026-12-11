@@ -522,13 +522,13 @@ func parseVolumeInfo(wantName string, raw map[string]json.RawMessage) (VolumeInf
 	if !ok {
 		return VolumeInfo{}, errBad
 	}
-	var opts map[string]string
-	if json.Unmarshal(optsRaw, &opts) != nil {
+	opts, ok := parseStringMap(optsRaw)
+	if !ok {
 		return VolumeInfo{}, errBad
 	}
 	var labels map[string]string
 	if labelsRaw, ok := raw["Labels"]; ok {
-		if json.Unmarshal(labelsRaw, &labels) != nil {
+		if labels, ok = parseStringMap(labelsRaw); !ok {
 			return VolumeInfo{}, errBad
 		}
 	}
@@ -539,6 +539,25 @@ func parseVolumeInfo(wantName string, raw map[string]json.RawMessage) (VolumeInf
 		}
 	}
 	return VolumeInfo{Driver: driver, Options: opts, Labels: labels, CreatedAt: createdAt}, nil
+}
+
+// parseStringMap decodes a JSON null or an object whose every value is a JSON string, rejecting null or non-string entries.
+func parseStringMap(raw json.RawMessage) (map[string]string, bool) {
+	if string(bytes.TrimSpace(raw)) == "null" {
+		return nil, true
+	}
+	var m map[string]*string
+	if json.Unmarshal(raw, &m) != nil {
+		return nil, false
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		if v == nil {
+			return nil, false
+		}
+		out[k] = *v
+	}
+	return out, true
 }
 
 // VolumeExists reports whether Docker holds a volume with this name. Docker answers 404 for a volume it does not hold.
