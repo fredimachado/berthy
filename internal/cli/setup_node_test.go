@@ -50,14 +50,14 @@ type nodeFakeHost struct {
 	unregisterCnt  int
 
 	// Node-side state
-	nodeConfig     string // contents of /etc/kedgr/node.json
-	nodeConfigStat string // e.g. "root:kedgr 640"
-	nodeUnitSHA    string
-	nodeUnitBody   string
-	nodeActive     bool
-	nodeEnabled    bool
-	hasPrevBinary  bool
-	restoredPrev   bool
+	nodeConfig       string // contents of /etc/kedgr/node.json
+	nodeConfigStat   string // e.g. "root:kedgr 640"
+	nodeUnitSHA      string
+	nodeUnitBody     string
+	nodeActive       bool
+	nodeEnabled      bool
+	hasPrevBinary    bool
+	restoredPrev     bool
 	stoppedNode      bool
 	startedNode      bool
 	restartedNode    bool

@@ -79,9 +79,9 @@ type joinClusterFake struct {
 	failLabel   bool
 	failRotate  bool
 	handleLeave func(http.ResponseWriter, *http.Request)
-	keyPath    string
-	mgrClient  *swarmjoin.Client
-	joinClient *swarmjoin.Client
+	keyPath     string
+	mgrClient   *swarmjoin.Client
+	joinClient  *swarmjoin.Client
 }
 
 func newJoinClusterFake(t *testing.T, joinNodeID string) *joinClusterFake {
