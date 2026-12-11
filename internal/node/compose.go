@@ -572,7 +572,7 @@ func (n *node) composeProjectVolumes(ctx context.Context, project string) ([]str
 			return nil, errInspect
 		}
 	}
-	var volumes []struct {
+	var volumes []*struct {
 		Name          string
 		Labels        map[string]string
 		ClusterVolume json.RawMessage
@@ -582,8 +582,11 @@ func (n *node) composeProjectVolumes(ctx context.Context, project string) ([]str
 	}
 	seen := map[string]bool{}
 	for _, v := range volumes {
+		if v == nil || !dockername.Valid(v.Name) || v.Labels[composeProjectLabel] != project {
+			return nil, errInspect
+		}
 		cluster := len(v.ClusterVolume) > 0 && string(v.ClusterVolume) != "null"
-		if cluster || !dockername.Valid(v.Name) || v.Labels[composeProjectLabel] != project {
+		if cluster {
 			continue
 		}
 		seen[v.Name] = true

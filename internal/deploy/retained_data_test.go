@@ -701,3 +701,93 @@ func TestComposeRemoveRefusesEmptyObjectVolumeInventory(t *testing.T) {
 		}
 	})
 }
+
+func TestComposeRemoveRefusesIncompleteVolumeEntries(t *testing.T) {
+	newRawEngineHost := func(t *testing.T, body string) engine.Host {
+		t.Helper()
+		dir, err := os.MkdirTemp("", "kedgr-k37-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sock := filepath.Join(dir, "docker.sock")
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			t.Fatal(err)
+		}
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		})}
+		done := make(chan struct{})
+		go func() { defer close(done); _ = srv.Serve(ln) }()
+		t.Cleanup(func() { _ = srv.Close(); <-done; _ = os.RemoveAll(dir) })
+		hosts := engine.New(sock, "a", nil).Hosts()
+		h, err := hosts.Host(context.Background(), "a")
+		if err != nil {
+			t.Fatalf("Host(a): %v", err)
+		}
+		return h
+	}
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"empty entry object", `{"Volumes":[{}]}`},
+		{"missing project label", `{"Volumes":[{"Name":"shop-test-db_data"}]}`},
+	} {
+		t.Run(tc.name+" without --volumes", func(t *testing.T) {
+			ctx := context.Background()
+			c, _, hs := newRetainedCluster(t)
+			hs.projectVolumes = map[string]map[string][]string{"b": {"shop-test-db": {"shop-test-db_data"}}}
+			realHost := newRawEngineHost(t, tc.body)
+			h, err := hs.Host(ctx, "b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rh := h.(*retainedHost)
+			rh.postDownVolFn = func(ctx context.Context, project string) ([]string, error) {
+				return realHost.ProjectVolumes(ctx, project)
+			}
+			seedComposeRelease(t, c.Store, placedCompose(onServer("b")))
+
+			op := runRemoveReq(t, c, "k37-rm-keep", "db", false)
+			if op.State != "failed" {
+				t.Fatalf("remove without --volumes on %s: state=%s err=%q, want failed", tc.name, op.State, op.Err)
+			}
+			if _, err := c.Store.Applied(ctx, "db"); err != nil {
+				t.Fatalf("app should remain applied after %s: %v", tc.name, err)
+			}
+		})
+
+		t.Run(tc.name+" with --volumes", func(t *testing.T) {
+			ctx := context.Background()
+			c, _, hs := newRetainedCluster(t)
+			hs.projectVolumes = map[string]map[string][]string{"b": {"shop-test-db": {"shop-test-db_data"}}}
+			seedComposeRelease(t, c.Store, placedCompose(onServer("b")))
+			if op := runRemoveReq(t, c, "k37-seed-keep", "db", false); op.State != "succeeded" {
+				t.Fatalf("seed keep: state=%s err=%q", op.State, op.Err)
+			}
+			realHost := newRawEngineHost(t, tc.body)
+			h, err := hs.Host(ctx, "b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rh := h.(*retainedHost)
+			rh.downRan = false
+			rh.postDownVolFn = func(ctx context.Context, project string) ([]string, error) {
+				return realHost.ProjectVolumes(ctx, project)
+			}
+
+			op := runRemoveReq(t, c, "k37-rm-vols", "db", true)
+			if op.State != "failed" {
+				t.Fatalf("remove --volumes on %s: state=%s err=%q, want failed", tc.name, op.State, op.Err)
+			}
+			want := []state.RetainedData{{App: "db", Volume: "shop-test-db_data", Server: "b", Kind: "compose", Project: "shop-test-db"}}
+			if got, err := c.Store.RetainedData(ctx, "db"); err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("RetainedData after %s = %+v, err=%v, want %+v", tc.name, got, err, want)
+			}
+		})
+	}
+}

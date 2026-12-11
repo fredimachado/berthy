@@ -447,14 +447,20 @@ func (e *daemon) ProjectVolumes(ctx context.Context, project string) ([]string, 
 			return nil, errors.New("volume inventory unavailable")
 		}
 	}
-	var volumes []struct{ Name string }
+	var volumes []*struct {
+		Name   string
+		Labels map[string]string
+	}
 	if err = json.Unmarshal(volsRaw, &volumes); err != nil {
 		return nil, errors.New("volume inventory unavailable")
 	}
 	out := make([]string, 0, len(volumes))
 	for _, v := range volumes {
+		if v == nil || v.Labels["com.docker.compose.project"] != project {
+			return nil, errors.New("volume inventory unavailable")
+		}
 		if _, err = pathID(v.Name); err != nil {
-			return nil, err
+			return nil, errors.New("volume inventory unavailable")
 		}
 		out = append(out, v.Name)
 	}
