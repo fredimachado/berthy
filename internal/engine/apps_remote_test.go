@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -478,5 +480,124 @@ func TestRemoteComposeOwnershipCacheAndReuse(t *testing.T) {
 				t.Fatalf("shop/k2 = %q, want %q (all %v)", got["shop/k2"], "api2 none 0", got)
 			}
 		})
+	})
+}
+
+func TestRemoteComposeAdoptionInvalidatesCachedScopeRefusal(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("services:\n  web:\n    image: nginx:latest\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			mu       sync.Mutex
+			adopted  = map[string]bool{}
+			inspHits = map[string]int{}
+		)
+		node := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1.44/containers/json":
+				io.WriteString(w, `[{"Id":"a1","Image":"img","State":"running","Labels":{"com.docker.compose.project":"adoptme","com.docker.compose.service":"web"}},`+ //nolint:errcheck // The agent's decode determines the result.
+					`{"Id":"u1","Image":"img","State":"running","Labels":{"com.docker.compose.project":"upme","com.docker.compose.service":"web"}},`+
+					`{"Id":"f9","Image":"img","State":"running","Labels":{"com.docker.compose.project":"foreign","com.docker.compose.service":"db"}}]`)
+			case nodeproto.ComposePath:
+				var req nodeproto.ComposeRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					http.Error(w, "{}", http.StatusBadRequest)
+					return
+				}
+				if req.Command.Kind == "install" || req.Command.Kind == "up" {
+					mu.Lock()
+					adopted[req.Project] = true
+					mu.Unlock()
+				}
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"exit":0}`) //nolint:errcheck // The agent's decode determines the result.
+			case "/v1.44/containers/a1/json", "/v1.44/containers/u1/json", "/v1.44/containers/f9/json":
+				id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1.44/containers/"), "/json")
+				proj := map[string]string{"a1": "adoptme", "u1": "upme", "f9": "foreign"}[id]
+				mu.Lock()
+				inspHits[id]++
+				ok := adopted[proj]
+				mu.Unlock()
+				if !ok {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusForbidden)
+					io.WriteString(w, `{"fault":"scope"}`) //nolint:errcheck // The agent's decode determines the result.
+					return
+				}
+				io.WriteString(w, `{"Id":"`+id+`","State":{"Health":{"Status":"healthy"}}}`) //nolint:errcheck // The agent's decode determines the result.
+			default:
+				http.Error(w, "{}", http.StatusInternalServerError)
+			}
+		})
+		l := newPipeListener()
+		serveOn(t, l, node)
+		remote := newRemoteHost(Remote{NodeID: "n2", Token: []byte("token")}, l.connect)
+		t.Cleanup(remote.http.CloseIdleConnections)
+
+		// 1. Before adoption, a1, u1, and f9 are all refused with 403 scope and cached.
+		inv, err := remote.ReplicaInventory(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(inv.Compose) != 0 {
+			t.Fatalf("before adoption: ReplicaInventory.Compose = %+v, want empty", inv.Compose)
+		}
+		if _, err := remote.ReplicaInventory(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		a1Before, u1Before, f9Before := inspHits["a1"], inspHits["u1"], inspHits["f9"]
+		mu.Unlock()
+		if a1Before != 1 || u1Before != 1 || f9Before != 1 {
+			t.Fatalf("cached refusals before adoption: a1=%d u1=%d f9=%d, want 1/1/1", a1Before, u1Before, f9Before)
+		}
+
+		// 2. Adopt "adoptme" via ComposeInstall without recreating a1 (unchanged container ID).
+		if _, _, err := remote.RunCompose(t.Context(), ComposeRun{Project: "adoptme", Dir: dir, Command: ComposeInstall{}}); err != nil {
+			t.Fatalf("RunCompose install adoptme: %v", err)
+		}
+
+		// Next inventory MUST show a1 immediately, while u1 and f9 stay cached refused (zero new inspects).
+		inv, err = remote.ReplicaInventory(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(inv.Compose) != 1 || inv.Compose[0].Ref.Name != "adoptme" {
+			t.Fatalf("after adoptme install: ReplicaInventory.Compose = %+v, want [adoptme]", inv.Compose)
+		}
+		refs, err := remote.Containers(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(refs) != 1 || refs[0].ID != "a1" {
+			t.Fatalf("after adoptme install: Containers = %+v, want [a1]", refs)
+		}
+		mu.Lock()
+		a1After, u1After, f9After := inspHits["a1"], inspHits["u1"], inspHits["f9"]
+		mu.Unlock()
+		if a1After != 2 || u1After != 1 || f9After != 1 {
+			t.Fatalf("inspects after adoptme install: a1=%d u1=%d f9=%d, want 2/1/1", a1After, u1After, f9After)
+		}
+
+		// 3. Deploy "upme" via ComposeUp without recreating u1 (unchanged container ID).
+		if _, _, err := remote.RunCompose(t.Context(), ComposeRun{Project: "upme", Dir: dir, Command: ComposeUp{Mode: UpGuarded}}); err != nil {
+			t.Fatalf("RunCompose up upme: %v", err)
+		}
+		inv, err = remote.ReplicaInventory(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(inv.Compose) != 2 {
+			t.Fatalf("after upme up: ReplicaInventory.Compose = %+v, want [a1 u1]", inv.Compose)
+		}
+		mu.Lock()
+		a1Final, u1Final, f9Final := inspHits["a1"], inspHits["u1"], inspHits["f9"]
+		mu.Unlock()
+		if a1Final != 2 || u1Final != 2 || f9Final != 1 {
+			t.Fatalf("inspects after upme up: a1=%d u1=%d f9=%d, want 2/2/1", a1Final, u1Final, f9Final)
+		}
 	})
 }

@@ -46,11 +46,18 @@ type client struct {
 	// token is the node token of a registered server's client, which upgrade sends on its raw connection; the HTTP client's
 	// authTransport sends it on every other request. The agent's own client has none.
 	token []byte
-	// owned caches remote Compose ownership answers by container ID (true = node accepted, false = node refused 403 scope).
-	// A container ID's Compose project never changes; entries absent from the latest container list are evicted, and errors
-	// are never cached.
-	ownedMu sync.Mutex
-	owned   map[string]bool
+	// owned caches remote Compose ownership answers by container ID (owned=true = node accepted; owned=false = node
+	// refused 403 scope, tagged with the container's Compose project so a successful deploy or adoption of that project
+	// on this host drops its cached refusals). ownedEpoch tracks per-project invalidations so an in-flight refusal never
+	// overwrites a concurrent adopt/deploy. Entries absent from the latest container list are evicted; errors are never cached.
+	ownedMu    sync.Mutex
+	owned      map[string]ownedEntry
+	ownedEpoch map[string]uint64
+}
+
+type ownedEntry struct {
+	owned   bool
+	project string
 }
 
 // manager is the Swarm manager API of the agent's cluster, which the agent's daemon serves.
@@ -229,9 +236,9 @@ type ownershipResult struct {
 }
 
 // checkComposeOwnership resolves remote Compose ownership for candidates (each from cs, with no Kedgr scope labels),
-// caching true (200 with matching ID) and false (403 scope) by container ID and evicting cache entries absent from cs.
-// Cache misses are inspected concurrently up to inspectWorkers, failing closed on any error other than 403 scope or 404
-// (errors are never cached). It returns the owned ID set and the fresh inspect payloads fetched on cache misses so
+// caching positive answers and project-tagged 403 scope refusals by container ID and evicting cache entries absent from
+// cs. Cache misses are inspected concurrently up to inspectWorkers, failing closed on any error other than 403 scope or
+// 404 (errors are never cached). It returns the owned ID set and the fresh inspect payloads fetched on cache misses so
 // ReplicaInventory can reuse them for ps details.
 func (e *client) checkComposeOwnership(ctx context.Context, cs []container, candidates []container) (map[string]bool, map[string]*inspect, error) {
 	if e.token == nil {
@@ -241,8 +248,13 @@ func (e *client) checkComposeOwnership(ctx context.Context, cs []container, cand
 	for _, c := range cs {
 		present[c.ID] = struct{}{}
 	}
+	type ownershipMiss struct {
+		id         string
+		project    string
+		startEpoch uint64
+	}
 	owned := make(map[string]bool, len(candidates))
-	var misses []string
+	var misses []ownershipMiss
 	seenMiss := make(map[string]struct{}, len(candidates))
 	e.ownedMu.Lock()
 	for id := range e.owned {
@@ -254,15 +266,16 @@ func (e *client) checkComposeOwnership(ctx context.Context, cs []container, cand
 		if !nodeproto.ValidID(nodeproto.ScopeContainer, c.ID) {
 			continue
 		}
-		if v, ok := e.owned[c.ID]; ok {
-			if v {
+		if entry, ok := e.owned[c.ID]; ok {
+			if entry.owned {
 				owned[c.ID] = true
 			}
 			continue
 		}
 		if _, dup := seenMiss[c.ID]; !dup {
 			seenMiss[c.ID] = struct{}{}
-			misses = append(misses, c.ID)
+			proj := c.Labels["com.docker.compose.project"]
+			misses = append(misses, ownershipMiss{id: c.ID, project: proj, startEpoch: e.ownedEpoch[proj]})
 		}
 	}
 	e.ownedMu.Unlock()
@@ -282,7 +295,7 @@ func (e *client) checkComposeOwnership(ctx context.Context, cs []container, cand
 	for range workers {
 		wg.Go(func() {
 			for idx := range jobs {
-				id := misses[idx]
+				id := misses[idx].id
 				var d *inspect
 				err := e.get(ictx, "/containers/"+url.PathEscape(id)+"/json", &d)
 				if err != nil {
@@ -322,19 +335,42 @@ func (e *client) checkComposeOwnership(ctx context.Context, cs []container, cand
 	inspected := make(map[string]*inspect, len(misses))
 	e.ownedMu.Lock()
 	if e.owned == nil {
-		e.owned = make(map[string]bool, len(misses))
+		e.owned = make(map[string]ownedEntry, len(misses))
 	}
-	for i, id := range misses {
+	for i, m := range misses {
 		if results[i].cache {
-			e.owned[id] = results[i].owned
+			if results[i].owned {
+				e.owned[m.id] = ownedEntry{owned: true, project: m.project}
+			} else if e.ownedEpoch[m.project] == m.startEpoch {
+				e.owned[m.id] = ownedEntry{owned: false, project: m.project}
+			}
 		}
 		if results[i].owned {
-			owned[id] = true
-			inspected[id] = results[i].inspect
+			owned[m.id] = true
+			inspected[m.id] = results[i].inspect
 		}
 	}
 	e.ownedMu.Unlock()
 	return owned, inspected, nil
+}
+
+// invalidateComposeRefusals drops every cached scope refusal for project on this host and advances its epoch so an
+// in-flight refusal from before a successful deploy or adoption cannot re-populate the cache.
+func (e *client) invalidateComposeRefusals(project string) {
+	if project == "" {
+		return
+	}
+	e.ownedMu.Lock()
+	if e.ownedEpoch == nil {
+		e.ownedEpoch = make(map[string]uint64)
+	}
+	e.ownedEpoch[project]++
+	for id, entry := range e.owned {
+		if !entry.owned && entry.project == project {
+			delete(e.owned, id)
+		}
+	}
+	e.ownedMu.Unlock()
 }
 
 func (e *StatusError) Error() string { return fmt.Sprintf("Docker API status %d", e.Code) }
