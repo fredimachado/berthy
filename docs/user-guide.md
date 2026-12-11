@@ -3731,6 +3731,8 @@ Run the same command against the new server to remove the stopped copy a move le
 
 ### Add a second server
 
+> Multi-server cluster setup (`servers.<name>.agent`, `manager`, `labels`, `placement`, and `kedgr server drain|activate|remove`) requires a release newer than v2.2.0 (or a development build from `main`).
+
 One Kedgr agent can manage a Docker Swarm cluster of several Linux servers. One server runs the control agent and is a Swarm manager (`agent: true`). Every other server runs `kedgr node`, a small service that gives the agent access only to Kedgr's own containers, volumes and Compose projects on that server.
 
 #### Declare the cluster in the manifest
