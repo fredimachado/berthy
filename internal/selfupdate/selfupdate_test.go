@@ -365,6 +365,15 @@ func formatDirEntries(t *testing.T, dir string) string {
 	return strings.Join(parts, ", ")
 }
 
+func testTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks(TempDir): %v", err)
+	}
+	return dir
+}
+
 func installTestTarget(t *testing.T, dir, name string, data []byte, mode fs.FileMode) string {
 	t.Helper()
 	p := filepath.Join(dir, name)
@@ -404,12 +413,8 @@ func TestUpdateReplacesTheBinary(t *testing.T) {
 		t.Fatal("test fixture error: installed and served hashes match")
 	}
 
-	dir := t.TempDir()
+	dir := testTempDir(t)
 	target := installTestTarget(t, dir, targetName(), prev, 0o751)
-	resolvedTarget, err := filepath.EvalSymlinks(target)
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Logf("before: %s", formatDirEntries(t, dir))
 
 	site := selfupdatetest.NewSite(t)
@@ -422,11 +427,11 @@ func TestUpdateReplacesTheBinary(t *testing.T) {
 		t.Fatalf("Run = %v", err)
 	}
 	t.Logf("after: %s", formatDirEntries(t, dir))
-	wantOld := resolvedTarget + ".old"
-	if res.Status != StatusUpdated || res.Current != "v2.0.0" || res.Version != "v2.1.0" || res.Path != resolvedTarget || res.Previous != wantOld {
+	wantOld := target + ".old"
+	if res.Status != StatusUpdated || res.Current != "v2.0.0" || res.Version != "v2.1.0" || res.Path != target || res.Previous != wantOld {
 		t.Fatalf("Result = %+v", res)
 	}
-	gotTarget, err := os.ReadFile(resolvedTarget)
+	gotTarget, err := os.ReadFile(target)
 	if err != nil {
 		t.Fatalf("read target: %v", err)
 	}
@@ -441,7 +446,7 @@ func TestUpdateReplacesTheBinary(t *testing.T) {
 		t.Fatalf(".old bytes = %q, want %q", gotOld, prev)
 	}
 	if runtime.GOOS != "windows" {
-		info, err := os.Lstat(resolvedTarget)
+		info, err := os.Lstat(target)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -473,7 +478,7 @@ func TestCheckChangesNothing(t *testing.T) {
 		{"pinned", Request{Version: "v2.1.0", Check: true}, []string{"/dl/v2.1.0/checksums.txt", "/dl/v2.1.0/checksums.txt.sig"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := testTempDir(t)
 			target := installTestTarget(t, dir, targetName(), prev, 0o755)
 			beforeNames := dirNames(t, dir)
 			beforeHash := fileSHA256(t, target)
@@ -512,7 +517,7 @@ func TestCheckVerifiesRelease(t *testing.T) {
 	asset := AssetName(runtime.GOOS, runtime.GOARCH)
 
 	t.Run("pinned missing release", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := testTempDir(t)
 		target := installTestTarget(t, dir, targetName(), prev, 0o755)
 		beforeNames := dirNames(t, dir)
 		beforeHash := fileSHA256(t, target)
@@ -568,7 +573,7 @@ func TestCheckVerifiesRelease(t *testing.T) {
 				req.Version = "v2.1.0"
 			}
 			t.Run(tc.name+"/"+mode, func(t *testing.T) {
-				dir := t.TempDir()
+				dir := testTempDir(t)
 				target := installTestTarget(t, dir, targetName(), prev, 0o755)
 				beforeNames := dirNames(t, dir)
 				beforeHash := fileSHA256(t, target)
@@ -607,7 +612,7 @@ func TestAlreadyCurrentAndNewer(t *testing.T) {
 		{"newer", "v2.2.0", "v2.1.0", StatusNewer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := testTempDir(t)
 			target := installTestTarget(t, dir, targetName(), prev, 0o755)
 			beforeNames := dirNames(t, dir)
 			beforeHash := fileSHA256(t, target)
@@ -656,7 +661,7 @@ func TestPinInstallsThatVersion(t *testing.T) {
 		{"equal to current", "v2.1.0", "v2.1.0", StatusCurrent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := testTempDir(t)
 			target := installTestTarget(t, dir, targetName(), prev, 0o755)
 			beforeHash := fileSHA256(t, target)
 
@@ -697,7 +702,7 @@ func TestPinInstallsThatVersion(t *testing.T) {
 
 func TestRefusalsBeforeAnyRequest(t *testing.T) {
 	t.Run("agent marker exists", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := testTempDir(t)
 		target := installTestTarget(t, dir, targetName(), []byte("prev"), 0o755)
 		marker := filepath.Join(dir, "kedgr.service")
 		if err := os.WriteFile(marker, []byte("unit"), 0o600); err != nil {
@@ -719,7 +724,7 @@ func TestRefusalsBeforeAnyRequest(t *testing.T) {
 		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 			t.Skip("chmod 000 does not block Lstat on Windows or as root")
 		}
-		dir := t.TempDir()
+		dir := testTempDir(t)
 		target := installTestTarget(t, dir, targetName(), []byte("prev"), 0o755)
 		locked := filepath.Join(dir, "locked")
 		if err := os.Mkdir(locked, 0o700); err != nil {
@@ -744,7 +749,7 @@ func TestRefusalsBeforeAnyRequest(t *testing.T) {
 	})
 
 	t.Run("development build", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := testTempDir(t)
 		target := installTestTarget(t, dir, targetName(), []byte("prev"), 0o755)
 		site := selfupdatetest.NewSite(t)
 
@@ -756,7 +761,7 @@ func TestRefusalsBeforeAnyRequest(t *testing.T) {
 	})
 
 	t.Run("agent marker precedes dev build", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := testTempDir(t)
 		target := installTestTarget(t, dir, targetName(), []byte("prev"), 0o755)
 		marker := filepath.Join(dir, "kedgr.service")
 		if err := os.WriteFile(marker, []byte("unit"), 0o600); err != nil {
@@ -775,7 +780,7 @@ func TestRefusalsBeforeAnyRequest(t *testing.T) {
 	})
 
 	t.Run("mirror without pin", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := testTempDir(t)
 		target := installTestTarget(t, dir, targetName(), []byte("prev"), 0o755)
 		site := selfupdatetest.NewSite(t)
 		cfg := baseConfig(site, target, "v2.0.0")
@@ -789,15 +794,11 @@ func TestRefusalsBeforeAnyRequest(t *testing.T) {
 	})
 
 	t.Run("target is a directory", func(t *testing.T) {
-		dir := t.TempDir()
-		resolvedDir, err := filepath.EvalSymlinks(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
+		dir := testTempDir(t)
 		site := selfupdatetest.NewSite(t)
 
-		_, err = Run(context.Background(), baseConfig(site, dir, "v2.0.0"), Request{})
-		assertRefusal(t, err, "cannot update "+resolvedDir+": it is not a regular file")
+		_, err := Run(context.Background(), baseConfig(site, dir, "v2.0.0"), Request{})
+		assertRefusal(t, err, "cannot update "+dir+": it is not a regular file")
 		if got := site.Requests(); len(got) != 0 {
 			t.Fatalf("Requests() = %v, want none", got)
 		}
@@ -819,7 +820,7 @@ func TestSymlinkKeepsTheLink(t *testing.T) {
 		t.Fatal("test fixture error: installed and served hashes match")
 	}
 
-	dir := t.TempDir()
+	dir := testTempDir(t)
 	realDir := filepath.Join(dir, "real")
 	linkDir := filepath.Join(dir, "bin")
 	if err := os.MkdirAll(realDir, 0o755); err != nil {
@@ -836,10 +837,6 @@ func TestSymlinkKeepsTheLink(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
-	resolvedTarget, err := filepath.EvalSymlinks(realTarget)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	site := selfupdatetest.NewSite(t)
 	site.Latest = "v2.1.0"
@@ -850,9 +847,9 @@ func TestSymlinkKeepsTheLink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run = %v", err)
 	}
-	wantOld := resolvedTarget + ".old"
-	if res.Status != StatusUpdated || res.Path != resolvedTarget || res.Previous != wantOld {
-		t.Fatalf("Result = %+v, want Path=%s Previous=%s", res, resolvedTarget, wantOld)
+	wantOld := realTarget + ".old"
+	if res.Status != StatusUpdated || res.Path != realTarget || res.Previous != wantOld {
+		t.Fatalf("Result = %+v, want Path=%s Previous=%s", res, realTarget, wantOld)
 	}
 	linkInfo, err := os.Lstat(linkPath)
 	if err != nil {
@@ -865,7 +862,7 @@ func TestSymlinkKeepsTheLink(t *testing.T) {
 	if err != nil || gotLinkDest != realTarget {
 		t.Fatalf("Readlink = (%q, %v), want %q", gotLinkDest, err, realTarget)
 	}
-	if got := fileSHA256(t, resolvedTarget); got != bytesSHA256(served) {
+	if got := fileSHA256(t, realTarget); got != bytesSHA256(served) {
 		t.Fatalf("target hash = %s, want %s", got, bytesSHA256(served))
 	}
 	gotOld, err := os.ReadFile(wantOld)
@@ -1003,7 +1000,7 @@ func TestVerificationFailuresLeaveTheBinary(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := testTempDir(t)
 			target := installTestTarget(t, dir, targetName(), prev, 0o755)
 			beforeHash := fileSHA256(t, target)
 
@@ -1030,7 +1027,7 @@ func TestStaleOldIsReplaced(t *testing.T) {
 		t.Fatal("test fixture error: installed and served hashes match")
 	}
 
-	dir := t.TempDir()
+	dir := testTempDir(t)
 	target := installTestTarget(t, dir, targetName(), prev, 0o755)
 	oldPath := target + ".old"
 	if err := os.WriteFile(oldPath, stale, 0o755); err != nil {
@@ -1062,15 +1059,11 @@ func TestOldThatIsNotAFileSurvives(t *testing.T) {
 	served := testBinaryBytes(t)
 	prev := []byte("previous kedgr binary")
 
-	dir := t.TempDir()
+	dir := testTempDir(t)
 	target := installTestTarget(t, dir, targetName(), prev, 0o755)
-	resolvedTarget, err := filepath.EvalSymlinks(target)
-	if err != nil {
-		t.Fatal(err)
-	}
 	beforeHash := fileSHA256(t, target)
 
-	oldDir := resolvedTarget + ".old"
+	oldDir := target + ".old"
 	if err := os.Mkdir(oldDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1084,7 +1077,7 @@ func TestOldThatIsNotAFileSurvives(t *testing.T) {
 	site.Publish("v2.1.0", AssetName(runtime.GOOS, runtime.GOARCH), served)
 	t.Setenv("KEDGR_SELFUPDATE_HELPER", "v2.1.0")
 
-	_, err = Run(context.Background(), baseConfig(site, target, "v2.0.0"), Request{})
+	_, err := Run(context.Background(), baseConfig(site, target, "v2.0.0"), Request{})
 	want := oldDir + " is in the way and is not a file kedgr update keeps there: move it and run kedgr update again"
 	assertRefusal(t, err, want)
 	if got := site.Requests(); len(got) != 0 {
@@ -1105,7 +1098,7 @@ func TestSwapFailureKeepsTheBinary(t *testing.T) {
 		t.Fatal("test fixture error: installed and served hashes match")
 	}
 
-	dir := t.TempDir()
+	dir := testTempDir(t)
 	target := installTestTarget(t, dir, targetName(), prev, 0o755)
 
 	origRename := rename
@@ -1142,26 +1135,21 @@ func TestUnwritableDirectory(t *testing.T) {
 	prev := []byte("previous kedgr binary")
 	asset := AssetName(runtime.GOOS, runtime.GOARCH)
 
-	dir := t.TempDir()
+	dir := testTempDir(t)
 	target := installTestTarget(t, dir, targetName(), prev, 0o755)
-	resolvedTarget, err := filepath.EvalSymlinks(target)
-	if err != nil {
-		t.Fatal(err)
-	}
 	beforeHash := fileSHA256(t, target)
-	targetDir := filepath.Dir(resolvedTarget)
-	if err := os.Chmod(targetDir, 0o555); err != nil {
+	if err := os.Chmod(dir, 0o555); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(targetDir, 0o755) })
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 
 	site := selfupdatetest.NewSite(t)
 	site.Latest = "v2.1.0"
 	site.Publish("v2.1.0", asset, served)
 	t.Setenv("KEDGR_SELFUPDATE_HELPER", "v2.1.0")
 
-	_, err = Run(context.Background(), baseConfig(site, target, "v2.0.0"), Request{})
-	want := "cannot write to " + targetDir + ": run kedgr update with the rights to change that folder"
+	_, err := Run(context.Background(), baseConfig(site, target, "v2.0.0"), Request{})
+	want := "cannot write to " + dir + ": run kedgr update with the rights to change that folder"
 	assertRefusal(t, err, want)
 	if slices.Contains(site.Requests(), "/dl/v2.1.0/"+asset) {
 		t.Fatalf("asset was downloaded despite unwritable directory: %v", site.Requests())
@@ -1207,7 +1195,7 @@ func TestDownloadErrorOmitsRedirectURL(t *testing.T) {
 		}))
 		defer front.Close()
 
-		dir := t.TempDir()
+		dir := testTempDir(t)
 		target := installTestTarget(t, dir, targetName(), prev, 0o755)
 		beforeHash := fileSHA256(t, target)
 
@@ -1275,7 +1263,7 @@ func TestDownloadErrorOmitsRedirectURL(t *testing.T) {
 			}))
 			defer front.Close()
 
-			dir := t.TempDir()
+			dir := testTempDir(t)
 			target := installTestTarget(t, dir, targetName(), prev, 0o755)
 			beforeHash := fileSHA256(t, target)
 
@@ -1308,7 +1296,7 @@ func TestDownloadErrorOmitsRedirectURL(t *testing.T) {
 	}
 
 	t.Run("context canceled propagates", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := testTempDir(t)
 		target := installTestTarget(t, dir, targetName(), prev, 0o755)
 		site := selfupdatetest.NewSite(t)
 		site.Latest = "v2.1.0"
@@ -1338,7 +1326,7 @@ func TestDownloadWriteErrorKeepsLocalCause(t *testing.T) {
 	asset := AssetName(runtime.GOOS, runtime.GOARCH)
 
 	t.Run("disk full keeps local write error", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := testTempDir(t)
 		target := installTestTarget(t, dir, targetName(), prev, 0o755)
 		beforeHash := fileSHA256(t, target)
 
@@ -1403,7 +1391,7 @@ func TestDownloadWriteErrorKeepsLocalCause(t *testing.T) {
 		}))
 		defer front.Close()
 
-		dir := t.TempDir()
+		dir := testTempDir(t)
 		target := installTestTarget(t, dir, targetName(), prev, 0o755)
 		beforeHash := fileSHA256(t, target)
 

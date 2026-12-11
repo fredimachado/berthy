@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -87,7 +86,7 @@ func TestRunningBinaryIsReplaced(t *testing.T) {
 		t.Fatal("test fixture error: running and served hashes match")
 	}
 
-	dir := t.TempDir()
+	dir := testTempDir(t)
 	target := installTestTarget(t, dir, targetName(), running, 0o755)
 	startWaitingBinary(t, target)
 
@@ -124,7 +123,7 @@ func TestRunningOldRefuses(t *testing.T) {
 		t.Fatal("test fixture error: installed and served hashes match")
 	}
 
-	dir := t.TempDir()
+	dir := testTempDir(t)
 	target := installTestTarget(t, dir, targetName(), prev, 0o755)
 	oldPath := installTestTarget(t, dir, targetName()+".old", runningOld, 0o755)
 	beforeHash := fileSHA256(t, target)
@@ -158,13 +157,9 @@ func TestSwapRollbackFailureRefusesWithR15(t *testing.T) {
 		t.Fatal("test fixture error: installed and served hashes match")
 	}
 
-	dir := t.TempDir()
+	dir := testTempDir(t)
 	target := installTestTarget(t, dir, targetName(), prev, 0o755)
-	resolvedTarget, err := filepath.EvalSymlinks(target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantOld := resolvedTarget + ".old"
+	wantOld := target + ".old"
 
 	origRename := rename
 	calls := 0
@@ -182,10 +177,10 @@ func TestSwapRollbackFailureRefusesWithR15(t *testing.T) {
 	site.Publish("v2.1.0", AssetName(runtime.GOOS, runtime.GOARCH), served)
 	t.Setenv("KEDGR_SELFUPDATE_HELPER", "v2.1.0")
 
-	_, err = Run(context.Background(), baseConfig(site, target, "v2.0.0"), Request{})
-	want := "the update stopped between two renames: " + resolvedTarget + " is missing and the previous binary is at " + wantOld + "; rename it back by hand"
+	_, err := Run(context.Background(), baseConfig(site, target, "v2.0.0"), Request{})
+	want := "the update stopped between two renames: " + target + " is missing and the previous binary is at " + wantOld + "; rename it back by hand"
 	assertRefusal(t, err, want)
-	if _, err := os.Lstat(resolvedTarget); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Lstat(target); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("target still exists after double rename failure: %v", err)
 	}
 	gotOld, err := os.ReadFile(wantOld)
