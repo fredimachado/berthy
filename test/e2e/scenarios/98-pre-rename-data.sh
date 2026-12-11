@@ -350,6 +350,9 @@ step="7: unclean stop (SIGKILL) with WAL and sidecar copy"
 export "$token_var=$old_token"
 reserve_port
 start_fixture_agent "$pre/old" old
+# Re-establish Berthy labels on web so this path's drift check is independent of step 6's redeploy.
+cli deploy web --version "$WEB_V1_DIGEST" --manifest-dir "$pre/manifest" ||
+  die "old agent could not redeploy web with Berthy labels before SIGKILL"
 wal_secret="pre-rename-wal-$PROJECT-$R"
 printf '%s' "$wal_secret" | cli secret set PRE_RENAME_WAL_SECRET || die "old agent could not store PRE_RENAME_WAL_SECRET"
 wal_extra_out=$(cli token create wal-extra --scope read --json) || die "old agent could not create wal-extra read token"
@@ -359,16 +362,12 @@ wal_extra=$(jq -er --arg prefix "bty.$PROJECT.$R." \
 kill_agent_child
 wal_state_files=$(ls -A "$pre/old-state") || die "cannot list old state directory after SIGKILL"
 grep -Fxq 'state.db-wal' <<< "$wal_state_files" || die "state.db-wal absent after SIGKILL" "$wal_state_files"
+grep -Fxq 'state.db-shm' <<< "$wal_state_files" || die "state.db-shm absent after SIGKILL" "$wal_state_files"
 wal_size=$(stat -c '%s' "$pre/old-state/state.db-wal") || die "cannot stat state.db-wal"
 [ "$wal_size" -gt 0 ] || die "state.db-wal is empty ($wal_size bytes) after SIGKILL" "$wal_state_files"
 install -m 0600 "$pre/old-state/state.db" "$pre/wal-state/state.db" || die "cannot copy state.db for WAL path"
 install -m 0600 "$pre/old-state/state.db-wal" "$pre/wal-state/state.db-wal" || die "cannot copy state.db-wal"
-if grep -Fxq 'state.db-shm' <<< "$wal_state_files"; then
-  install -m 0600 "$pre/old-state/state.db-shm" "$pre/wal-state/state.db-shm" || die "cannot copy state.db-shm"
-  shm_note="and state.db-shm"
-else
-  shm_note="(no state.db-shm present)"
-fi
+install -m 0600 "$pre/old-state/state.db-shm" "$pre/wal-state/state.db-shm" || die "cannot copy state.db-shm"
 admin_token "$BIN" || die "cannot make a fresh admin token for WAL path"
 wal_token=$token
 agent_config wal "$entry" || die "cannot write the WAL-path agent config"
@@ -380,13 +379,27 @@ if ! wal_info=$(cli agent-info --json 2>&1); then
 fi
 jq -e --arg p "$PROJECT" --arg e "$R" '.project == $p and .environment == $e' <<< "$wal_info" >/dev/null ||
   die "wal-extra token did not get the expected project and environment"
+wal_ps=$(cli ps --json) || die "cannot list apps from WAL-copied state"
+jq -e 'any(.[]; .app_key == "web" and .managed == true and .ref.kind == "image" and .ref.name == "web")' <<< "$wal_ps" >/dev/null ||
+  die "app web was not listed under the WAL-copied state" "$wal_ps"
+wal_desc_before=$(cli describe web --json) || die "cannot describe web before redeploy on WAL-copied state"
+jq -e 'any(.drift[]?; contains("berthy."))' <<< "$wal_desc_before" >/dev/null ||
+  die "expected berthy.* label drift before redeploy on WAL-copied state" "$wal_desc_before"
 check_old_token_rejected
 export "$token_var=$wal_token"
 wal_listed=$(cli secret list) || die "fresh admin could not list secrets from WAL-copied state"
 grep -Fxq 'name: PRE_RENAME_SECRET' <<< "$wal_listed" || die "WAL-copied store missing PRE_RENAME_SECRET"
 grep -Fxq 'name: PRE_RENAME_WAL_SECRET' <<< "$wal_listed" || die "WAL-copied store missing PRE_RENAME_WAL_SECRET"
+cli deploy web --version "$WEB_V1_DIGEST" --manifest-dir "$pre/manifest" ||
+  die "the current agent could not redeploy web on WAL-copied state"
+wal_served_hash=$(cli exec web -i -- wget -qO- http://127.0.0.1/secret.sha256 </dev/null) ||
+  die "redeployed web on WAL-copied state did not serve the secret hash"
+[ "$wal_served_hash" = "$expected_hash" ] || die "WAL-copied secret hash differs from the original"
+wal_desc_after=$(cli describe web --json) || die "cannot describe web after redeploy on WAL-copied state"
+jq -e '(.drift // []) | length == 0' <<< "$wal_desc_after" >/dev/null ||
+  die "unexpected drift after redeploy on WAL-copied state" "$wal_desc_after"
 stop_agent_clean
-pass "$step: SIGKILL left state.db-wal (${wal_size}B) ${shm_note}; current agent recovered PRE_RENAME_WAL_SECRET and wal-extra"
+pass "$step: SIGKILL left state.db-wal (${wal_size}B) and state.db-shm; current agent recovered PRE_RENAME_WAL_SECRET, wal-extra, app web, and cleared berthy.* drift on redeploy"
 
 step="8: remove workload and restore the v1.0.1 snapshot"
 remove_workload && no_volumes || die "could not establish that the old workload was removed"
