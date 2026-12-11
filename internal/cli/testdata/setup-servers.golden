@@ -12,8 +12,8 @@ pg
   ✓ config      updated /etc/kedgr/agent.json (listen 192.168.50.5:7710, 1 environment)
   ✓ service     restarted kedgr.service (configuration changed)
   ✓ cli_config  wrote prod at http://192.168.50.5:7710 to config.json (token in $KEDGR_TODO_PROD_TOKEN)
-  – cli_token   no admin token on this machine: set $KEDGR_TODO_PROD_TOKEN, or run setup with --new-token
-  ✓ verify      the agent answers; run kedgr doctor with an admin token to check it fully
+  ✓ cli_token   the admin token is in $KEDGR_TODO_PROD_TOKEN
+  ✓ verify      agent v0.0.1-test, 1 of 1 checks ok
   – cli_key     not saved: this machine has no home folder; run setup again once that is fixed
 api1
   ✓ connect     ops@192.168.50.6

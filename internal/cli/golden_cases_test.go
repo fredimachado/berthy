@@ -75,6 +75,7 @@ func goldenSetupServers(t *testing.T) string {
 	api1.nodeInstalled = true
 	api1.nodeConfig = fmt.Sprintf(`{"listen":"192.168.50.6:7711","docker_socket":"/var/run/docker.sock","token_digest":%q}`+"\n", testNodeDigest)
 	withMultiSetupRunners(t, map[string]*setupServer{"ops@192.168.50.5": pg, "ops@192.168.50.6": api1})
+	t.Setenv("KEDGR_TODO_PROD_TOKEN", testNodeAdminTok)
 	code, out, errs := runSetupCmd("-e", "prod", "--manifest-dir", dir)
 	if code != 0 || errs != "" {
 		t.Fatalf("setup servers exit %d, stderr %q\n%s", code, errs, out)
