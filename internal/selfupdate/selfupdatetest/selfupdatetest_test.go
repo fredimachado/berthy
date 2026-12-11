@@ -4,13 +4,19 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"os"
+	"os/exec"
 	"slices"
 	"testing"
 
 	"kedgr/internal/releasesig"
 )
+
+func init() { HelperMain() }
 
 func TestSitePublishVerifiesWithDigest(t *testing.T) {
 	site := NewSite(t)
@@ -53,5 +59,26 @@ func TestSitePublishVerifiesWithDigest(t *testing.T) {
 	wantReqs := []string{"/dl/v2.1.0/checksums.txt", "/dl/v2.1.0/checksums.txt.sig", "/dl/v2.1.0/kedgr-linux-amd64"}
 	if gotReqs := site.Requests(); !slices.Equal(gotReqs, wantReqs) {
 		t.Fatalf("Requests() = %v, want %v", gotReqs, wantReqs)
+	}
+}
+
+func TestHelperMainExitCode(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "version", "--json")
+	cmd.Env = append(os.Environ(), "KEDGR_SELFUPDATE_HELPER=v2.1.0", "KEDGR_SELFUPDATE_HELPER_EXIT=3")
+	out, err := cmd.Output()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 3 {
+		t.Fatalf("cmd.Output err = %v, want exit code 3", err)
+	}
+	var report struct {
+		Version string `json:"version"`
+		Release bool   `json:"release"`
+	}
+	if err := json.Unmarshal(out, &report); err != nil || report.Version != "v2.1.0" || !report.Release {
+		t.Fatalf("stdout = %q (%+v, %v), want valid v2.1.0 release report", out, report, err)
 	}
 }

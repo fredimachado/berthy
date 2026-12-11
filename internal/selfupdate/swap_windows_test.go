@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -142,6 +143,54 @@ func TestRunningOldRefuses(t *testing.T) {
 	}
 	if _, err := os.Lstat(oldPath); errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("running .old disappeared")
+	}
+	for _, name := range dirNames(t, dir) {
+		if strings.HasPrefix(name, ".kedgr-update-") {
+			t.Fatalf("leftover temp file %q in %s", name, dir)
+		}
+	}
+}
+
+func TestSwapRollbackFailureRefusesWithR15(t *testing.T) {
+	served := testBinaryBytes(t)
+	prev := []byte("previous kedgr binary")
+	if bytesSHA256(prev) == bytesSHA256(served) {
+		t.Fatal("test fixture error: installed and served hashes match")
+	}
+
+	dir := t.TempDir()
+	target := installTestTarget(t, dir, targetName(), prev, 0o755)
+	resolvedTarget, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOld := resolvedTarget + ".old"
+
+	origRename := rename
+	calls := 0
+	rename = func(oldpath, newpath string) error {
+		calls++
+		if calls >= 2 {
+			return fmt.Errorf("simulated rename failure %d", calls)
+		}
+		return origRename(oldpath, newpath)
+	}
+	t.Cleanup(func() { rename = origRename })
+
+	site := selfupdatetest.NewSite(t)
+	site.Latest = "v2.1.0"
+	site.Publish("v2.1.0", AssetName(runtime.GOOS, runtime.GOARCH), served)
+	t.Setenv("KEDGR_SELFUPDATE_HELPER", "v2.1.0")
+
+	_, err = Run(context.Background(), baseConfig(site, target, "v2.0.0"), Request{})
+	want := "the update stopped between two renames: " + resolvedTarget + " is missing and the previous binary is at " + wantOld + "; rename it back by hand"
+	assertRefusal(t, err, want)
+	if _, err := os.Lstat(resolvedTarget); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("target still exists after double rename failure: %v", err)
+	}
+	gotOld, err := os.ReadFile(wantOld)
+	if err != nil || !bytes.Equal(gotOld, prev) {
+		t.Fatalf(".old = (%q, %v), want %q", gotOld, err, prev)
 	}
 	for _, name := range dirNames(t, dir) {
 		if strings.HasPrefix(name, ".kedgr-update-") {

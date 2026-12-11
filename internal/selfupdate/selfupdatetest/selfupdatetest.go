@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -30,9 +31,9 @@ func Keys() []ed25519.PublicKey {
 
 // HelperMain turns a test binary into a fake kedgr when KEDGR_SELFUPDATE_HELPER is set: for the arguments
 // "version --json" it prints {"version": <the variable>, "release": <KEDGR_SELFUPDATE_HELPER_RELEASE != "false">} and
-// exits 0; with the value "fail" it exits 3; with the value "wait" it prints "ready\n" and then blocks until its
-// standard input closes, so a test can hold a binary running. Otherwise it returns. A test file calls it from an init
-// function.
+// exits with KEDGR_SELFUPDATE_HELPER_EXIT (0 when unset); with the value "fail" it exits 3; with the value "wait" it
+// prints "ready\n" and then blocks until its standard input closes, so a test can hold a binary running. Otherwise it
+// returns. A test file calls it from an init function.
 func HelperMain() {
 	mode := os.Getenv("KEDGR_SELFUPDATE_HELPER")
 	if mode == "" {
@@ -59,7 +60,15 @@ func HelperMain() {
 		if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
 			os.Exit(2)
 		}
-		os.Exit(0)
+		code := 0
+		if raw := os.Getenv("KEDGR_SELFUPDATE_HELPER_EXIT"); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil {
+				os.Exit(2)
+			}
+			code = n
+		}
+		os.Exit(code)
 	}
 }
 

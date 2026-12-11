@@ -124,6 +124,7 @@ func TestLatestRedirect(t *testing.T) {
 		{"latest tag", http.StatusFound, "/owner/repo/releases/tag/latest", "", true},
 		{"traversal tag", http.StatusFound, "/owner/repo/releases/tag/../v1", "", true},
 		{"empty location", http.StatusFound, "", "", true},
+		{"unparseable location", http.StatusFound, "/releases/tag/%", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
@@ -761,7 +762,8 @@ func TestVerificationFailuresLeaveTheBinary(t *testing.T) {
 			name: "helper exits 3",
 			prepare: func(t *testing.T, site *selfupdatetest.Site, _ *Config) {
 				site.Publish("v2.1.0", asset, served)
-				t.Setenv("KEDGR_SELFUPDATE_HELPER", "fail")
+				t.Setenv("KEDGR_SELFUPDATE_HELPER", "v2.1.0")
+				t.Setenv("KEDGR_SELFUPDATE_HELPER_EXIT", "3")
 			},
 			want: "the downloaded " + asset + " does not report release v2.1.0 when run",
 		},
@@ -944,4 +946,87 @@ func TestUnwritableDirectory(t *testing.T) {
 	if got := fileSHA256(t, target); got != beforeHash {
 		t.Fatalf("target hash changed")
 	}
+}
+
+func TestDownloadErrorOmitsRedirectURL(t *testing.T) {
+	served := testBinaryBytes(t)
+	prev := []byte("previous kedgr binary")
+	asset := AssetName(runtime.GOOS, runtime.GOARCH)
+
+	t.Run("redirected asset connection failure", func(t *testing.T) {
+		dead := httptest.NewServer(http.NotFoundHandler())
+		deadURL := dead.URL
+		dead.Close()
+
+		site := selfupdatetest.NewSite(t)
+		site.Publish("v2.1.0", asset, served)
+		sums := bytes.Clone(site.Files["v2.1.0"]["checksums.txt"])
+		sig := bytes.Clone(site.Files["v2.1.0"]["checksums.txt.sig"])
+
+		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/latest":
+				w.Header().Set("Location", "/releases/tag/v2.1.0")
+				w.WriteHeader(http.StatusFound)
+			case "/dl/v2.1.0/checksums.txt":
+				_, _ = w.Write(sums)
+			case "/dl/v2.1.0/checksums.txt.sig":
+				_, _ = w.Write(sig)
+			case "/dl/v2.1.0/" + asset:
+				w.Header().Set("Location", deadURL+"/blob?sig=SENTINEL")
+				w.WriteHeader(http.StatusFound)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer front.Close()
+
+		dir := t.TempDir()
+		target := installTestTarget(t, dir, targetName(), prev, 0o755)
+		beforeHash := fileSHA256(t, target)
+
+		cfg := Config{
+			Current:    "v2.0.0",
+			OS:         runtime.GOOS,
+			Arch:       runtime.GOARCH,
+			Executable: target,
+			Base:       front.URL + "/dl",
+			LatestURL:  front.URL + "/latest",
+			Keys:       selfupdatetest.Keys(),
+			Client:     front.Client(),
+		}
+
+		_, err := Run(context.Background(), cfg, Request{})
+		if err == nil {
+			t.Fatal("Run succeeded despite closed redirect target")
+		}
+		if strings.Contains(err.Error(), "SENTINEL") || strings.Contains(err.Error(), "?") {
+			t.Fatalf("error leaked redirect URL/query: %q", err.Error())
+		}
+		if !strings.Contains(err.Error(), asset) || !strings.Contains(err.Error(), "v2.1.0") {
+			t.Fatalf("error missing asset or version: %q", err.Error())
+		}
+		if got := fileSHA256(t, target); got != beforeHash {
+			t.Fatalf("target hash changed")
+		}
+		assertNoUpdateLeftovers(t, dir, target)
+	})
+
+	t.Run("context canceled propagates", func(t *testing.T) {
+		dir := t.TempDir()
+		target := installTestTarget(t, dir, targetName(), prev, 0o755)
+		site := selfupdatetest.NewSite(t)
+		site.Latest = "v2.1.0"
+		site.Publish("v2.1.0", asset, served)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		if _, err := Run(ctx, baseConfig(site, target, "v2.0.0"), Request{}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("latest with canceled ctx = %v, want context.Canceled", err)
+		}
+		if _, err := Run(ctx, baseConfig(site, target, "v2.0.0"), Request{Version: "v2.1.0"}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("fetchLimited with canceled ctx = %v, want context.Canceled", err)
+		}
+	})
 }

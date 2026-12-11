@@ -291,14 +291,24 @@ func verifiedAssetDigest(ctx context.Context, client *http.Client, cfg Config, v
 	}
 }
 
+func unwrapURLError(err error) error {
+	for {
+		var ue *url.Error
+		if !errors.As(err, &ue) || ue.Err == nil {
+			return err
+		}
+		err = ue.Err
+	}
+}
+
 func fetchLimited(ctx context.Context, client *http.Client, rawURL, file, ver string, limit int64, isSig bool) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("downloading %s of release %s: %w", file, ver, err)
+		return nil, fmt.Errorf("downloading %s of release %s: %w", file, ver, unwrapURLError(err))
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("downloading %s of release %s: %w", file, ver, err)
+		return nil, fmt.Errorf("downloading %s of release %s: %w", file, ver, unwrapURLError(err))
 	}
 	defer resp.Body.Close()
 
@@ -310,7 +320,7 @@ func fetchLimited(ctx context.Context, client *http.Client, rawURL, file, ver st
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("downloading %s of release %s: %w", file, ver, err)
+		return nil, fmt.Errorf("downloading %s of release %s: %w", file, ver, unwrapURLError(err))
 	}
 	if int64(len(data)) > limit {
 		if isSig {
@@ -340,11 +350,11 @@ func downloadAsset(ctx context.Context, client *http.Client, base, ver, asset, w
 	rawURL := strings.TrimRight(base, "/") + "/" + ver + "/" + asset
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return fmt.Errorf("downloading %s of release %s: %w", asset, ver, err)
+		return fmt.Errorf("downloading %s of release %s: %w", asset, ver, unwrapURLError(err))
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("downloading %s of release %s: %w", asset, ver, err)
+		return fmt.Errorf("downloading %s of release %s: %w", asset, ver, unwrapURLError(err))
 	}
 	defer resp.Body.Close()
 
@@ -354,7 +364,7 @@ func downloadAsset(ctx context.Context, client *http.Client, base, ver, asset, w
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(resp.Body, maxDownloadBytes+1))
 	if err != nil {
-		return fmt.Errorf("downloading %s of release %s: %w", asset, ver, err)
+		return fmt.Errorf("downloading %s of release %s: %w", asset, ver, unwrapURLError(err))
 	}
 	if n > maxDownloadBytes || hex.EncodeToString(h.Sum(nil)) != wantDigest {
 		return &Refusal{Text: fmt.Sprintf("the downloaded %s does not match the signed checksum of release %s", asset, ver)}
@@ -405,16 +415,18 @@ func latest(ctx context.Context, client *http.Client, rawURL string) (string, er
 	if client == nil {
 		client = NewClient()
 	}
-	noRedirect := *client
-	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	tr := client.Transport
+	if tr == nil {
+		tr = http.DefaultTransport
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return "", r13
 	}
-	resp, err := noRedirect.Do(req)
+	resp, err := tr.RoundTrip(req)
 	if err != nil {
-		return "", fmt.Errorf("reading the latest release from %s: %w", host, err)
+		return "", fmt.Errorf("reading the latest release from %s: %w", host, unwrapURLError(err))
 	}
 	defer resp.Body.Close()
 
