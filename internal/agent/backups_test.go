@@ -96,6 +96,12 @@ type fakeArchiveEngine struct {
 	inventory   []engine.InventoryContainer
 	removedC    []string
 	n           int
+	arch        string   // the CPU architecture the server's Docker reports; the agent's own when empty
+	noArch      bool     // the server's Docker answers /version without an architecture
+	versionErr  error    // what a /version read of the server's Docker fails with, if set
+	archSeq     []string // the architectures successive /version reads report, each then kept as arch
+	// createdVolumes counts CreateVolume calls, which a removal afterwards does not undo.
+	createdVolumes int
 }
 
 func (f *fakeArchiveEngine) unblock() {
@@ -200,6 +206,7 @@ func (f *fakeArchiveEngine) CreateVolume(_ context.Context, name string, _ map[s
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.volumes[name] = ""
+	f.createdVolumes++
 	return nil
 }
 func (f *fakeArchiveEngine) RemoveVolume(_ context.Context, name string) error {
@@ -292,6 +299,7 @@ func newBackupRigWithOpener(t *testing.T, open func(string, string, string) (*st
 	recordAppRelease(t, s, "r-api", "api", backupManifest(srv.URL))
 	recordAppRelease(t, s, "r-files", "files", backupManifest(srv.URL))
 	g.ctrl = &deploy.Controller{Store: s, Project: "demo", Environment: "lab", Compose: g.compose, StateDir: t.TempDir()}
+	useServers(g.ctrl, map[string]*fakeArchiveEngine{"a": g.docker}, nil)
 	arch := &backup.Archiver{Engine: g.docker, Image: func(context.Context) (string, error) { return "kedgr-helper:aabbccddeeff", nil }, Project: "demo", Env: "lab"}
 	g.backups = newBackups("lab", g.ctrl, arch, nil, nil)
 	g.ctx, g.cancel = context.WithCancel(context.Background())

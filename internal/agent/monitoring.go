@@ -92,11 +92,11 @@ func (w *Monitoring) dropHelper(ctx context.Context) error {
 
 // HelperImage returns the helper image of the agent's binary, importing it when Docker lacks it. The backup containers run
 // from it, and it shares the import with the overlay helper.
-func (w *Monitoring) HelperImage(ctx context.Context) (string, error) {
+func (w *Monitoring) HelperImage(ctx context.Context, host helperImageHost) (string, error) {
 	if w == nil || w.helper == nil || w.helper.host == nil {
 		return "", errors.New("helper image unavailable")
 	}
-	return w.helper.Image(ctx)
+	return w.helper.ImageOn(ctx, host)
 }
 
 // Reach is the deploy's check that a role's port answers on the shared network, which the overlay helper makes. It starts the

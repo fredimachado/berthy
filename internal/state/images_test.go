@@ -12,17 +12,17 @@ import (
 func TestImageProvenanceReopenAndOwnership(t *testing.T) {
 	s, dir, key := testStore(t)
 	ctx := context.Background()
-	if err := s.RecordImageAcquired(ctx, "example/app@sha256:abc", "sha256:local"); err == nil {
+	if err := s.RecordImageAcquired(ctx, checkNodeID, "example/app@sha256:abc", "sha256:local"); err == nil {
 		t.Fatal("unlocked provenance mutation")
 	}
 	_, _, err := s.Admit(ctx, Admission{RequestID: "p", ActorID: "a", Kind: "deploy", PublicRequest: []byte(`{}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = s.RecordImageAcquired(ctx, "example/app@sha256:abc", "sha256:local"); err != nil {
+	if err = s.RecordImageAcquired(ctx, checkNodeID, "example/app@sha256:abc", "sha256:local"); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.RecordImageAcquired(ctx, "example/app@sha256:abc", "sha256:other"); err == nil {
+	if err = s.RecordImageAcquired(ctx, checkNodeID, "example/app@sha256:abc", "sha256:other"); err == nil {
 		t.Fatal("reassigned provenance")
 	}
 	s.Close()
@@ -31,14 +31,14 @@ func TestImageProvenanceReopenAndOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	images, err := s.AcquiredImages(ctx)
+	images, err := s.AcquiredImages(ctx, checkNodeID)
 	if err != nil || len(images) != 1 || images[0].ID != "sha256:local" {
 		t.Fatalf("provenance %v %v", images, err)
 	}
-	if err = s.ForgetImage(ctx, images[0].Ref, "sha256:other"); err == nil {
+	if err = s.ForgetImage(ctx, checkNodeID, images[0].Ref, "sha256:other"); err == nil {
 		t.Fatal("deleted changed image")
 	}
-	if err = s.ForgetImage(ctx, images[0].Ref, images[0].ID); err != nil {
+	if err = s.ForgetImage(ctx, checkNodeID, images[0].Ref, images[0].ID); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -57,7 +57,7 @@ func TestUpgradeVersionOne(t *testing.T) {
 	if err = upgraded.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != schemaVersion {
 		t.Fatalf("migration: %d %v", version, err)
 	}
-	if _, err = upgraded.AcquiredImages(context.Background()); err != nil {
+	if _, err = upgraded.AcquiredImages(context.Background(), checkNodeID); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -205,7 +205,7 @@ func TestUpgradeVersionTwoPreservesProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = s.RecordImageAcquired(ctx, "image@sha256:old", "sha256:id"); err != nil {
+	if err = s.RecordImageAcquired(ctx, checkNodeID, "image@sha256:old", "sha256:id"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.db.Exec(`ALTER TABLE releases DROP COLUMN operation_id; ALTER TABLE releases DROP COLUMN schema_before; ALTER TABLE releases DROP COLUMN schema_after; PRAGMA user_version=2`); err != nil {
@@ -217,9 +217,9 @@ func TestUpgradeVersionTwoPreservesProvenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	images, err := s.AcquiredImages(ctx)
-	if err != nil || len(images) != 1 {
-		t.Fatalf("lost provenance: %v %v", images, err)
+	// An upgrade from before schema 29 keeps the row, as one acquired before Kedgr recorded the node.
+	if rows := acquiredRows(t, s.db); len(rows) != 1 || rows[0] != "|image@sha256:old|sha256:id" {
+		t.Fatalf("lost provenance: %q", rows)
 	}
 }
 func TestUpgradeVersionThreeAddsIngressTables(t *testing.T) {

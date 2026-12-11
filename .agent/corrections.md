@@ -423,3 +423,65 @@
 - Proven: Removing production validation made shard tests fail; restoring it passed. Both workflow selection blocks and README were exercised with failed, partial and empty output and never reached the runner.
 - Existing violations: 1 duplicated validation test replaced; 3 callers hardened; 1 trailing blank line removed.
 - Follow-up: none
+## 2026-12-11: Reconcile live connector placement drift
+
+- Rule: In connectorCurrent, compare live placement constraints with the requested role's constraints regardless of order, because an unchanged stored manifest does not prove the live service still has that placement.
+- Level: 2. Live Docker state needs a runtime comparison; a type cannot establish equality. TestConnectorCurrentChecksLiveConstraints checks the ingress plan and repeat apply.
+- Enforced by: internal/deploy/connector_placement_test.go, TestConnectorCurrentChecksLiveConstraints.
+- Proven: The original code and a mutation skipping the constraint comparison report ConnectorUnchanged=true after live constraint drift; both fail the test.
+- Existing violations: 1 fixed, 0 baselined. Both ingress plan and apply use connectorCurrent.
+- Follow-up: none.
+
+## 2026-12-11: Replace connectors across Swarm service modes
+
+- Rule: In connector deploy and rollback, replace the bound service when its live replicated/global mode differs from the requested placement, because Swarm refuses mode changes through UpdateService.
+- Level: 2. The mode comes from live Docker state, so runtime comparison and operation tests enforce it rather than a type.
+- Enforced by: TestConnectorModeChangeReplacesService, TestConnectorReplacementCreateFailureRecoversOnApply, and TestConnectorReplacementRemovalRecovery in internal/deploy/connector_replace_test.go.
+- Proven: The original code and a mutation retaining update instead of replacement fail both apply directions, rollback coverage, create retry, and removal recovery. The fake rejects mode updates, retains old tasks after deletion, and checks the durable removal journal and cleared binding before create.
+- Existing violations: 1 shared deploy/rollback path fixed, 0 baselined.
+- Follow-up: none.
+
+## 2026-12-11: Observe global completion in one poll
+
+- Rule: In every global rollout and final verification, require a positive fresh desired count, exact healthy candidate coverage by node, and no active older task in the same poll; zero or missing counts remain unready until the rollout deadline.
+- Level: 2. globalComplete is shared by global health observations; bounded waits, restart and final verification use it. Runtime state cannot be established by a type.
+- Enforced by: TestGlobalCompletionUsesOnePoll and TestGlobalRestartWaitsForInitialCount in internal/deploy/global_completion_test.go.
+- Proven: The pre-change tests and mutations that make zero terminal, check health before drain, or restore initial-count refusal fail. The matrix covers create, update and final verification; the entry test covers restart with zero or missing initial counts.
+- Existing violations: separate global health/drain completion in rollout, restart and final verification replaced; replicated waits unchanged, no baseline.
+- Follow-up: none.
+
+## 2026-12-11: List remaining tasks without resolving a deleted service
+
+- Rule: In the manager's RemovedServiceTasks request after deletion, stream tasks without a service filter and select the exact ServiceID locally, because Docker cannot resolve that filter after deletion while assigned tasks can remain.
+- Level: 2. The real manager client is exercised against a Docker socket fake that returns 404 for service-filtered queries after deletion.
+- Enforced by: TestConnectorRemovalRecoversThroughUnfilteredTasks in internal/deploy/connector_removal_test.go and the existing engine task-list contract fixtures.
+- Proven: Original code and the service-filter mutation leave recovery stuck with two filtered 404 responses. Successful unfiltered observations keep the binding after failed, null, or missing-service-ID lists, wait through assigned/desired-remove, ignore an active task with a prefixed but different service ID, and let recovery and a fresh apply complete.
+- Existing violations: 1 shared production request site fixed, 0 baselined. Post-delete waits use that exact-ID selection; live reads use Docker's service filter.
+- Follow-up: none.
+
+## 2026-12-11: Seal connector replacement before deletion
+
+- Rule: In a connector mode change, journal removal through c.cross before issuing DeleteService, because a rollback cannot restore the deleted service after accepting a cancel.
+- Level: 2. c.cross serializes cancellation with the durable NoReturn intent; the operation-entry test checks both sides of that boundary.
+- Enforced by: TestConnectorRollbackCancellationAroundRemoval in internal/deploy/connector_removal_test.go.
+- Proven: Original code and the cross-after-delete mutation accept cancellation at the delete boundary. The fixed test preserves the old connector after an earlier accepted cancel and refuses the later cancel with a fixed public reason.
+- Existing violations: 1 shared replacement removal site fixed, 0 baselined.
+- Follow-up: none.
+
+## 2026-12-11: Bound live task reads and stream removed-task inventories
+
+- Rule: Filter live task reads by service. After deletion, stream the unfiltered JSON array, retain exact ServiceID matches, and require the complete array and EOF before proving absence.
+- Level: 2. Runtime manager inventory size and stream completeness cannot be established by a type.
+- Enforced by: TestRemovedServiceTasksStreamsCompleteArray and TestConnectorRemovalRecoversThroughUnfilteredTasks, plus the live task-list contract fixtures.
+- Proven: The original bounded unfiltered reader fails with more than 8 MiB of unrelated task history. Mutations restoring bounded buffering or accepting an incomplete array fail the regression tests.
+- Existing violations: 1 shared manager read split into live and post-delete paths; no baseline.
+- Follow-up: none.
+
+## 2026-12-11: Keep global status bound to the rollout service
+
+- Rule: Read global status by the expected service ID on each poll, reject changed identity, and compare the fresh spec with the requested spec (the receipt at final verification).
+- Level: 2. Service-name reuse and concurrent spec changes are runtime facts; exact-ID inspection and comparisons enforce the invariant.
+- Enforced by: TestGlobalVerificationKeepsReceiptIdentity through final rollout verification.
+- Proven: Original name-based reads and an inspect-by-name mutation accept or query a replacement service while the old service's healthy tasks remain visible. Skipping the fresh spec comparison also fails.
+- Existing violations: All targetForSpec callers now supply the expected ID; no baseline.
+- Follow-up: Creation resumption after replacement removal remains deferred to issue #512.

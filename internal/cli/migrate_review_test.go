@@ -78,9 +78,12 @@ func manifestWithServers(t *testing.T, servers ...string) string {
 	t.Helper()
 	dir := projectDir(t)
 	text := ""
-	for _, s := range servers {
+	for i, s := range servers {
 		f := strings.Fields(s)
 		text += "  " + f[0] + ":\n    ssh: " + f[1] + "\n    address: " + f[2] + "\n"
+		if len(servers) > 1 && i == 0 {
+			text += "    agent: true\n"
+		}
 	}
 	if text != "" {
 		data, err := os.ReadFile(filepath.Join(dir, "kedgr.yml"))
@@ -96,7 +99,8 @@ func manifestWithServers(t *testing.T, servers ...string) string {
 
 // The destination is resolved after step 1 shows the run needs one, and before the key copy is checked. Only --host or
 // --server selects it, as the usage says: one server in the manifest is not taken silently, and several do not stop a run
-// that needs none. --abort needs a selector before anything is read (review S8-F2).
+// that needs none. --abort needs a selector before anything is read (review S8-F2). A --server the manifest does not list
+// is a usage mistake found before the configured agent is asked (review r2 F8).
 func TestMigrateDestinationSelection(t *testing.T) {
 	const needs = "migrate needs --host USER@SERVER or --server NAME"
 	arrived := func(src *fakeMoveAgent) {
@@ -119,8 +123,8 @@ func TestMigrateDestinationSelection(t *testing.T) {
 		{"several servers, row 0", []string{"b ops@b 10.0.0.2", "c ops@c 10.0.0.3"}, nil, true, false, 0, migrateRowZeroLine, "", true},
 		{"several servers, a new move", []string{"b ops@b 10.0.0.2", "c ops@c 10.0.0.3"}, nil, false, false, 2, needs, "", true},
 		{"--server names one", []string{"b ops@b 10.0.0.2", "c ops@c 10.0.0.3"}, []string{"--server", "c"}, false, false, 1, "", "ops@c", true},
-		{"--server names none", []string{"b ops@b 10.0.0.2"}, []string{"--server", "x"}, false, false, 2, "x", "", true},
-		{"--server without servers", nil, []string{"--server", "x"}, false, false, 2, "lists no servers", "", true},
+		{"--server names none", []string{"b ops@b 10.0.0.2"}, []string{"--server", "x"}, false, false, 2, "x", "", false},
+		{"--server without servers", nil, []string{"--server", "x"}, false, false, 2, "lists no servers", "", false},
 		{"--abort without a selector", []string{"b ops@b 10.0.0.2"}, []string{"--abort"}, false, false, 2, "migrate --abort needs --host USER@SERVER or --server NAME", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

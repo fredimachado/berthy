@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -80,7 +81,7 @@ const (
 
 // composeMessage matches the refusals a Compose plan, an adoption or an exec can name a service, port or app in. Only these
 // dynamic texts are public besides the fixed Refusal values.
-var composeMessage = regexp.MustCompile(`^(service [A-Za-z0-9][A-Za-z0-9._-]{0,127} (exited with code -?[0-9]{1,3}|restarted \(last exit code unavailable\)|is unhealthy|not ready after [0-9]{1,6}s|publishes port [0-9]{1,5}(-[0-9]{1,5})? on all interfaces; bind it to a private address|builds an image; Compose apps deploy images only|binds a path inside the agent's Compose directory; use a named volume or a path outside it|(runs privileged|uses the host (network|pid|ipc|uts|user|cgroup) namespace|adds capabilities|maps host devices|relaxes security options|reads an env_file from the host|mounts host path [ -~]{1,200}|shares container [ -~]{1,200}|reads a host file through (secret|config) [A-Za-z0-9][A-Za-z0-9._-]{0,127}); deploy it with an admin token)|volume [A-Za-z0-9][A-Za-z0-9._-]{0,127} uses a host-access driver; deploy it with an admin token|volume [A-Za-z0-9_.-]{1,128} keeps its existing configuration: Compose does not change an existing volume, and recreating it would lose its data; restore its driver, options and labels in the file, or give the volume a new name|stateful app [a-z0-9][a-z0-9_-]{0,62} would (recreate|remove) [A-Za-z0-9][A-Za-z0-9._-]{0,127}; deploy with --allow-recreate and an admin token|stateful app [a-z0-9][a-z0-9_-]{0,62} would scale [A-Za-z0-9][A-Za-z0-9._-]{0,127} down from [0-9]{1,6} to [0-9]{1,6} containers; deploy with --allow-recreate and an admin token|removing stateful app [a-z0-9][a-z0-9_-]{0,62} needs --allow-recreate|stateful app [a-z0-9][a-z0-9_-]{0,62} must stay a stateful Compose app; keep kind: compose and stateful: true, or have an admin run kedgr stateful clear [a-z0-9][a-z0-9_-]{0,62}|stateful app [a-z0-9][a-z0-9_-]{0,62} must keep its Compose project; keep project_name, or have an admin run kedgr stateful clear [a-z0-9][a-z0-9_-]{0,62}|adoption would change (service|volume) [A-Za-z0-9][A-Za-z0-9._-]{0,127}; align the manifest first|no running container for [a-z0-9][a-z0-9_-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,127})?)$`)
+var composeMessage = regexp.MustCompile(`^(service [A-Za-z0-9][A-Za-z0-9._-]{0,127} (exited with code -?[0-9]{1,3}|restarted \(last exit code unavailable\)|is unhealthy|not ready after [0-9]{1,6}s|publishes port [0-9]{1,5}(-[0-9]{1,5})? on all interfaces; bind it to a private address|builds an image; Compose apps deploy images only|binds a path inside the server's Compose directory; use a named volume or a path outside it|(runs privileged|uses the host (network|pid|ipc|uts|user|cgroup) namespace|adds capabilities|maps host devices|relaxes security options|reads an env_file from the host|mounts host path [ -~]{1,200}|shares container [ -~]{1,200}|reads a host file through (secret|config) [A-Za-z0-9][A-Za-z0-9._-]{0,127}); deploy it with an admin token)|volume [A-Za-z0-9][A-Za-z0-9._-]{0,127} uses a host-access driver; deploy it with an admin token|volume [A-Za-z0-9_.-]{1,128} keeps its existing configuration: Compose does not change an existing volume, and recreating it would lose its data; restore its driver, options and labels in the file, or give the volume a new name|stateful app [a-z0-9][a-z0-9_-]{0,62} would (recreate|remove) [A-Za-z0-9][A-Za-z0-9._-]{0,127}; deploy with --allow-recreate and an admin token|stateful app [a-z0-9][a-z0-9_-]{0,62} would scale [A-Za-z0-9][A-Za-z0-9._-]{0,127} down from [0-9]{1,6} to [0-9]{1,6} containers; deploy with --allow-recreate and an admin token|removing stateful app [a-z0-9][a-z0-9_-]{0,62} needs --allow-recreate|stateful app [a-z0-9][a-z0-9_-]{0,62} must stay a stateful Compose app; keep kind: compose and stateful: true, or have an admin run kedgr stateful clear [a-z0-9][a-z0-9_-]{0,62}|stateful app [a-z0-9][a-z0-9_-]{0,62} must keep its Compose project; keep project_name, or have an admin run kedgr stateful clear [a-z0-9][a-z0-9_-]{0,62}|adoption would change (service|volume) [A-Za-z0-9][A-Za-z0-9._-]{0,127}; align the manifest first|no running container for [a-z0-9][a-z0-9_-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,127})?)$`)
 
 // composeHash matches one config hash printed by `compose config --hash`.
 var composeHash = regexp.MustCompile(`^[A-Za-z0-9:._-]{8,256}$`)
@@ -343,14 +344,60 @@ func (v composeConfigVolume) external() bool {
 	return s != "" && s != "null" && s != "false"
 }
 
-// ComposeServicesWithoutLogLimit returns the sorted names of the services of a deployed Compose project whose logs grow
-// without a size limit, by composeLogUnlimited. It reads the project's stored files and changes nothing.
-func (c *Controller) ComposeServicesWithoutLogLimit(ctx context.Context, project, daemonDriver, daemonMaxSize string) ([]string, error) {
-	if c.Compose == nil || c.StateDir == "" {
+// ComposeUncheckable is a Compose read that the app's server could not answer, or whose server could not be found: its
+// Reason is that public refusal, such as "server b is unreachable". A caller that judges the project says it could not
+// check it, never that it passed (4d, S35-11).
+type ComposeUncheckable struct{ Reason Refusal }
+
+func (e ComposeUncheckable) Error() string { return string(e.Reason) }
+
+// errLogDriverUnread is the reason a Compose app's logs could not be checked when its server's daemon did not report its
+// default log driver.
+const errLogDriverUnread Refusal = "the server's log driver could not be read"
+
+// uncheckable is err as ComposeUncheckable when it is a refusal PublicMessage accepts, and err otherwise.
+func uncheckable(err error) error {
+	var r Refusal
+	if errors.As(err, &r) && PublicMessage(string(r)) {
+		return ComposeUncheckable{r}
+	}
+	return err
+}
+
+// ComposeServicesWithoutLogLimit returns the sorted names of the services of app's deployed Compose project in m whose
+// logs grow without a size limit, by composeLogUnlimited. It reads the project's stored files with config on the app's
+// server, and that server's default log driver. daemonMaxSize is the log-opts max-size of the agent's own daemon, so it
+// counts only for an app there: another server's daemon.json is not the agent's to read, and a service on it that relies
+// on its daemon's limit counts as unlimited. A server that cannot be found or does not answer is ComposeUncheckable. It
+// changes nothing.
+func (c *Controller) ComposeServicesWithoutLogLimit(ctx context.Context, m manifest.Manifest, app, daemonMaxSize string) ([]string, error) {
+	if c.StateDir == "" {
 		return nil, errComposeUnavailable
 	}
-	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Args: []string{"config", "--format", "json", "--no-env-resolution"}})
+	site, err := c.composeOn(ctx, m, app)
 	if err != nil {
+		return nil, uncheckable(err)
+	}
+	if site.remote {
+		daemonMaxSize = ""
+	}
+	daemonDriver := ""
+	if le, ok := site.host.(logDriverEngine); ok {
+		if daemonDriver, err = le.LoggingDriver(ctx); err != nil {
+			if f := site.fault(err); f != nil {
+				return nil, uncheckable(f)
+			}
+			// A daemon that answered its node and then not /info, such as a timeout or a proxy's 502, still leaves the
+			// app unchecked, which the doctor says (4d review F4).
+			return nil, ComposeUncheckable{errLogDriverUnread}
+		}
+	}
+	project := m.ComposeProject(c.Environment, app)
+	out, _, err := site.RunCompose(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposeConfig{}})
+	if err != nil {
+		if f := site.fault(err); f != nil {
+			return nil, uncheckable(f)
+		}
 		return nil, errComposeConfig
 	}
 	var cfg composeConfigFile
@@ -429,7 +476,7 @@ func BuildBlocker(service string) string {
 }
 
 func bindBlocker(service string) string {
-	return fmt.Sprintf("service %s binds a path inside the agent's Compose directory; use a named volume or a path outside it", service)
+	return fmt.Sprintf("service %s binds a path inside the server's Compose directory; use a named volume or a path outside it", service)
 }
 
 func statefulBlocker(app, service, action string) string {
@@ -707,17 +754,24 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		}
 	}
 	check = "compose configuration"
-	// --no-env-resolution keeps env_file in the output; config --hash still resolves env files, so a missing one fails here.
-	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Files: files, Args: []string{"config", "--format", "json", "--no-env-resolution"}})
+	// Config and hash run on the app's server, so a path they resolve is that server's (S35-10).
+	site, err := c.composeOn(ctx, req.Manifest, req.App)
 	if err != nil {
-		return composeChecked{}, errComposeConfig
+		return composeChecked{}, err
+	}
+	// --no-env-resolution keeps env_file in the output; config --hash still resolves env files, so a missing one fails here.
+	out, _, err := site.RunCompose(ctx, engine.ComposeRun{Project: project, Dir: dir, Files: files, Command: engine.ComposeConfig{}})
+	if err != nil {
+		return composeChecked{}, site.failure(err, errComposeConfig)
 	}
 	var cfg composeConfigFile
 	if json.Unmarshal(out, &cfg) != nil || len(cfg.Services) == 0 {
 		return composeChecked{}, errComposeConfig
 	}
 	check = "compose networks"
-	if err := c.checkComposeNetworkModes(ctx, cfg); err != nil {
+	// A deploy checked the overlay on the Cluster above; a rollback, which may not use its old overlay, checks it there only
+	// when its configuration does.
+	if err := c.checkComposeNetworkModes(ctx, req.Manifest, req.App, cfg, !req.rollback); err != nil {
 		return composeChecked{}, err
 	}
 	check = "compose name reservation"
@@ -734,9 +788,9 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		}
 	}
 	check = "compose configuration hashes"
-	hashOut, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Files: files, Args: []string{"config", "--hash", "*"}})
+	hashOut, _, err := site.RunCompose(ctx, engine.ComposeRun{Project: project, Dir: dir, Files: files, Command: engine.ComposeHash{}})
 	if err != nil {
-		return composeChecked{}, errComposeConfig
+		return composeChecked{}, site.failure(err, errComposeConfig)
 	}
 	hashes, err := composeHashes(hashOut)
 	if err != nil {
@@ -748,16 +802,20 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		}
 	}
 	check = "compose containers"
-	ce, ok := c.agentHostOr().(composeEngine)
+	// The project's containers, volumes and images are its server's (4d).
+	ce, ok := site.host.(composeEngine)
 	if !ok {
 		return composeChecked{}, errComposeUnavailable
 	}
 	containers, err := ce.ComposeContainers(ctx, project)
 	if err != nil {
-		return composeChecked{}, errComposePlan
+		return composeChecked{}, site.failure(err, errComposePlan)
 	}
 	// From here on, a service with references has the hash Compose writes for it, or is unresolved.
-	refHashes := c.composeRefHashes(ctx, project, dir, files, cfg, containers)
+	refHashes, err := c.composeRefHashes(ctx, site, project, dir, files, cfg, containers)
+	if err != nil {
+		return composeChecked{}, err
+	}
 	unresolved := map[string]bool{}
 	for name, svc := range cfg.Services {
 		if hash, ok := refHashes[name]; ok {
@@ -768,12 +826,12 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 	}
 	var expected map[string]composeExpected
 	if app.Stateful {
-		if expected, err = c.composeExpectations(ctx, pinnedConfig(cfg, req.handoffPins)); err != nil {
+		if expected, err = c.composeExpectations(ctx, req.Manifest, req.App, pinnedConfig(cfg, req.handoffPins)); err != nil {
 			return composeChecked{}, err
 		}
 	}
 	check = "compose volumes"
-	inspector, _ := c.agentHostOr().(interface {
+	inspector, _ := site.host.(interface {
 		InspectVolume(context.Context, string) (engine.VolumeInfo, error)
 	})
 	// inspected holds what Docker reports by volume name, so each volume is inspected once; a volume Docker does not hold
@@ -796,7 +854,7 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 			absent[name] = true
 			return engine.VolumeInfo{}, false, nil
 		case err != nil:
-			return engine.VolumeInfo{}, false, errComposePlan
+			return engine.VolumeInfo{}, false, site.failure(err, errComposePlan)
 		}
 		inspected[name] = info
 		return info, true, nil
@@ -835,14 +893,16 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 		if found {
 			live[v.Name] = info
 		}
-		// up runs in the project's directory, not in dir, and resolves a relative device there.
-		v.DriverOpts = composeDeviceAt(v.DriverOpts, dir, c.composeDir(project))
+		// up runs in the project's directory, not where config ran, and resolves a relative device there: on the agent's
+		// server dir and c.composeDir, on another the node's stage and project directories (S35-9).
+		stage := cmp.Or(site.stage, dir)
+		v.DriverOpts = composeDeviceAt(v.DriverOpts, stage, site.dir)
 		cfg.Volumes[key] = v
 	}
 	in := composeInputs{
 		Project:       project,
 		App:           req.App,
-		Root:          c.composeRoot(),
+		Root:          site.root,
 		Stateful:      app.Stateful,
 		AllowRecreate: req.AllowRecreate && actor.Admin,
 		Admin:         actor.Admin,
@@ -863,18 +923,15 @@ func (c *Controller) composePlanIn(ctx context.Context, dir string, actor Actor,
 			in.Only[name] = true
 		}
 	}
-	return composeChecked{Plan: buildComposePlan(in), Guarded: in.guarded() && !in.Adopt, Config: cfg, Hashes: hashes, Containers: containers}, nil
+	return composeChecked{Plan: buildComposePlan(in), Guarded: in.guarded() && !in.Adopt, Config: cfg, Hashes: hashes, Containers: containers, Site: site}, nil
 }
 
 // planCompose plans a Compose deploy or adoption without changing anything. Blockers are part of the plan.
 func (c *Controller) planCompose(ctx context.Context, actor Actor, req Request) (Plan, error) {
-	if err := req.Manifest.Validate(); err != nil {
+	if err := validateManifest(req); err != nil {
 		return Plan{}, err
 	}
-	if err := checkComposeRequest(req); err != nil {
-		return Plan{}, err
-	}
-	if err := c.composeReady(); err != nil {
+	if err := c.composePreflight(ctx, req); err != nil {
 		return Plan{}, err
 	}
 	dir, err := c.newComposeDir(".plan-")
@@ -896,33 +953,65 @@ func (c *Controller) planCompose(ctx context.Context, actor Actor, req Request) 
 	return Plan{App: req.App, Roles: []string{}, Compose: &checked.Plan}, nil
 }
 
-// planComposeOperation plans a restart or scale of a Compose app. Only restart is supported. An exec is planned by execTarget.
-func (c *Controller) planComposeOperation(ctx context.Context, req Request, m manifest.Manifest) (Plan, error) {
-	if req.Kind == "scale" {
-		return Plan{}, errScaleCompose
-	}
-	if req.Role != "" {
-		return Plan{}, errComposeRole
+// composePreflight is the check a Compose deploy runs before it stages anything, the same in its plan, an adoption's
+// included, and in its operation: the request, Compose itself, and the app's placement, whose failure is recorded as the
+// placement check.
+func (c *Controller) composePreflight(ctx context.Context, req Request) error {
+	if err := checkComposeRequest(req); err != nil {
+		return err
 	}
 	if err := c.composeReady(); err != nil {
-		return Plan{}, err
+		return err
 	}
-	if _, err := os.Stat(c.composeDir(m.ComposeProject(c.Environment, req.App))); err != nil {
-		return Plan{}, errComposeNoFiles
+	// A Compose app runs no command with no role.
+	if err := c.checkPlacement(ctx, req.Manifest, []string{req.App}, false); err != nil {
+		return preflightCheck("placement", err)
+	}
+	return nil
+}
+
+// planComposeOperation plans a restart or scale of a Compose app. Only restart is supported. An exec is planned by execTarget.
+func (c *Controller) planComposeOperation(ctx context.Context, req Request, m manifest.Manifest) (Plan, error) {
+	if _, err := c.composeOperationSite(ctx, req, m); err != nil {
+		return Plan{}, err
 	}
 	return Plan{App: req.App, Roles: []string{}}, nil
 }
 
+// composeOperationSite is the site a restart of a Compose app runs on, after the checks its plan and its operation
+// share: the request, Compose, the app's server and what that server's node can run (composeOn), and the project's
+// deployed files. A dry run and the restart therefore refuse with the same text (4d review F9).
+func (c *Controller) composeOperationSite(ctx context.Context, req Request, m manifest.Manifest) (composeSite, error) {
+	if req.Kind == "scale" {
+		return composeSite{}, errScaleCompose
+	}
+	if req.Role != "" {
+		return composeSite{}, errComposeRole
+	}
+	if err := c.composeReady(); err != nil {
+		return composeSite{}, err
+	}
+	site, err := c.composeOn(ctx, m, req.App)
+	if err != nil {
+		return composeSite{}, err
+	}
+	if _, err := os.Stat(c.composeDir(m.ComposeProject(c.Environment, req.App))); err != nil {
+		return composeSite{}, errComposeNoFiles
+	}
+	return site, nil
+}
+
 // runComposeRestart restarts the containers of a deployed Compose app. It recreates nothing.
 func (c *Controller) runComposeRestart(ctx context.Context, m manifest.Manifest, req Request) state.Outcome {
-	if _, err := c.planComposeOperation(ctx, req, m); err != nil {
+	site, err := c.composeOperationSite(ctx, req, m)
+	if err != nil {
 		return failedWith(err)
 	}
 	project := m.ComposeProject(c.Environment, req.App)
 	rctx, cancel := context.WithTimeout(ctx, composeRestartLimit)
 	defer cancel()
-	if _, _, err := c.Compose.Run(rctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Args: []string{"restart"}}); err != nil {
-		return failedWith(errComposeRestart)
+	if _, _, err := site.RunCompose(rctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposeRestart{}}); err != nil {
+		return failedWith(site.failure(err, errComposeRestart))
 	}
 	return state.Outcome{State: "succeeded"}
 }
@@ -972,13 +1061,10 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	}
 
 	req.rollback = rollback
-	if err := req.Manifest.Validate(); err != nil {
+	if err := validateManifest(req); err != nil {
 		return failPreflight(errComposeConfig)
 	}
-	if err := checkComposeRequest(req); err != nil {
-		return failPreflight(err)
-	}
-	if err := c.composeReady(); err != nil {
+	if err := c.composePreflight(ctx, req); err != nil {
 		return failPreflight(err)
 	}
 	app := req.Manifest.Apps[req.App]
@@ -1092,6 +1178,13 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 		return failedWith(errComposeJournal)
 	}
 	if req.Adopt {
+		// On another server the node has no directory for the project yet, so a restart or down there would find nothing:
+		// install the adopted files there, as replaceProjectDir did here, and start nothing (4d review F7).
+		if checked.Site.remote {
+			if _, _, err := checked.Site.RunCompose(ctx, engine.ComposeRun{Project: project, Dir: dir, Command: engine.ComposeInstall{}}); err != nil {
+				return failedWith(checked.Site.failure(err, errComposeFiles))
+			}
+		}
 		return state.Outcome{State: "succeeded", Protected: req.Manifest.Protected, Release: release, Settings: settings}
 	}
 	if handoff && len(req.handoffServices) == 0 {
@@ -1111,37 +1204,38 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	deadline := upStarted.Add(budget)
 	upCtx, cancel := context.WithDeadline(ctx, deadline.Add(composeUpWindow))
 	defer cancel()
-	args := []string{"up", "-d", "--remove-orphans"}
+	up := engine.ComposeUp{Mode: engine.UpReplace}
 	if checked.Guarded {
 		// --no-recreate keeps every existing container whatever changed; =false also overrides COMPOSE_REMOVE_ORPHANS.
 		// A change that needed either shows in composeGuardHolds.
-		args = []string{"up", "-d", "--no-recreate", "--remove-orphans=false"}
+		up = engine.ComposeUp{Mode: engine.UpGuarded}
 	}
 	if handoff {
 		// Only the services that had a container at park, each alone, from the images it pinned: --no-deps leaves every
 		// other service as it is, --pull never overrides each pull_policy, and =false removes nothing park left (R6-1).
 		// --no-recreate keeps every container that survived, stateful or not: Compose would recreate one whose local tag
 		// names another image now, on that image and off its pin (review S4-F3).
-		args = []string{"up", "-d", "--no-deps", "--pull", "never", "--remove-orphans=false", "--no-recreate"}
-		// -- ends the options, so no service name is read as one (review S4-F4).
-		args = append(append(args, "--"), req.handoffServices...)
+		up = engine.ComposeUp{Mode: engine.UpHandoff, Services: req.handoffServices}
 	}
-	_, stderr, err := c.Compose.Run(upCtx, engine.ComposeRun{Project: project, Dir: dir, Files: files, Args: args, DockerConfig: auth})
+	_, stderr, err := checked.Site.RunCompose(upCtx, engine.ComposeRun{Project: project, Dir: dir, Files: files, Command: up, DockerConfig: auth})
 	if err != nil {
-		c.recordComposeUpFailure(ctx, op.ID, req, stderr)
-		err = errComposeUp
+		c.recordComposeUpFailure(ctx, op.ID, req, checked.Site, err, stderr)
+		err = checked.Site.failure(err, errComposeUp)
 	} else if checked.Guarded {
 		// Read the expectations again: up may have pulled a newer image for the same reference.
-		after, e1 := c.agentHostOr().(composeEngine).ComposeContainers(upCtx, project)
-		want, e2 := c.composeExpectations(upCtx, pinnedConfig(checked.Config, req.handoffPins))
+		after, e1 := checked.Site.host.(composeEngine).ComposeContainers(upCtx, project)
+		want, e2 := c.composeExpectations(upCtx, req.Manifest, req.App, pinnedConfig(checked.Config, req.handoffPins))
 		before := checked.Containers
 		if handoff {
 			// A handoff start's up touches only the services it names, so only theirs are judged (R6-1).
 			before, after = namedContainers(before, req.handoffServices), namedContainers(after, req.handoffServices)
 		}
 		switch {
-		case e1 != nil || e2 != nil:
-			err = errComposeFailed
+		case e1 != nil:
+			err = checked.Site.failure(e1, errComposeFailed)
+		case e2 != nil:
+			// composeExpectations has classified a fault of the app's server; failure passes it through (4d review r2 F8).
+			err = checked.Site.failure(e2, errComposeFailed)
 		case !composeGuardHolds(before, after, checked.Hashes, want):
 			err = errComposeGuard
 		}
@@ -1152,7 +1246,7 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 			// ps lists the whole project; a handoff start answers only for the services it names (review S4-F5).
 			only = req.handoffServices
 		}
-		err = c.waitComposeServices(upCtx, project, dir, only, upStarted, deadline, budget)
+		err = c.waitComposeOn(upCtx, checked.Site, project, dir, only, upStarted, deadline, budget)
 	}
 	if err != nil {
 		if err := c.Store.MarkStep(ctx, op.ID, composeRunOrdinal, "finished", json.RawMessage(`{"ok":false}`)); err != nil {
@@ -1221,24 +1315,28 @@ type composeObservation struct {
 	replica    api.Replica
 	failure    string
 	incomplete bool
+	// err is the container inspect's error, which the wait classifies with its site: a server that gave no answer fails
+	// the wait with its text, and only container state Docker did report can be incomplete.
+	err error
 }
 
 type composeInspector interface {
 	InspectContainer(context.Context, string) (engine.ContainerSnapshot, error)
 }
 
-func (c *Controller) observeCompose(ctx context.Context, services map[string][]api.Replica, upStarted time.Time) map[string][]composeObservation {
-	inspector, _ := c.agentHostOr().(composeInspector)
+// observeCompose inspects the containers ps listed on host, the project's server.
+func (c *Controller) observeCompose(ctx context.Context, host Host, services map[string][]api.Replica, upStarted time.Time) map[string][]composeObservation {
+	inspector, _ := host.(composeInspector)
 	observations := make(map[string][]composeObservation, len(services))
 	for name, replicas := range services {
 		for _, replica := range replicas {
-			observations[name] = append(observations[name], c.observeComposeContainer(ctx, inspector, name, replica, upStarted))
+			observations[name] = append(observations[name], c.observeComposeContainer(ctx, host, inspector, name, replica, upStarted))
 		}
 	}
 	return observations
 }
 
-func (c *Controller) observeComposeContainer(ctx context.Context, inspector composeInspector, name string, ps api.Replica, upStarted time.Time) composeObservation {
+func (c *Controller) observeComposeContainer(ctx context.Context, host Host, inspector composeInspector, name string, ps api.Replica, upStarted time.Time) (observed composeObservation) {
 	if failure := composeContainerFailure(name, ps); failure != "" {
 		return composeObservation{replica: ps, failure: failure}
 	}
@@ -1250,6 +1348,8 @@ func (c *Controller) observeComposeContainer(ctx context.Context, inspector comp
 		if err != nil || live.ID != id {
 			live = engine.ContainerSnapshot{}
 		}
+		// The wait classifies the inspect's error with its site (observedFault).
+		defer func() { observed.err = err }()
 	}
 	current := ps
 	if live.ID != "" {
@@ -1261,7 +1361,7 @@ func (c *Controller) observeComposeContainer(ctx context.Context, inspector comp
 	obs := composeObservation{replica: current}
 	observedAt := time.Now()
 	if ps.State == "restarting" || live.State == "restarting" {
-		obs.failure = c.composeRestartFailure(ctx, name, id, live, upStarted, observedAt)
+		obs.failure = composeRestartFailure(ctx, host, name, id, live, upStarted, observedAt)
 		return obs
 	}
 	if live.ID == "" || live.State == "running" && !live.Running {
@@ -1270,7 +1370,7 @@ func (c *Controller) observeComposeContainer(ctx context.Context, inspector comp
 	}
 	restarted, complete := composeRestartSinceUp(live, upStarted, observedAt)
 	if restarted {
-		obs.failure = c.composeRestartFailure(ctx, name, id, live, upStarted, observedAt)
+		obs.failure = composeRestartFailure(ctx, host, name, id, live, upStarted, observedAt)
 		return obs
 	}
 	if obs.failure = composeContainerFailure(name, current); obs.failure != "" {
@@ -1313,11 +1413,12 @@ func composeRestartSinceUp(live engine.ContainerSnapshot, since, until time.Time
 	return !first.Before(since), true
 }
 
-func (c *Controller) composeRestartFailure(ctx context.Context, name, id string, live engine.ContainerSnapshot, since, until time.Time) string {
+// composeRestartFailure names the exit that restarted a container, read from host, the project's server.
+func composeRestartFailure(ctx context.Context, host Host, name, id string, live engine.ContainerSnapshot, since, until time.Time) string {
 	if live.ExitCode != nil && (live.State == "restarting" || live.State == "exited" || live.State == "dead") {
 		return composeExitFailure(name, *live.ExitCode)
 	}
-	if history, ok := c.agentHostOr().(interface {
+	if history, ok := host.(interface {
 		LastContainerExitCode(context.Context, string, time.Time, time.Time) (int, bool, error)
 	}); ok && id != "" {
 		if code, found, err := history.LastContainerExitCode(ctx, id, since, until); err == nil && found {
@@ -1385,6 +1486,12 @@ func (c *Controller) waitCompose(ctx context.Context, project, dir string, upSta
 // waitComposeServices is waitCompose for the services in only, or every service when only is nil: a container of any other
 // service is set aside before it is inspected or judged, and its events wake no poll (review S4-F10).
 func (c *Controller) waitComposeServices(ctx context.Context, project, dir string, only []string, upStarted, deadline time.Time, budget time.Duration) error {
+	return c.waitComposeOn(ctx, c.agentSite(project), project, dir, only, upStarted, deadline, budget)
+}
+
+// waitComposeOn is waitComposeServices on site, the app's server: ps runs there and its containers are inspected there.
+// A ps that got no answer from a registered server fails the wait with the server's text.
+func (c *Controller) waitComposeOn(ctx context.Context, site composeSite, project, dir string, only []string, upStarted, deadline time.Time, budget time.Duration) error {
 	pace := newPacer(c.engine(), waitEvents(project, only))
 	defer pace.close()
 	wctx, cancel := context.WithDeadline(ctx, deadline)
@@ -1397,11 +1504,14 @@ func (c *Controller) waitComposeServices(ctx context.Context, project, dir strin
 		if !pollStarted.Before(deadline) || wctx.Err() != nil {
 			break
 		}
-		out, _, err := c.Compose.Run(wctx, engine.ComposeRun{Project: project, Dir: dir, Args: []string{"ps", "--all", "--no-trunc", "--format", "json"}})
+		out, _, err := site.RunCompose(wctx, engine.ComposeRun{Project: project, Dir: dir, Command: engine.ComposePS{}})
 		if wctx.Err() != nil {
 			break
 		}
 		var next time.Time
+		if f := site.fault(err); f != nil {
+			return f
+		}
 		if err != nil {
 			timeout = errComposeUp
 		} else {
@@ -1416,7 +1526,11 @@ func (c *Controller) waitComposeServices(ctx context.Context, project, dir strin
 					}
 				}
 			}
-			ready, pending, failure := composeVerdict(c.observeCompose(wctx, services, upStarted))
+			observed := c.observeCompose(wctx, site.host, services, upStarted)
+			if f := observedFault(site, observed); f != nil {
+				return f
+			}
+			ready, pending, failure := composeVerdict(observed)
 			if failure != "" {
 				return Refusal(failure)
 			}
@@ -1457,6 +1571,18 @@ func (c *Controller) waitComposeServices(ctx context.Context, project, dir strin
 		return errComposeUp
 	}
 	return timeout
+}
+
+// observedFault is the first fault of site among the inspects of observed, in service name order, or nil.
+func observedFault(site composeSite, observed map[string][]composeObservation) error {
+	for _, name := range sortedKeys(observed) {
+		for _, obs := range observed[name] {
+			if f := site.fault(obs.err); f != nil {
+				return f
+			}
+		}
+	}
+	return nil
 }
 
 // replaceProjectDir moves the staged files into the project's directory. The new contents are written beside it first.
@@ -1543,25 +1669,40 @@ func (c *Controller) composeNamesWithLabels(ctx context.Context, req Request) ([
 }
 
 func (c *Controller) composeNamesIn(ctx context.Context, dir string, req Request) ([]state.Claim, map[state.Claim]string, error) {
-	return c.composeNamesAtWithLabels(ctx, dir, req.Manifest.ComposeProject(c.Environment, req.App), false)
+	return c.composeNamesAtWithLabels(ctx, dir, req.Manifest.ComposeProject(c.Environment, req.App), false, req.Manifest, req.App)
 }
 
-func (c *Controller) composeNamesAt(ctx context.Context, dir, project string, managedNetworksOnly bool) ([]state.Claim, error) {
-	claims, _, err := c.composeNamesAtWithLabels(ctx, dir, project, managedNetworksOnly)
-	return claims, err
-}
-
-func (c *Controller) composeNamesAtWithLabels(ctx context.Context, dir, project string, managedNetworksOnly bool) ([]state.Claim, map[state.Claim]string, error) {
-	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: dir, Args: []string{"config", "--format", "json", "--no-env-resolution"}})
+// composeNamesOn reads the project's configuration in dir and its claims, with only the networks the project manages,
+// with config run on site, the project's server.
+func (c *Controller) composeNamesOn(ctx context.Context, site composeSite, dir, project string) ([]state.Claim, error) {
+	out, _, err := site.RunCompose(ctx, engine.ComposeRun{Project: project, Dir: dir, Command: engine.ComposeConfig{}})
 	if err != nil {
-		return nil, nil, errComposeConfig
+		return nil, site.failure(err, errComposeConfig)
+	}
+	var cfg composeConfigFile
+	if json.Unmarshal(out, &cfg) != nil {
+		return nil, errComposeConfig
+	}
+	return composeConfigNames(project, cfg, true)
+}
+
+// composeNamesAtWithLabels reads the project's configuration and its claims. Unless managedNetworksOnly, it checks the
+// configuration's networks on the server of app in m first.
+func (c *Controller) composeNamesAtWithLabels(ctx context.Context, dir, project string, managedNetworksOnly bool, m manifest.Manifest, app string) ([]state.Claim, map[state.Claim]string, error) {
+	site, err := c.composeOn(ctx, m, app)
+	if err != nil {
+		return nil, nil, err
+	}
+	out, _, err := site.RunCompose(ctx, engine.ComposeRun{Project: project, Dir: dir, Command: engine.ComposeConfig{}})
+	if err != nil {
+		return nil, nil, site.failure(err, errComposeConfig)
 	}
 	var cfg composeConfigFile
 	if json.Unmarshal(out, &cfg) != nil {
 		return nil, nil, errComposeConfig
 	}
 	if !managedNetworksOnly {
-		if err := c.checkComposeNetworkModes(ctx, cfg); err != nil {
+		if err := c.checkComposeNetworkModes(ctx, m, app, cfg, false); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -1573,7 +1714,20 @@ func namedComposeNetworkMode(mode string) bool {
 	return mode != "" && mode != "host" && mode != "none" && mode != "bridge" && mode != "default" && !strings.HasPrefix(mode, "service:") && !strings.HasPrefix(mode, "container:")
 }
 
-func (c *Controller) checkComposeNetworkModes(ctx context.Context, cfg composeConfigFile) error {
+// checkComposeNetworkModes checks the networks the configuration declares, and each network_mode that names a network,
+// on the server that runs app in m: a Compose network is that daemon's own (4d, S35-8). The environment overlay is the
+// Cluster's, so it is read there, never on the server: a server with no task on it may not know it yet. overlayChecked
+// says the caller has already checked the overlay on the Cluster, so it is skipped.
+func (c *Controller) checkComposeNetworkModes(ctx context.Context, m manifest.Manifest, app string, cfg composeConfigFile, overlayChecked bool) error {
+	overlay := m.NetworkName(c.Environment)
+	local := c.appNetworks(m, app)
+	inspect := func(ctx context.Context, name string) (engine.Network, error) {
+		if name == overlay {
+			return c.engine().InspectNetwork(ctx, name)
+		}
+		return local(ctx, name)
+	}
+	var lookup appHostError
 	for _, key := range sortedKeys(cfg.Networks) {
 		name := cfg.Networks[key].Name
 		if !composeResourceKey.MatchString(key) || name == "" || c.engine() == nil {
@@ -1582,7 +1736,13 @@ func (c *Controller) checkComposeNetworkModes(ctx context.Context, cfg composeCo
 		if !engine.ValidName(name) {
 			return invalidComposeName("networks", key)
 		}
-		network, err := c.engine().InspectNetwork(ctx, name)
+		if name == overlay && overlayChecked {
+			continue
+		}
+		network, err := inspect(ctx, name)
+		if errors.As(err, &lookup) {
+			return lookup.err
+		}
 		if err != nil && (!statusIs(err, 404) || cfg.Networks[key].external()) || err == nil && network.Name != name {
 			return errComposeNetwork
 		}
@@ -1595,7 +1755,13 @@ func (c *Controller) checkComposeNetworkModes(ctx context.Context, cfg composeCo
 		if !engine.ValidName(mode) || c.engine() == nil {
 			return errComposeConfig
 		}
-		network, err := c.engine().InspectNetwork(ctx, mode)
+		if mode == overlay && overlayChecked {
+			continue
+		}
+		network, err := inspect(ctx, mode)
+		if errors.As(err, &lookup) {
+			return lookup.err
+		}
 		if err != nil || network.Name != mode {
 			return errComposeConfig
 		}

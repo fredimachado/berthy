@@ -96,7 +96,7 @@ func newStartFixture(t *testing.T, stateful bool, containers ...engine.ComposeCo
 	runner := &fakeCompose{config: startConfig, hashes: startHashes, ps: []string{psRunning}}
 	docker := newStartDocker()
 	c, _ := composeController(t, runner, docker.composeDocker)
-	c.Engine = docker
+	c.Engine = soleNode(docker)
 	c.Hosts = hostOf(docker)
 	f := &startFixture{t: t, ctrl: c, runner: runner, docker: docker, m: composeApp(stateful)}
 	if op := f.run(composeReq("deploy", composeFileOne, f.m)); op != "" {
@@ -156,7 +156,7 @@ func (f *startFixture) composeRuns(cmd string) []engine.ComposeRun {
 	defer f.runner.mu.Unlock()
 	var out []engine.ComposeRun
 	for _, r := range f.runner.runs {
-		if r.Args[0] == cmd {
+		if r.Args()[0] == cmd {
 			out = append(out, r)
 		}
 	}
@@ -169,7 +169,7 @@ func (f *startFixture) upArgs() []string {
 	if len(ups) != 1 {
 		f.t.Fatalf("%d up runs, want one", len(ups))
 	}
-	return ups[0].Args
+	return ups[0].Args()
 }
 
 // pinsYAML is the override a handoff start writes for pins.
@@ -197,7 +197,7 @@ func TestHandoffRollbackUsesPinsOverride(t *testing.T) {
 	}
 	for _, r := range append(configs, f.composeRuns("up")...) {
 		if len(r.Files) == 0 || baseName(r.Files[0]) != "pins.yaml" {
-			t.Fatalf("compose %v ran with files %v, want the pins file first", r.Args, r.Files)
+			t.Fatalf("compose %v ran with files %v, want the pins file first", r.Args(), r.Files)
 		}
 	}
 	f.runner.mu.Lock()
@@ -216,7 +216,7 @@ func TestHandoffRollbackUsesPinsOverride(t *testing.T) {
 	for _, cmd := range []string{"config", "up"} {
 		for _, r := range f.composeRuns(cmd) {
 			if len(r.Files) != 0 {
-				t.Fatalf("ordinary rollback ran compose %v with files %v", r.Args, r.Files)
+				t.Fatalf("ordinary rollback ran compose %v with files %v", r.Args(), r.Files)
 			}
 		}
 	}

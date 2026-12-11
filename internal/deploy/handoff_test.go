@@ -133,7 +133,7 @@ func newParkFixture(t *testing.T) *parkFixture {
 	d := newDestroyFixture(t, false)
 	pd := &parkDocker{destroyDocker: d.docker}
 	f := &parkFixture{destroyFixture: d, docker: pd}
-	f.ctrl.Engine = pd
+	f.ctrl.Engine = soleNode(pd)
 	f.ctrl.Hosts = hostOf(pd)
 	f.setConfig(parkConfig)
 	m := composeApp(true)
@@ -162,7 +162,7 @@ func newParkFixture(t *testing.T) *parkFixture {
 	}
 	d.docker.imu.Unlock()
 	d.runner.onDown = func(r engine.ComposeRun) {
-		f.downs = append(f.downs, r.Args)
+		f.downs = append(f.downs, r.Args())
 		d.docker.imu.Lock()
 		d.docker.project = nil
 		d.docker.imu.Unlock()
@@ -814,7 +814,7 @@ func TestParkFailsWhileContainersRun(t *testing.T) {
 					{ID: "created", State: "created", Labels: ingressID.Labels()},
 					{ID: "dead", State: "dead", Labels: ingressID.Labels()},
 				}}
-				c := &Controller{Store: openStore(t), Engine: e, Hosts: hostOf(e), Project: ingressID.Project, Environment: ingressEnv}
+				c := &Controller{Store: openStore(t), Engine: soleNode(e), Hosts: hostOf(e), Project: ingressID.Project, Environment: ingressEnv}
 				if err := c.Store.AddClaims(t.Context(), []state.Claim{{Kind: state.ClaimComposeProject, Name: "claimed-project"},
 					{Kind: state.ClaimService, Name: "claimed-service"}}); err != nil {
 					t.Fatal(err)
@@ -854,7 +854,7 @@ func TestParkFailsWhileContainersRun(t *testing.T) {
 func TestParkFailsAtOnceWhenDockerCannotListContainers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := &parkInventory{positiveEngine: &positiveEngine{}, listErr: errors.New("docker unavailable")}
-		c := &Controller{Store: openStore(t), Engine: e, Hosts: hostOf(e), Project: ingressID.Project, Environment: ingressEnv}
+		c := &Controller{Store: openStore(t), Engine: soleNode(e), Hosts: hostOf(e), Project: ingressID.Project, Environment: ingressEnv}
 		if _, err := c.BeginPark(t.Context(), parkActor, parkFrom, parkTo, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -890,7 +890,9 @@ func dependentApp(app string, deps ...string) string {
 // nothing, and every applied app is listed once. Dependencies that form a cycle across releases are refused with fixed text.
 func TestHandoffAppsOrderAppliedDependencies(t *testing.T) {
 	ctx := context.Background()
-	c := &Controller{Store: openStore(t), Engine: &positiveEngine{}, Project: "demo", Environment: ingressEnv}
+	// A move needs the node list, to know the cluster has one server (soleHost); these apps need nothing else of Docker.
+	docker := &positiveEngine{}
+	c := &Controller{Store: openStore(t), Engine: soleNode(docker), Hosts: hostOf(docker), Project: "demo", Environment: ingressEnv}
 	seedAppRelease(t, c.Store, "web", dependentApp("web", "db", "cache"))
 	seedAppRelease(t, c.Store, "cache", dependentApp("cache"))
 	seedAppRelease(t, c.Store, "api", dependentApp("api", "web"))
@@ -906,7 +908,7 @@ func TestHandoffAppsOrderAppliedDependencies(t *testing.T) {
 		t.Fatalf("apps %v, want every applied app once, after the applied apps it depends on", names)
 	}
 
-	cyclic := &Controller{Store: openStore(t), Engine: &positiveEngine{}, Project: "demo", Environment: ingressEnv}
+	cyclic := &Controller{Store: openStore(t), Engine: soleNode(docker), Hosts: hostOf(docker), Project: "demo", Environment: ingressEnv}
 	seedAppRelease(t, cyclic.Store, "a", dependentApp("a", "b"))
 	seedAppRelease(t, cyclic.Store, "b", dependentApp("b", "a"))
 	seedAppRelease(t, cyclic.Store, "c", dependentApp("c"))

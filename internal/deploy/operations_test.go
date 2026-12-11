@@ -668,7 +668,7 @@ func TestPruneProtectsContainersAndRetainedReleases(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, x := range []state.AcquiredImage{{Ref: "old", ID: "id-old"}, {Ref: "used", ID: "id-used"}, {Ref: "current", ID: "id-current"}} {
-		if err = s.RecordImageAcquired(ctx, x.Ref, x.ID); err != nil {
+		if err = s.RecordImageAcquired(ctx, fallbackNodeID, x.Ref, x.ID); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -704,7 +704,7 @@ func BenchmarkPruneAfter5000Deploys(b *testing.B) {
 		}
 		if i == 0 {
 			for _, image := range []state.AcquiredImage{{Ref: retained, ID: "id-retained"}, {Ref: unused, ID: "id-unused"}} {
-				if err := s.RecordImageAcquired(ctx, image.Ref, image.ID); err != nil {
+				if err := s.RecordImageAcquired(ctx, fallbackNodeID, image.Ref, image.ID); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -719,7 +719,7 @@ func BenchmarkPruneAfter5000Deploys(b *testing.B) {
 	}}
 	c := Controller{Store: s, Engine: f, Hosts: hostOf(f)}
 	candidates, err := c.prunePlan(ctx)
-	if err != nil || len(candidates) != 1 || candidates[0].Ref != unused || candidates[0].ID != "id-unused" {
+	if err != nil || len(candidates) != 1 || len(candidates[0].images) != 1 || candidates[0].images[0].Ref != unused || candidates[0].images[0].ID != "id-unused" {
 		b.Fatalf("prune candidates %v, error %v", candidates, err)
 	}
 	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
@@ -765,7 +765,7 @@ func TestPruneLeavesTheHelperAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Kedgr records an image only while the operation that pulled it runs.
-	if err = s.RecordImageAcquired(ctx, "old", "id-old"); err != nil {
+	if err = s.RecordImageAcquired(ctx, fallbackNodeID, "old", "id-old"); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.Finish(ctx, deploy.ID, state.Outcome{State: "succeeded"}); err != nil {
@@ -956,7 +956,7 @@ func pruneFixture(t *testing.T) (*state.Store, state.Operation) {
 		t.Fatal(err)
 	}
 	for _, x := range []state.AcquiredImage{{Ref: "old", ID: "id-old"}, {Ref: "prev", ID: "id-prev"}, {Ref: "current", ID: "id-current"}} {
-		if err = s.RecordImageAcquired(ctx, x.Ref, x.ID); err != nil {
+		if err = s.RecordImageAcquired(ctx, fallbackNodeID, x.Ref, x.ID); err != nil {
 			t.Fatal(err)
 		}
 	}

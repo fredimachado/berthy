@@ -21,7 +21,7 @@ func TestNodeHelloNamesItsNode(t *testing.T) {
 	if err := strictjson.Unmarshal(w.Body.Bytes(), &hello); err != nil || w.Code != http.StatusOK {
 		t.Fatalf("hello: %d %s %v", w.Code, w.Body, err)
 	}
-	if hello != (nodeproto.Hello{Protocol: 1, NodeID: "abcdefghijklmnopqrstuvwxy"}) {
+	if hello != (nodeproto.Hello{Protocol: 2, NodeID: "abcdefghijklmnopqrstuvwxy"}) {
 		t.Fatalf("hello %+v", hello)
 	}
 	if got := docker.requests(); len(got) != 1 || got[0].URI != "/v1.44/info" {

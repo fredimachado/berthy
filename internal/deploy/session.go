@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -293,10 +294,7 @@ func (s *Session) setSize(ctx context.Context, req session.Request) {
 }
 
 func (c *Controller) openRunSession(ctx context.Context, s *Session, req session.Request) error {
-	e, ok := c.agentHostOr().(runSessionEngine)
-	if !ok {
-		return errors.New("interactive sessions unavailable")
-	}
+	ctx = withHostScope(ctx)
 	t, p, reserved, err := c.prepareRun(ctx, Request{DeployRequest: api.DeployRequest{App: req.App, Role: req.Role, Command: req.Command, Timeout: req.Timeout}})
 	if err != nil {
 		return publicOr(err, errRunPrepare)
@@ -310,6 +308,14 @@ func (c *Controller) openRunSession(ctx context.Context, s *Session, req session
 			c.dropReservation(capCtx, reserved)
 		}
 	}()
+	h, _, err := c.oneOffHost(ctx, p, t.Role, t.Volumes)
+	if err != nil {
+		return publicOr(err, errRunPrepare)
+	}
+	e, ok := h.(runSessionEngine)
+	if !ok {
+		return errors.New("interactive sessions unavailable")
+	}
 	limit := t.Timeout
 	if req.Timeout == "" {
 		limit = 0 // runTarget gives the default hour; an interactive run ends when the person leaves
@@ -472,13 +478,49 @@ func (c *Controller) closeOpenSessions(ctx context.Context, stopAdmission bool) 
 
 // RemoveOrphanSessions removes the containers of run sessions and of job, backup and restore runs an earlier agent process left behind: a running
 // agent owns neither of an earlier process, whatever state its container is in. Containers of other environments are left alone.
+// Every server is cleaned: one that cannot answer is skipped with a fixed log line, and one with no kedgr node runs none.
 func (c *Controller) RemoveOrphanSessions(ctx context.Context) error {
-	e, ok := c.agentHostOr().(orphanEngine)
+	hs := c.hosts()
+	if hs == nil {
+		return errors.New("session cleanup unavailable")
+	}
+	servers, err := hs.Servers(ctx)
+	if err != nil {
+		return errors.New("session cleanup unavailable")
+	}
+	var failed error
+	for _, s := range servers {
+		// A server's fault is logged with fixed text, and with the server's name only when it has a server name's form.
+		log := logctx.From(ctx, c.Log)
+		if resolvedServer.MatchString(s) {
+			log = log.With("server", s)
+		}
+		h, err := hs.Host(ctx, s)
+		var fault *engine.ServerError
+		switch {
+		case errors.As(err, &fault) && fault.Fault == engine.ServerUnregistered:
+			continue
+		case err != nil:
+			log.WarnContext(ctx, "session cleanup skipped a server that cannot answer")
+			continue
+		}
+		if err := c.removeOrphans(ctx, h, log); err != nil {
+			failed = err
+		}
+	}
+	return failed
+}
+
+// removeOrphans removes this environment's session and command containers on one server. A container list that fails
+// is logged on log, the server's.
+func (c *Controller) removeOrphans(ctx context.Context, h Host, log *slog.Logger) error {
+	e, ok := h.(orphanEngine)
 	if !ok {
 		return errors.New("session cleanup unavailable")
 	}
 	containers, err := e.InventoryContainers(ctx)
 	if err != nil {
+		log.WarnContext(ctx, "session cleanup could not list a server's containers")
 		return errors.New("session cleanup unavailable")
 	}
 	var failed error

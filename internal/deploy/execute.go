@@ -44,6 +44,7 @@ func (c *Controller) recordPreflight(ctx context.Context, opID, fallback string,
 type roleWork struct {
 	intent   state.Intent
 	replicas int
+	replace  bool
 	// Recovery allowance if this role and every earlier role in the rollout need to be unwound.
 	recoveryAllowance time.Duration
 	// readiness is the role's readiness policy, checked before the barrier. Nil: the role sets none.
@@ -110,7 +111,7 @@ func (c *Controller) releaseRoleSpec(prepared preparedPlan, img engine.Image, ro
 	app := req.Manifest.Apps[req.App]
 	drain := deployDrainTimeout(app)
 	order, _ := app.UpdateOrder(role)
-	return serviceSpec(c.Environment, req.Manifest.Project, req.App, role, req.Manifest.ServiceName(c.Environment, req.App, role), operation, prepared.NetworkID, prepared.Image, func(v string) string { return req.Manifest.VolumeName(c.Environment, v) }, prepared.containerEnv(role), app.Roles[role], order, drain, img.Healthcheck, prepared.LogDriver)
+	return serviceSpec(c.Environment, req.Manifest.Project, req.App, role, req.Manifest.ServiceName(c.Environment, req.App, role), operation, prepared.NetworkID, prepared.Image, func(v string) string { return req.Manifest.VolumeName(c.Environment, v) }, prepared.containerEnv(role), app.Roles[role], req.Manifest.RoleWhere(req.App, role), order, drain, img.Healthcheck, prepared.LogDriver)
 }
 
 // releaseSettings is the environment settings that the release of req applies: the environment scope of its manifest. A rollback
@@ -133,6 +134,7 @@ func (c *Controller) monitorHold() time.Duration {
 // runDeploy rolls out req and returns the outcome for the caller to record, and the image and tag it planned, when it got as
 // far as a plan. A rollback runs no migration steps.
 func (c *Controller) runDeploy(ctx context.Context, op state.Operation, actor Actor, req Request, rollback bool) (outcome state.Outcome, planned target) {
+	ctx = withHostScope(ctx)
 	outcome = state.Outcome{State: "failed", Err: "deployment preflight failed"}
 	if err := c.refuseStatefulDrop(ctx, req); err != nil {
 		c.recordPreflight(ctx, op.ID, "stateful designation", err)
@@ -153,7 +155,7 @@ func (c *Controller) runDeploy(ctx context.Context, op state.Operation, actor Ac
 		c.recordPreflight(ctx, op.ID, "deployment plan", err)
 		// A secret the app reads but the agent does not hold is named, so the operator knows what to set.
 		var refusal Refusal
-		if errors.As(err, &refusal) && (secretMessage.MatchString(string(refusal)) || networkNameMessage.MatchString(string(refusal))) {
+		if errors.As(err, &refusal) && (secretMessage.MatchString(string(refusal)) || networkNameMessage.MatchString(string(refusal)) || placementRefusal(refusal)) {
 			outcome.Err = string(refusal)
 		}
 		return
@@ -181,6 +183,9 @@ func (c *Controller) runDeploy(ctx context.Context, op state.Operation, actor Ac
 
 	d := deployRun{opID: op.ID, rollback: rollback, outcome: outcome}
 	if !c.prepareDeployRoles(ctx, &d, req, p) {
+		return d.outcome, planned
+	}
+	if !c.ensureDeployVolumes(ctx, &d) {
 		return d.outcome, planned
 	}
 	if !c.runDeployPre(ctx, &d) {
@@ -220,35 +225,66 @@ func (c *Controller) boundServiceGone(ctx context.Context, b state.Binding, name
 	return false, err
 }
 
-// ensureImage inspects a pinned image and pulls it once when the engine does not hold it.
-func (c *Controller) ensureImage(ctx context.Context, p preparedPlan) (engine.Image, string, error) {
-	return c.ensureReference(ctx, p.Image, p.Auth)
+// ensureImage inspects a pinned image on every server that may run what is placed by wheres, and pulls it once where the
+// server does not hold it.
+func (c *Controller) ensureImage(ctx context.Context, p preparedPlan, wheres []manifest.Where) (engine.Image, string, error) {
+	return c.ensureReference(ctx, p.Image, p.Auth, wheres)
 }
 
 // ensureHandoffReference is ensureReference for a move's pull and start, which must know the image is held: an inspect
 // counts only with an image ID, and Docker's {} decodes to none (review S4-F8). An ordinary deploy keeps ensureReference's
 // answer, which carries on with the reference it prepared (S4-F9).
 func (c *Controller) ensureHandoffReference(ctx context.Context, ref string, auth *engine.RegistryAuth) (engine.Image, string, error) {
-	img, failure, err := c.ensureReference(ctx, ref, auth)
+	// A move runs on a cluster of one server (plan section 2.7), whose image host is the agent's.
+	img, failure, err := c.ensureReference(ctx, ref, auth, []manifest.Where{manifest.Anywhere{}})
 	if err == nil && img.ID == "" {
 		return engine.Image{}, "image inspection failed", errors.New("image inspection failed")
 	}
 	return img, failure, err
 }
 
-// ensureReference inspects the image ref names on the agent's host and pulls it once, within two minutes, when the host
-// does not hold it. A pulled image is recorded as acquired. The string is the fixed text of a failure.
-func (c *Controller) ensureReference(ctx context.Context, ref string, auth *engine.RegistryAuth) (engine.Image, string, error) {
-	h, err := c.agentHost()
-	if err != nil {
-		return engine.Image{}, errHostsUnavailable.Error(), err
+// ensureReference inspects the image ref names on every server of imageHosts(wheres) and pulls it there once, within two
+// minutes, when that server does not hold it. Every server is found before any pull, so a server that cannot be used
+// refuses with its 4b text and nothing is pulled. A pulled image is recorded as acquired under the server's node ID. The
+// image returned is the first server's; a pinned reference is the same image on each. Every other server must show the
+// image ID it holds: an inspect that answers {} is pulled there, and must show one after the pull (r1 F4). The first
+// server keeps the answer it has always had, an ordinary deploy carrying on with an incomplete one (S4-F9). The string is
+// the fixed text of a failure.
+func (c *Controller) ensureReference(ctx context.Context, ref string, auth *engine.RegistryAuth, wheres []manifest.Where) (engine.Image, string, error) {
+	if c.hosts() == nil {
+		return engine.Image{}, errHostsUnavailable.Error(), errHostsUnavailable
 	}
+	hosts, err := c.imageHosts(ctx, wheres)
+	if err != nil {
+		var r Refusal
+		if errors.As(err, &r) && placementRefusal(r) {
+			return engine.Image{}, string(r), err
+		}
+		return engine.Image{}, string(errPlacementCheck), err
+	}
+	var first engine.Image
+	for i, ih := range hosts {
+		img, failure, err := c.ensureOn(ctx, ih, ref, auth, i > 0)
+		if err != nil {
+			return img, failure, err
+		}
+		if i == 0 {
+			first = img
+		}
+	}
+	return first, "", nil
+}
+
+// ensureOn is ensureReference on one server. With needID, an inspect without an image ID does not show the image held, so
+// the server pulls it.
+func (c *Controller) ensureOn(ctx context.Context, ih pullTarget, ref string, auth *engine.RegistryAuth, needID bool) (engine.Image, string, error) {
+	h := ih.Host
 	img, err := h.InspectImage(ctx, ref)
-	if err == nil {
+	if err == nil && (img.ID != "" || !needID) {
 		return img, "", nil
 	}
 	var status *engine.StatusError
-	if !errors.As(err, &status) || status.Code != 404 {
+	if err != nil && (!errors.As(err, &status) || status.Code != 404) {
 		return img, "image inspection failed", err
 	}
 	waitCtx, stop := interruptible(ctx)
@@ -263,7 +299,7 @@ func (c *Controller) ensureReference(ctx context.Context, ref string, auth *engi
 	if err != nil || img.ID == "" {
 		return engine.Image{}, "image inspection failed", errors.New("image inspection failed")
 	}
-	if err = c.Store.RecordImageAcquired(ctx, ref, img.ID); err != nil {
+	if err = c.Store.RecordImageAcquired(ctx, ih.node, ref, img.ID); err != nil {
 		return img, "image provenance recording failed", err
 	}
 	return img, "", nil
@@ -486,10 +522,16 @@ func (c *Controller) restoreUpdate(ctx context.Context, app string, i state.Inte
 				Image  string
 			}
 		}
-		Mode struct{ Replicated *struct{ Replicas int } }
 	}
-	if json.Unmarshal(i.Before, &before) != nil || before.Mode.Replicated == nil {
+	var desired int
+	if json.Unmarshal(i.Before, &before) != nil {
 		return errors.New("prior service health unavailable")
+	}
+	if !isGlobalSpec(i.Before) {
+		var err error
+		if desired, err = replicatedDesiredTasks(i.Before); err != nil {
+			return errors.New("prior service health unavailable")
+		}
 	}
 	generation := before.TaskTemplate.ContainerSpec.Labels["kedgr.operation"]
 	if generation == "" {
@@ -500,7 +542,7 @@ func (c *Controller) restoreUpdate(ctx context.Context, app string, i state.Inte
 		if _, ok := ref.(reference.Canonical); !ok {
 			return errors.New("prior image is not pinned")
 		}
-		err = waitImageHealthy(ctx, c.rollout(), i.ServiceID, before.TaskTemplate.ContainerSpec.Image, before.Mode.Replicated.Replicas)
+		err = waitImageHealthyTarget(ctx, c.rollout(), i.ServiceID, before.TaskTemplate.ContainerSpec.Image, targetForSpec(c.rollout(), i.ServiceID, i.Before, desired))
 		if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return errors.New(compensationHealth)
 		}
@@ -523,7 +565,7 @@ func (c *Controller) restoreUpdate(ctx context.Context, app string, i state.Inte
 		return err
 	}
 	// Restoring is not a rollout of a new version: it has no attempt limit.
-	_, err = waitHealthy(ctx, c.rollout(), i.ServiceID, generation, before.Mode.Replicated.Replicas, startBudget{uptime: uptime}, rolloutTiming{})
+	_, err = waitHealthyTarget(ctx, c.rollout(), taskMatch{serviceID: i.ServiceID, generation: generation}, targetForSpec(c.rollout(), i.ServiceID, i.Before, desired), startBudget{uptime: uptime}, rolloutTiming{})
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return errors.New(compensationHealth)
 	}

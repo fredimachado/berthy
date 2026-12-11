@@ -324,8 +324,8 @@ func TestInspectContainerPreservesExitCodePresence(t *testing.T) {
 
 func TestTasksFilterServiceAndRetainVersion(t *testing.T) {
 	e := fakeEngine(func(r *http.Request) (*http.Response, error) {
-		if !strings.Contains(r.URL.Query().Get("filters"), "service1") {
-			t.Error("missing service filter")
+		if r.URL.Query().Get("filters") != `{"service":["service1"]}` {
+			t.Error("live task list must be service-filtered")
 		}
 		return response(200, `[{"ID":"task1","ServiceID":"service1","NodeID":"n1","Slot":2,"Version":{"Index":8},"SpecVersion":{"Index":7},"Status":{"State":"running","ContainerStatus":{"ContainerID":"container1"}}},{"ID":"foreign","ServiceID":"service2"}]`), nil
 	})

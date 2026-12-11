@@ -55,15 +55,24 @@ const (
 )
 
 // restoreRefusal is the public reason a restore stopped. A refusal of the backup package that holds no names, and a checksum
-// mismatch, or a sealed backup that did not open, keep their texts; anything else, which may name files or storage, is fallback.
+// mismatch, or a sealed backup that did not open, keep their texts, as does a refusal of the volume's server: its
+// ServerError, or that text after an earlier restoreRefusal, as when the check at admission runs again in the operation
+// (review r2 F10). Anything else, which may name files or storage, is fallback.
 func restoreRefusal(err error, fallback Refusal) Refusal {
 	var r backup.Refusal
+	var server *engine.ServerError
+	var kept Refusal
 	switch {
 	case errors.Is(err, backup.ErrDecrypt):
 		return errRestoreDecrypt
 	case errors.Is(err, backup.ErrChecksumMismatch):
 		return errRestoreChecksum
-	case errors.As(err, &r) && backup.PublicRefusal(string(r)):
+	case errors.As(err, &server) && serverMessage.MatchString(server.Error()):
+		return Refusal(server.Error())
+	case errors.As(err, &kept) && serverMessage.MatchString(string(kept)):
+		return kept
+	case errors.As(err, &r) && PublicMessage(string(r)):
+		// A refusal of the backup package that holds no names, or the volume's server's text (BackupHost).
 		return Refusal(r)
 	}
 	return fallback
@@ -143,10 +152,19 @@ func (c *Controller) restoreJob(ctx context.Context, req Request) (manifest.Job,
 	if msg := m.CheckCommandTarget(req.App, req.Role, req.Service); msg != "" {
 		return manifest.Job{}, "", Refusal(msg)
 	}
-	if e, ok := c.agentHostOr().(composeJobEngine); ok && app.Kind == "compose" {
+	if app.Kind == "compose" {
+		// The command runs in a container of the app on its server (runComposeCommand), so that is where one is looked for.
+		site, err := c.dockerSite(ctx, m, req.App)
+		if err != nil {
+			return manifest.Job{}, "", err
+		}
+		e, ok := site.host.(composeJobEngine)
+		if !ok {
+			return manifest.Job{}, "", errors.New("containers unavailable")
+		}
 		containers, err := e.ComposeContainers(ctx, m.ComposeProject(c.Environment, req.App))
 		if err != nil {
-			return manifest.Job{}, "", errors.New("containers unavailable")
+			return manifest.Job{}, "", site.failure(err, errors.New("containers unavailable"))
 		}
 		_, err = jobs.PickComposeContainer(containers, req.Service)
 		switch {
@@ -362,10 +380,13 @@ func restoresIntoCommand(intents []state.Intent) bool {
 	return false
 }
 
-// cleanRestore reports whether no partial volume of the operation is left.
+// cleanRestore reports whether no partial volume of the operation is left. A restore fills its volume on the server that
+// holds the backed-up volume, which the journal does not name, so every server is swept: this environment's restore helpers
+// are removed there and the new volume must be absent there. A server that cannot be looked up or does not answer leaves
+// the restore not clean. A server with no kedgr node is skipped, as no restore can have run there (4d).
 func (c *Controller) cleanRestore(ctx context.Context, intents []state.Intent) bool {
-	de, ok := c.agentHostOr().(restoreCleanupEngine)
-	if !ok {
+	hs := c.hosts()
+	if hs == nil {
 		return false
 	}
 	var into string
@@ -379,6 +400,34 @@ func (c *Controller) cleanRestore(ctx context.Context, intents []state.Intent) b
 	}
 	if into == "" {
 		return true // the restore had not begun, so it made no volume
+	}
+	servers, err := hs.Servers(ctx)
+	if err != nil || len(servers) == 0 {
+		return false
+	}
+	clean := true
+	for _, s := range servers {
+		// Every server is swept, even after one is found not clean, so each reachable one loses its helpers.
+		if !c.cleanRestoreOn(ctx, hs, s, into) {
+			clean = false
+		}
+	}
+	return clean
+}
+
+// cleanRestoreOn removes this environment's restore helpers on server and reports whether the volume into is absent there.
+func (c *Controller) cleanRestoreOn(ctx context.Context, hs Hosts, server, into string) bool {
+	h, err := hs.Host(ctx, server)
+	var fault *engine.ServerError
+	if errors.As(err, &fault) && fault.Fault == engine.ServerUnregistered {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	de, ok := h.(restoreCleanupEngine)
+	if !ok {
+		return false
 	}
 	containers, err := de.InventoryContainers(ctx)
 	if err != nil {
@@ -402,14 +451,21 @@ type composeConfigVolumes struct {
 
 // ComposeVolumeNames returns the Docker name of each top-level volume of a deployed Compose project, by its key in the
 // Compose file. Compose resolves the name: the project name and the key, an explicit name, or an external volume's own name.
-// It reads the project's stored files and changes nothing.
-func (c *Controller) ComposeVolumeNames(ctx context.Context, project string) (map[string]string, error) {
-	if c.Compose == nil || c.StateDir == "" {
+// It reads the project's stored files with config on the app's server (composeOn) and changes nothing. A server that
+// cannot be used fails with its text.
+func (c *Controller) ComposeVolumeNames(ctx context.Context, m manifest.Manifest, app string) (map[string]string, error) {
+	if c.StateDir == "" {
 		return nil, errComposeUnavailable
 	}
-	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Args: []string{"config", "--format", "json", "--no-env-resolution"}})
+	// config runs on the app's server, where the project runs (4d, S35-11).
+	site, err := c.composeOn(ctx, m, app)
 	if err != nil {
-		return nil, errComposeConfig
+		return nil, err
+	}
+	project := m.ComposeProject(c.Environment, app)
+	out, _, err := site.RunCompose(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposeConfig{}})
+	if err != nil {
+		return nil, site.failure(err, errComposeConfig)
 	}
 	var cfg composeConfigVolumes
 	if json.Unmarshal(out, &cfg) != nil {

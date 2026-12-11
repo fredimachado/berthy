@@ -24,7 +24,7 @@ type Remote struct {
 	Token   []byte
 }
 
-// ServerFault is why a server's Host cannot be used. The set is closed.
+// ServerFault is why a server's Host cannot be used, or, for ServerBehind, why it cannot run Compose. The set is closed.
 type ServerFault int
 
 const (
@@ -33,6 +33,7 @@ const (
 	ServerMismatch                            // the hello names another Swarm node
 	ServerUnsupported                         // protocol outside {nodeproto.Protocol-1, nodeproto.Protocol}
 	ServerUnregistered                        // a Swarm node with no row in the servers table
+	ServerBehind                              // the node speaks nodeproto.Protocol-1, which has no Compose (behindNode)
 )
 
 // ServerError is a server whose Host cannot be used, and why. Its text is fixed but for Server, which comes from
@@ -52,6 +53,8 @@ func (e *ServerError) Error() string {
 		return "server " + e.Server + " runs a node this agent does not support"
 	case ServerUnregistered:
 		return "server " + e.Server + " has no kedgr node"
+	case ServerBehind:
+		return "server " + e.Server + " runs an older kedgr node that cannot run Compose; upgrade it with kedgr setup"
 	}
 	return "server " + e.Server + " is unreachable"
 }

@@ -125,7 +125,7 @@ func TestControllerReadsDockerOnlyThroughItsAccessors(t *testing.T) {
 	}
 }
 
-// The agent reads the controller's Docker only through its exported methods, such as AgentHost: the agent's host lookup
+// The agent reads the controller's Docker only through its exported methods, such as SoleHost: the agent's host lookup
 // then has one owner, the controller's accessors above, which this guard's sibling keeps honest (rebase review R-F1).
 func TestAgentReadsTheControllersDockerOnlyThroughItsMethods(t *testing.T) {
 	cfg := &packages.Config{Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports}
@@ -156,6 +156,6 @@ func TestAgentReadsTheControllersDockerOnlyThroughItsMethods(t *testing.T) {
 	}
 	for _, sel := range fieldReads(pkg.Syntax, pkg.TypesInfo, fields, nil) {
 		position := pkg.Fset.Position(sel.Pos())
-		t.Errorf("%s:%d: reads deploy.Controller.%s directly; ask the controller, as with AgentHost", position.Filename, position.Line, sel.Sel.Name)
+		t.Errorf("%s:%d: reads deploy.Controller.%s directly; ask the controller, as with SoleHost", position.Filename, position.Line, sel.Sel.Name)
 	}
 }

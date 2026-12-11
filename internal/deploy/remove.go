@@ -69,9 +69,9 @@ type projectNetworkEngine interface {
 	ProjectNetworks(context.Context, string) ([]string, error)
 }
 
-// projectNetworks discovers networks owned by Compose even if its files are gone.
-func (c *Controller) projectNetworks(ctx context.Context, project string) ([]state.Claim, bool, error) {
-	e, ok := c.agentHostOr().(projectNetworkEngine)
+// projectNetworks discovers networks owned by Compose even if its files are gone, on host, the project's server.
+func projectNetworks(ctx context.Context, host Host, project string) ([]state.Claim, bool, error) {
+	e, ok := host.(projectNetworkEngine)
 	if !ok {
 		return nil, false, nil
 	}
@@ -91,12 +91,14 @@ func (c *Controller) projectNetworks(ctx context.Context, project string) ([]sta
 
 // removal is everything a removal needs to know, read once: the plan, and what the run acts on.
 type removal struct {
-	plan   RemovePlan
-	gone   bool // the app has no applied release and was deployed once, so it is already removed
-	app    manifest.App
-	m      manifest.Manifest
-	live   []liveBinding // image apps: the bound services that still exist
-	routes []state.IngressRoute
+	plan        RemovePlan
+	gone        bool // the app has no applied release and was deployed once, so it is already removed
+	app         manifest.App
+	m           manifest.Manifest
+	live        []liveBinding   // image apps: the bound services that still exist
+	volumeHosts map[string]Host // image apps: Host resolved via volumeHost for each existing declared volume
+	routes      []state.IngressRoute
+	site        composeSite // Compose apps: the server the project runs on
 }
 
 type liveBinding struct {
@@ -205,10 +207,11 @@ func (c *Controller) removalImage(ctx context.Context, req Request, r *removal) 
 		r.live = append(r.live, liveBinding{b: b, live: live})
 		r.plan.Services = append(r.plan.Services, b.Name)
 	}
-	volumes, err := c.existingVolumes(ctx, declaredVolumes(r.app, func(v string) string { return r.m.VolumeName(c.Environment, v) }))
+	volumes, volumeHosts, err := c.existingVolumesFor(ctx, r.m, r.app)
 	if err != nil {
 		return err
 	}
+	r.volumeHosts = volumeHosts
 	if req.Volumes {
 		r.plan.Volumes = volumes
 	} else {
@@ -272,9 +275,19 @@ func (c *Controller) removalCompose(ctx context.Context, actor Actor, req Reques
 	if r.app.Stateful && (!req.AllowRecreate || !actor.Admin) {
 		r.plan.Blockers = append(r.plan.Blockers, fmt.Sprintf("removing stateful app %s needs --allow-recreate", req.App))
 	}
-	containers, err := c.agentHostOr().(composeEngine).ComposeContainers(ctx, r.plan.Project)
+	// The project runs on its app's server, which removes it (4d). The handoff stays on the agent's server (plan 2.7).
+	site, err := c.composeOn(ctx, r.m, req.App)
 	if err != nil {
-		return errComposePlan
+		return err
+	}
+	r.site = site
+	ce, ok := site.host.(composeEngine)
+	if !ok {
+		return errComposeUnavailable
+	}
+	containers, err := ce.ComposeContainers(ctx, r.plan.Project)
+	if err != nil {
+		return site.failure(err, errComposePlan)
 	}
 	seen := map[string]bool{}
 	for _, ctr := range containers {
@@ -285,9 +298,9 @@ func (c *Controller) removalCompose(ctx context.Context, actor Actor, req Reques
 	}
 	sort.Strings(r.plan.Services)
 	var volumes []string
-	if pe, ok := c.agentHostOr().(projectVolumeEngine); ok {
+	if pe, ok := site.host.(projectVolumeEngine); ok {
 		if volumes, err = pe.ProjectVolumes(ctx, r.plan.Project); err != nil {
-			return errComposePlan
+			return site.failure(err, errComposePlan)
 		}
 	}
 	if req.Volumes {
@@ -310,6 +323,60 @@ func declaredVolumes(app manifest.App, name func(string) string) []string {
 		}
 	}
 	return sortedKeys(seen)
+}
+
+type declaredVolume struct {
+	key  string
+	name string
+}
+
+// declaredVolumeEntries lists the named volumes an image app's roles mount, once each, ordered by Docker volume name.
+func declaredVolumeEntries(app manifest.App, name func(string) string) []declaredVolume {
+	byName := map[string]string{}
+	for _, role := range app.Roles {
+		for _, v := range role.Volumes {
+			if m, err := manifest.ParseMount(v); err == nil {
+				byName[name(m.Source)] = m.Source
+			}
+		}
+	}
+	out := make([]declaredVolume, 0, len(byName))
+	for _, dockerName := range sortedKeys(byName) {
+		out = append(out, declaredVolume{key: byName[dockerName], name: dockerName})
+	}
+	return out
+}
+
+// existingVolumesFor resolves each declared volume of app through volumeHost using the applied manifest m, keeps those
+// that exist on their resolved Host (or all of them when the Host cannot report existence), and returns the same Host
+// map so deletion targets the exact daemon that inventoried each volume.
+func (c *Controller) existingVolumesFor(ctx context.Context, m manifest.Manifest, app manifest.App) ([]string, map[string]Host, error) {
+	entries := declaredVolumeEntries(app, func(v string) string { return m.VolumeName(c.Environment, v) })
+	var out []string
+	hosts := make(map[string]Host, len(entries))
+	for _, entry := range entries {
+		host, _, err := c.volumeHost(ctx, m, entry.key)
+		if err != nil {
+			return nil, nil, err
+		}
+		ve, ok := host.(interface {
+			VolumeExists(context.Context, string) (bool, error)
+		})
+		if !ok {
+			out = append(out, entry.name)
+			hosts[entry.name] = host
+			continue
+		}
+		found, err := ve.VolumeExists(ctx, entry.name)
+		if err != nil {
+			return nil, nil, errors.New("volume inventory unavailable")
+		}
+		if found {
+			out = append(out, entry.name)
+			hosts[entry.name] = host
+		}
+	}
+	return out, hosts, nil
 }
 
 // existingVolumes keeps the named volumes Docker holds. An engine that cannot say keeps them all.
@@ -449,6 +516,17 @@ func (c *Controller) composeRemovalTargets(ctx context.Context, project string, 
 // removeApp carries out a removal that has been planned and has no blocker. journal numbers the steps it records, so a
 // destroy can remove several apps under one operation. It returns the outcome of the removal.
 func (c *Controller) removeApp(ctx context.Context, opID string, req Request, r *removal, step func(string), journal *int) state.Outcome {
+	var volumeHosts []Host
+	if r.plan.Kind == "image" && req.Volumes {
+		volumeHosts = make([]Host, len(r.plan.Volumes))
+		for i, name := range r.plan.Volumes {
+			host := r.volumeHosts[name]
+			if host == nil {
+				return removeFailure(errRemoveVolume, errRemoveVolume)
+			}
+			volumeHosts[i] = host
+		}
+	}
 	if len(r.routes) > 0 {
 		if err := c.removeRoutes(ctx, opID, req.App, step); err != nil {
 			return state.Outcome{State: "failed", Err: ingressFailure(err, errIngressPublish)}
@@ -460,14 +538,14 @@ func (c *Controller) removeApp(ctx context.Context, opID string, req Request, r 
 			return removeFailure(err, errRemoveService)
 		}
 		if req.Volumes {
-			for _, name := range r.plan.Volumes {
-				if err := c.removeVolume(ctx, name, step); err != nil {
+			for i, name := range r.plan.Volumes {
+				if err := c.removeVolumeOn(ctx, volumeHosts[i], name, step); err != nil {
 					return removeFailure(err, errRemoveVolume)
 				}
 			}
 		}
 	case "compose":
-		if err := c.removeProject(ctx, opID, r.plan.Project, req.Volumes, journal); err != nil {
+		if err := c.removeProject(ctx, opID, r.site, r.plan.Project, req.Volumes, journal); err != nil {
 			return removeFailure(err, errRemoveCompose)
 		}
 		prior, err := c.composeRemovalTargets(ctx, r.plan.Project, req.Volumes)
@@ -625,10 +703,15 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// removeVolume deletes one named volume. Docker refuses a volume a container holds, and the containers of a service that
-// was just deleted take a moment to go, so the removal is tried again for a while. A volume that stays in use is kept and
-// reported; it is not an error.
+// removeVolume deletes one named volume on the agent's host.
 func (c *Controller) removeVolume(ctx context.Context, name string, step func(string)) error {
+	return c.removeVolumeOn(ctx, c.agentHostOr(), name, step)
+}
+
+// removeVolumeOn deletes one named volume on host. Docker refuses a volume a container holds, and the containers of a
+// service that was just deleted take a moment to go, so the removal is tried again for a while. A volume that stays in
+// use is kept and reported; it is not an error.
+func (c *Controller) removeVolumeOn(ctx context.Context, host Host, name string, step func(string)) error {
 	claim := state.Claim{Kind: state.ClaimVolume, Name: name}
 	if c.Reserve != nil {
 		reserved, err := c.reserveClaims(ctx, []state.Claim{claim})
@@ -640,7 +723,7 @@ func (c *Controller) removeVolume(ctx context.Context, name string, step func(st
 	} else if err := c.notForeign(ctx, claim); err != nil {
 		return err
 	}
-	ve, ok := c.agentHostOr().(volumeEngine)
+	ve, ok := host.(volumeEngine)
 	if !ok {
 		return errRemoveVolume
 	}
@@ -677,7 +760,7 @@ func (c *Controller) removeVolume(ctx context.Context, name string, step func(st
 // removeProject brings a Compose project down and deletes its working directory. It uses the stored project files; when
 // they are gone it names the project alone, which Compose resolves by label. The project's volumes are removed only when
 // volumes is set. The run is journaled first, so a recovery can repeat it.
-func (c *Controller) removeProject(ctx context.Context, opID, project string, volumes bool, journal *int) error {
+func (c *Controller) removeProject(ctx context.Context, opID string, site composeSite, project string, volumes bool, journal *int) error {
 	*journal++
 	ordinal := *journal
 	desired, err := json.Marshal(struct {
@@ -701,7 +784,7 @@ func (c *Controller) removeProject(ctx context.Context, opID, project string, vo
 		}{ok, targets})
 		return data
 	}
-	err = c.composeDownWithTargets(ctx, project, volumes, func(claims []state.Claim) error {
+	err = c.composeDownWithTargets(ctx, site, project, volumes, true, func(claims []state.Claim) error {
 		targets = claims
 		return c.Store.MarkStep(ctx, opID, ordinal, "issued", receipt(false))
 	})
@@ -721,37 +804,45 @@ func (c *Controller) removeProject(ctx context.Context, opID, project string, vo
 	return nil
 }
 
-// composeDown runs `compose down --remove-orphans`, with --volumes when asked, confirms no container of the project is
-// left, and deletes the project's working directory.
+// composeDown runs `compose down --remove-orphans` on the agent's server, with --volumes when asked, confirms no
+// container of the project is left, and deletes the project's working directory. The handoff parks with it: its only
+// server is the agent's (plan section 2.7).
 func (c *Controller) composeDown(ctx context.Context, project string, volumes bool) error {
-	return c.composeDownWithTargets(ctx, project, volumes, nil)
+	return c.composeDownWithTargets(ctx, c.agentSite(project), project, volumes, false, nil)
 }
 
-func (c *Controller) composeDownWithTargets(ctx context.Context, project string, volumes bool, record func([]state.Claim) error) error {
+// composeDownWithTargets is composeDown on site, the project's server: down runs there, and the project's networks,
+// volumes and containers are read there. A call that gets no answer from a registered server fails with the server's text.
+// forget is set when the app is removed: the server then deletes its copy of the project's files, .env included, once
+// down exits 0, as the agent deletes its own.
+func (c *Controller) composeDownWithTargets(ctx context.Context, site composeSite, project string, volumes, forget bool, record func([]state.Claim) error) error {
 	if err := c.composeReady(); err != nil {
 		return err
 	}
-	settleClaims, inventoried, err := c.projectNetworks(ctx, project)
+	settleClaims, inventoried, err := projectNetworks(ctx, site.host, project)
 	if err != nil {
-		return err
+		return site.failure(err, err)
 	}
 	if !inventoried && c.Foreign != nil && c.Reserve != nil {
 		return errRemoveCompose
 	}
 	var volumeNames []string
 	if volumes {
-		if pe, ok := c.agentHostOr().(projectVolumeEngine); ok {
+		if pe, ok := site.host.(projectVolumeEngine); ok {
 			var err error
 			volumeNames, err = pe.ProjectVolumes(ctx, project)
 			if err != nil {
-				return err
+				return site.failure(err, err)
 			}
 		} else if c.Foreign != nil {
 			return errRemoveCompose
 		}
 	}
 	if _, err := os.Stat(c.composeDir(project)); err == nil {
-		names, err := c.composeNamesAt(ctx, c.composeDir(project), project, true)
+		names, err := c.composeNamesOn(ctx, site, c.composeDir(project), project)
+		if f := site.fault(err); f != nil {
+			return f
+		}
 		if err != nil && volumes && c.Foreign != nil {
 			return err
 		}
@@ -792,11 +883,7 @@ func (c *Controller) composeDownWithTargets(ctx context.Context, project string,
 			return errRemoveJournal
 		}
 	}
-	args := []string{"down", "--remove-orphans"}
-	if volumes {
-		args = append(args, "--volumes")
-	}
-	run := engine.ComposeRun{Project: project, Dir: c.composeDir(project), Args: args}
+	run := engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposeDown{Volumes: volumes, Forget: forget}}
 	if _, err := os.Stat(run.Dir); err != nil {
 		// The project's files are gone. Compose finds a project's containers, networks and volumes by label, so the name is
 		// enough; the directory is only a private working directory for the command.
@@ -811,12 +898,16 @@ func (c *Controller) composeDownWithTargets(ctx context.Context, project string,
 	}
 	dctx, cancel := context.WithTimeout(ctx, composeDownLimit)
 	defer cancel()
-	if _, _, err := c.Compose.Run(dctx, run); err != nil {
-		return err
+	if _, _, err := site.RunCompose(dctx, run); err != nil {
+		return site.failure(err, err)
 	}
-	containers, err := c.agentHostOr().(composeEngine).ComposeContainers(ctx, project)
+	ce, ok := site.host.(composeEngine)
+	if !ok {
+		return errComposeUnavailable
+	}
+	containers, err := ce.ComposeContainers(ctx, project)
 	if err != nil {
-		return err
+		return site.failure(err, err)
 	}
 	if len(containers) > 0 {
 		return errors.New("project containers remain")

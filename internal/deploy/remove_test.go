@@ -552,7 +552,7 @@ func TestRemovedAppsImagesBecomePrunable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = s.RecordImageAcquired(ctx, digest, id); err != nil {
+		if err = s.RecordImageAcquired(ctx, fallbackNodeID, digest, id); err != nil {
 			t.Fatal(err)
 		}
 		if err = s.Finish(ctx, op.ID, state.Outcome{State: "succeeded", Release: &state.Release{App: app, Digest: digest, Manifest: []byte(`{"apps":{"` + app + `":{}}}`)}}); err != nil {
@@ -627,7 +627,7 @@ func downRuns(r *fakeCompose) []engine.ComposeRun {
 	defer r.mu.Unlock()
 	var out []engine.ComposeRun
 	for _, run := range r.runs {
-		if run.Args[0] == "down" {
+		if run.Args()[0] == "down" {
 			out = append(out, run)
 		}
 	}
@@ -645,7 +645,7 @@ func TestRemoveComposeBringsTheProjectDownAndKeepsItsVolumes(t *testing.T) {
 		t.Fatalf("remove %s: %s", op.State, op.Err)
 	}
 	runs := downRuns(runner)
-	if len(runs) != 1 || !reflect.DeepEqual(runs[0].Args, []string{"down", "--remove-orphans"}) || runs[0].Dir != c.composeDir(project) || runs[0].NoFiles || runs[0].Project != project {
+	if len(runs) != 1 || !reflect.DeepEqual(runs[0].Args(), []string{"down", "--remove-orphans"}) || runs[0].Dir != c.composeDir(project) || runs[0].NoFiles || runs[0].Project != project {
 		t.Fatalf("down runs %+v", runs)
 	}
 	if _, err := os.Stat(c.composeDir(project)); !os.IsNotExist(err) {
@@ -669,7 +669,7 @@ func TestRemoveComposeWithVolumesAddsTheFlag(t *testing.T) {
 		t.Fatalf("remove %s: %s", op.State, op.Err)
 	}
 	runs := downRuns(runner)
-	if len(runs) != 1 || !reflect.DeepEqual(runs[0].Args, []string{"down", "--remove-orphans", "--volumes"}) {
+	if len(runs) != 1 || !reflect.DeepEqual(runs[0].Args(), []string{"down", "--remove-orphans", "--volumes"}) {
 		t.Fatalf("down runs %+v", runs)
 	}
 }
@@ -712,7 +712,7 @@ func TestRemoveComposeWithoutItsProjectFilesBringsTheProjectDownByName(t *testin
 		t.Fatalf("remove %s: %s", op.State, op.Err)
 	}
 	runs := downRuns(runner)
-	if len(runs) != 1 || !runs[0].NoFiles || runs[0].Project != "shop-test-db" || !reflect.DeepEqual(runs[0].Args, []string{"down", "--remove-orphans", "--volumes"}) {
+	if len(runs) != 1 || !runs[0].NoFiles || runs[0].Project != "shop-test-db" || !reflect.DeepEqual(runs[0].Args(), []string{"down", "--remove-orphans", "--volumes"}) {
 		t.Fatalf("down runs %+v", runs)
 	}
 	if _, err := os.Stat(runs[0].Dir); !os.IsNotExist(err) {
@@ -864,5 +864,176 @@ func TestRemoveWithVolumesRemovesTheEnvironmentsVolumeOnly(t *testing.T) {
 	}
 	if _, ok := f.docker.volumes["data"]; !ok {
 		t.Fatal("removed the unscoped volume")
+	}
+}
+
+type twoHostVolumeRemove struct {
+	agent  Host
+	worker Host
+}
+
+func (h twoHostVolumeRemove) Host(_ context.Context, name string) (Host, error) {
+	switch name {
+	case "a":
+		return h.agent, nil
+	case "b":
+		return h.worker, nil
+	default:
+		return nil, &engine.UnknownServerError{Server: name}
+	}
+}
+func (twoHostVolumeRemove) Servers(context.Context) ([]string, error) { return []string{"a", "b"}, nil }
+func (twoHostVolumeRemove) AgentServer() string                       { return "a" }
+func (twoHostVolumeRemove) ServerOf(_ context.Context, node string) (string, error) {
+	if node == "n2" {
+		return "b", nil
+	}
+	return "a", nil
+}
+
+type twoNodeVolumeDocker struct{ *volumeDocker }
+
+func (twoNodeVolumeDocker) Nodes(context.Context) ([]engine.Node, error) {
+	return []engine.Node{
+		{ID: "n1", Labels: map[string]string{"kedgr.server": "a"}, State: "ready", Availability: "active"},
+		{ID: "n2", Labels: map[string]string{"kedgr.server": "b"}, State: "ready", Availability: "active"},
+	}, nil
+}
+
+// An image app pinned to worker b inventories and deletes its declared volumes on b via volumeHost, leaving a
+// same-named volume on the agent untouched (L1).
+func TestRemoveImageVolumesUsesVolumeHost(t *testing.T) {
+	ctx := context.Background()
+	f := newRemoveFixture(t)
+	agentVol := f.docker
+	workerVol := &volumeDocker{
+		loggedEngine: f.ingressFixture.docker,
+		volumes: map[string]string{
+			"demo-test_cachedata":  "",
+			"demo-test_workeronly": "",
+		},
+	}
+	// Same-named volume also exists on the agent and must not be touched.
+	agentVol.volumes["demo-test_cachedata"] = ""
+
+	f.ctrl.Engine = twoNodeVolumeDocker{agentVol}
+	f.ctrl.Hosts = twoHostVolumeRemove{agent: agentVol, worker: workerVol}
+
+	raw := `{"project":"demo","network":"overlay","servers":{"a":{"ssh":"ops@10.0.0.1","address":"10.0.0.1","agent":true},"b":{"ssh":"ops@10.0.0.2","address":"10.0.0.2"}},"apps":{"cache":{"kind":"image","image":"ghcr.io/acme/cache","placement":{"server":"b"},"roles":{"cache":{"replicas":1,"volumes":["cachedata:/data","workeronly:/extra"],"health":{"test":["CMD","true"]}}}}}}`
+	m, err := manifest.DecodeJSON([]byte(raw))
+	if err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+	rawM, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := json.RawMessage(`{"Name":"demo-test-cache-cache","Labels":{"kedgr.project":"demo","kedgr.environment":"test","kedgr.app":"cache","kedgr.role":"cache"},"Mode":{"Replicated":{"Replicas":1}},"TaskTemplate":{"ContainerSpec":{"Image":"ghcr.io/acme/cache@sha256:` + strings.Repeat("1", 64) + `","Labels":{"kedgr.project":"demo","kedgr.environment":"test","kedgr.app":"cache","kedgr.role":"cache"}}}}`)
+	f.bound.add("cache-svc-id", spec)
+
+	seedOp, _, err := f.store.Admit(ctx, state.Admission{RequestID: "seed-cache", ActorID: "admin", Kind: "deploy", App: "cache", PublicRequest: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.Finish(ctx, seedOp.ID, state.Outcome{
+		State: "succeeded",
+		Release: &state.Release{
+			App:      "cache",
+			Digest:   "ghcr.io/acme/cache@sha256:" + strings.Repeat("1", 64),
+			Manifest: rawM,
+			Bindings: []state.Binding{{App: "cache", Role: "cache", Name: "demo-test-cache-cache", ServiceID: "cache-svc-id"}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	admin := Actor{ID: "admin", Admin: true}
+	plan, err := f.ctrl.Plan(ctx, admin, Request{DeployRequest: api.DeployRequest{Kind: "remove", App: "cache", Volumes: true, DryRun: true}})
+	if err != nil {
+		t.Fatalf("Plan remove --volumes: %v", err)
+	}
+	wantVols := []string{"demo-test_cachedata", "demo-test_workeronly"}
+	if plan.Remove == nil || !reflect.DeepEqual(plan.Remove.Volumes, wantVols) {
+		t.Fatalf("plan volumes = %+v, want %v", plan.Remove, wantVols)
+	}
+
+	op := f.run(Request{DeployRequest: api.DeployRequest{RequestID: "rm-cache-vols", Kind: "remove", App: "cache", Volumes: true}})
+	if op.State != "succeeded" {
+		t.Fatalf("remove cache --volumes state=%s err=%q", op.State, op.Err)
+	}
+	if !reflect.DeepEqual(workerVol.removed, wantVols) {
+		t.Fatalf("worker removed = %v, want %v", workerVol.removed, wantVols)
+	}
+	if len(agentVol.removed) != 0 {
+		t.Fatalf("agent removed = %v, want none", agentVol.removed)
+	}
+	if _, ok := agentVol.volumes["demo-test_cachedata"]; !ok {
+		t.Fatal("agent's same-named volume demo-test_cachedata was deleted")
+	}
+}
+
+// A removal plan naming two volumes where only the first has a recorded Host fails closed with errRemoveVolume before
+// touching any route, service, volume, applied release, or held claim (A2-1).
+func TestRemoveFailsWhenPlannedVolumeHasNoRecordedHost(t *testing.T) {
+	ctx := context.Background()
+	f := newRemoveFixture(t)
+	f.docker.volumes["demo-test_second"] = ""
+	claim := state.Claim{Kind: state.ClaimVolume, Name: "demo-test_data"}
+	if err := f.store.AddClaims(ctx, []state.Claim{claim}); err != nil {
+		t.Fatal(err)
+	}
+	req := Request{DeployRequest: api.DeployRequest{App: "api", Volumes: true}}
+	r, err := f.ctrl.removalFor(ctx, Actor{ID: "admin", Admin: true}, req)
+	if err != nil {
+		t.Fatalf("removalFor: %v", err)
+	}
+	if len(r.live) == 0 || len(r.routes) == 0 {
+		t.Fatalf("expected live services and routes in removal fixture: live=%d routes=%d", len(r.live), len(r.routes))
+	}
+	r.plan.Volumes = []string{"demo-test_data", "demo-test_second"}
+	r.volumeHosts = map[string]Host{"demo-test_data": f.docker}
+
+	callsBefore := len(f.calls.all())
+	servicesBefore := f.services()
+	routesBefore, err := f.store.IngressRoutes(ctx, "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	op, _, err := f.store.Admit(ctx, state.Admission{RequestID: "rm-missing-host", ActorID: "admin", Kind: "remove", App: "api", PublicRequest: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := 0
+	out := f.ctrl.removeApp(ctx, op.ID, req, r, func(string) {}, &journal)
+	if err := f.store.Finish(ctx, op.ID, out); err != nil {
+		t.Fatal(err)
+	}
+
+	if out.State != "failed" || out.Err != string(errRemoveVolume) {
+		t.Fatalf("remove with missing volumeHost = %+v, want failed %q", out, errRemoveVolume)
+	}
+	if len(f.docker.removed) != 0 {
+		t.Fatalf("removed volumes = %v, want none", f.docker.removed)
+	}
+	for _, vol := range []string{"demo-test_data", "demo-test_second"} {
+		if _, ok := f.docker.volumes[vol]; !ok {
+			t.Fatalf("volume %s was removed despite missing recorded host", vol)
+		}
+	}
+	if got := f.calls.all()[callsBefore:]; len(got) != 0 {
+		t.Fatalf("refused remove performed destructive calls: %v", got)
+	}
+	if got := f.services(); !reflect.DeepEqual(got, servicesBefore) {
+		t.Fatalf("services changed: got %v, want %v", got, servicesBefore)
+	}
+	if routesAfter, err := f.store.IngressRoutes(ctx, "api"); err != nil || !reflect.DeepEqual(routesAfter, routesBefore) {
+		t.Fatalf("routes changed: got %+v (%v), want %+v", routesAfter, err, routesBefore)
+	}
+	if _, err := f.store.Applied(ctx, "api"); err != nil {
+		t.Fatalf("app api is no longer applied: %v", err)
+	}
+	if claims, err := f.store.Claims(ctx); err != nil || !slices.Contains(claims, claim) {
+		t.Fatalf("claim %+v was lost; claims=%+v err=%v", claim, claims, err)
 	}
 }

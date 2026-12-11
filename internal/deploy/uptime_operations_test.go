@@ -170,7 +170,7 @@ func TestCommandHealthOperationsAllowReplacementBatches(t *testing.T) {
 			m.Apps["web"] = app
 			prior := seedUptimeRelease(t, s, m, boundBinding("existing", "id"))
 			spec, err := serviceSpec("test", "proj", "web", "web", "existing", prior.ID, "net",
-				"docker.io/example/web@"+digestOfLetter("a"), func(v string) string { return v }, nil, role, "start-first", "1s", nil, "")
+				"docker.io/example/web@"+digestOfLetter("a"), func(v string) string { return v }, nil, role, manifest.Anywhere{}, "start-first", "1s", nil, "")
 			if err != nil {
 				t.Fatal(err)
 			}

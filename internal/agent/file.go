@@ -21,6 +21,9 @@ import (
 
 // File is agent.json: what the agent process needs, and the environments it hosts.
 type File struct {
+	// Server names the agent's server. Setup writes it from the manifest's servers; without it the name is the
+	// hostname. Setup never changes it once set.
+	Server           string        `json:"server,omitempty"`
 	Listen           string        `json:"listen"`
 	DockerSocket     string        `json:"docker_socket"`
 	LogFormat        string        `json:"log_format,omitempty"`
@@ -86,8 +89,33 @@ func ParseFileWithClusterPresence(b []byte) (File, bool, error) {
 	if err := strictjson.Unmarshal(b, &f); err != nil {
 		return File{}, false, fmt.Errorf("agent.json: %w", err)
 	}
+	// Setup recovery reads agent.json without validating it, so the parser refuses a malformed server itself.
+	if err := checkServerName(f.Server); err != nil {
+		return File{}, false, fmt.Errorf("agent.json: %w", err)
+	}
 	_, hasCluster := keys["cluster"]
 	return f, hasCluster, nil
+}
+
+// errServerName refuses an agent.json server that is not a key of the manifest's servers. It does not repeat the value,
+// which may hold a line break.
+var errServerName = errors.New("server must be a name of the manifest's servers: lowercase letters, digits, - and _")
+
+// checkServerName checks agent.json's server, which the parsers and Validate share. The name reaches the checks, the
+// stats and the server list, so it follows the manifest's grammar. An empty name is the hostname's.
+func checkServerName(name string) error {
+	if name != "" && !manifest.ValidServerName(name) {
+		return errServerName
+	}
+	return nil
+}
+
+// ServerName is the name of the agent's server: the file's server, or else the hostname.
+func (f File) ServerName() (string, error) {
+	if f.Server != "" {
+		return f.Server, nil
+	}
+	return os.Hostname()
 }
 
 func LoadFile(path string) (File, error) {
@@ -124,6 +152,9 @@ func parseAgentFile(path string) (File, error) {
 }
 
 func (f File) Validate() error {
+	if err := checkServerName(f.Server); err != nil {
+		return err
+	}
 	switch f.LogFormat {
 	case "", "text", "json":
 	default:

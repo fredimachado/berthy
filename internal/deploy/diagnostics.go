@@ -3,6 +3,7 @@ package deploy
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -326,23 +327,41 @@ func (c *Controller) captureRole(ctx context.Context, opID string, intent state.
 		return unavailable("tasks unavailable"), false
 	}
 	var mine []engine.ServiceTask
-	ready := make(map[uint64]bool)
+	global := isGlobalSpec(intent.Desired)
+	readySlots := make(map[uint64]bool)
+	readyNodes := make(map[string]bool)
 	now := time.Now()
 	for _, t := range tasks {
 		if t.ServiceID != serviceID || t.Labels["kedgr.operation"] != opID {
 			continue
 		}
 		if uptime > 0 {
-			if qualifies, _ := taskReady(ctx, c.rollout(), t, uptime, now); qualifies {
-				ready[t.Slot] = true
+			if qualifies, _ := taskReady(ctx, c.rollout(), t, global, uptime, now); qualifies {
+				if global {
+					readyNodes[t.NodeID] = true
+				} else {
+					readySlots[t.Slot] = true
+				}
 				continue
 			}
 		}
 		mine = append(mine, t)
 	}
-	var spec replacementSpec
-	covered := len(ready) > 0 && json.Unmarshal(intent.Desired, &spec) == nil && spec.Mode.Replicated != nil &&
-		spec.Mode.Replicated.Replicas > 0 && slotsCover(ready, spec.Mode.Replicated.Replicas)
+	readyCount := len(readySlots)
+	var desired int
+	var desiredErr error
+	if global {
+		readyCount = len(readyNodes)
+		live, inspectErr := c.engine().InspectService(callCtx, name)
+		if inspectErr != nil {
+			desiredErr = inspectErr
+		} else {
+			desired, desiredErr = snapshotDesiredTasks(live)
+		}
+	} else {
+		desired, desiredErr = replicatedDesiredTasks(intent.Desired)
+	}
+	covered := readyCount > 0 && desiredErr == nil && desired > 0 && readyCount >= desired
 	sort.SliceStable(mine, func(i, j int) bool {
 		if !mine[i].Timestamp.Equal(mine[j].Timestamp) {
 			return mine[i].Timestamp.After(mine[j].Timestamp)
@@ -386,13 +405,16 @@ func (c *Controller) captureRole(ctx context.Context, opID string, intent state.
 	return out, covered
 }
 
-// captureOneOff collects evidence for a failed or timed-out one-off container: its state, exit code, error and last lines
-// of output.
-func (c *Controller) captureOneOff(ctx context.Context, containerID, role string) Diagnostic {
+// captureOneOff collects evidence for a failed or timed-out one-off container on server's host: its state, exit code,
+// error and last lines of output. Any server but the agent's is read through remoteDiagnosis, as a task there is.
+func (c *Controller) captureOneOff(ctx context.Context, host Host, server, containerID, role string) Diagnostic {
 	d := Diagnostic{Kind: "oneoff", Name: role, Container: containerID, Captured: time.Now().UTC()}
-	de, ok := c.agentHostOr().(diagnosticEngine)
+	de, ok := host.(diagnosticEngine)
 	if !ok || containerID == "" {
 		return d
+	}
+	if hs := c.hosts(); hs == nil || server != hs.AgentServer() {
+		de = remoteDiagnosis{de}
 	}
 	redact, redactable := c.redactor(ctx)
 	if !redactable {
@@ -470,7 +492,25 @@ func (c *Controller) recordRolloutFailure(ctx context.Context, opID string, work
 	return failureReason(failed, fallback)
 }
 
-func (c *Controller) recordComposeUpFailure(ctx context.Context, opID string, req Request, stderr []byte) {
+// recordComposeUpFailure stores what a failed up, upErr, left to show. On the agent's server that is the tail of its
+// stderr, with every secret value the agent knows redacted: the stored secrets, each sensitive variable as it is and as
+// .env spells it, and the registry auth. On another server Compose reads files the agent never sees, such as one an
+// extends.file names, and the configuration it prints no longer names them, so nothing the agent holds can account for
+// what stderr may echo: the diagnostic is always the fixed errLogsUnavailable, with up's exit status when it has one
+// (4d review F1).
+func (c *Controller) recordComposeUpFailure(ctx context.Context, opID string, req Request, site composeSite, upErr error, stderr []byte) {
+	if site.remote {
+		capCtx, cancel := captureContext(ctx)
+		defer cancel()
+		d := Diagnostic{Kind: "compose", Name: "up", Server: site.server, Error: errLogsUnavailable, Captured: time.Now().UTC()}
+		var exit *engine.ComposeExitError
+		if errors.As(upErr, &exit) {
+			code := exit.Code
+			d.ExitCode = &code
+		}
+		c.storeDiagnostics(capCtx, opID, capDiagnostics([]Diagnostic{d}))
+		return
+	}
 	if len(stderr) == 0 {
 		return
 	}
@@ -485,6 +525,17 @@ func (c *Controller) recordComposeUpFailure(ctx context.Context, opID string, re
 		for _, v := range vars {
 			if v.Sensitive {
 				values = append(values, []byte(v.Value))
+				// .env double-quotes a value with a single quote and escapes \, " and $ in it (composeEnvValue).
+				if escaped := composeEnvEscaper.Replace(v.Value); escaped != v.Value {
+					values = append(values, []byte(escaped))
+				}
+			}
+		}
+		// The registry auth up ran with is base64 of user:password, which the password alone does not match (R-S2).
+		for _, host := range sortedKeys(req.Manifest.Registries) {
+			reg := req.Manifest.Registries[host]
+			if _, value, err := c.Store.Secret(capCtx, reg.PasswordSecret); err == nil {
+				values = append(values, []byte(base64.StdEncoding.EncodeToString([]byte(reg.Username+":"+string(value)))))
 			}
 		}
 		id := scope.ID{Project: req.Manifest.Project, Environment: c.Environment}
@@ -687,7 +738,7 @@ func rolloutFallback(cause error) string {
 	if errors.As(cause, &gaveUp) {
 		return fmt.Sprintf("role %s: gave up after %d failed starts", printable(gaveUp.Role, 64), gaveUp.Limit)
 	}
-	for _, known := range []error{errServiceInspectBeforeUpdate, errServiceChangedBeforeUpdate, errPreviousUpdateUnsettled, errServiceUpdateUncertain} {
+	for _, known := range []error{errServiceInspectBeforeUpdate, errServiceChangedBeforeUpdate, errPreviousUpdateUnsettled, errServiceUpdateUncertain, errServiceStatusUnavailable, errServiceIdentityChanged, errVerifiedServiceChanged} {
 		if errors.Is(cause, known) {
 			return known.Error()
 		}

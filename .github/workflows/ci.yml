@@ -261,7 +261,7 @@ jobs:
             if curl -fs "http://$KEDGR_TEST_REGISTRY/v2/" > /dev/null; then break; fi
             sleep 0.1
           done
-          go test -count=1 -v -run '^(TestInProcessHostContract|TestRemoteHostContract|TestContractOwnsOnlyItsRunsObjects)$' ./internal/engine
+          go test -count=1 -v -run '^(TestInProcessHostContract|TestRemoteHostContract|TestRemoteHostOneProtocolBehind|TestContractOwnsOnlyItsRunsObjects)$' ./internal/engine
 
   lint-actions:
     needs: changes

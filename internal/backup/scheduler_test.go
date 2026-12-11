@@ -202,7 +202,7 @@ func TestTwoSchedulersRunAnOccurrenceOnce(t *testing.T) {
 	g := newScheduleRig(t, "* * * * *")
 	// A second process: its own runner and in-memory state, the same state database.
 	r := g.runner
-	other := &Runner{Store: r.Store, Archiver: r.Archiver, Objects: r.Objects, Jobs: r.Jobs, Resolve: r.Resolve, Env: r.Env, Now: r.Now, Log: r.Log}
+	other := &Runner{Store: r.Store, ArchiverFor: r.ArchiverFor, Objects: r.Objects, Jobs: r.Jobs, Resolve: r.Resolve, Env: r.Env, Now: r.Now, Log: r.Log}
 	second := g.newScheduler(other)
 	g.archive("once")
 	g.settle(g.sched)

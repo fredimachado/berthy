@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -55,7 +57,11 @@ type manager struct {
 }
 
 // daemon is one server's Docker daemon: its containers, images, volumes and its own state.
-type daemon struct{ *client }
+type daemon struct {
+	*client
+	// compose runs the Compose commands of the agent's own Host; UseCompose sets it. A registered server's Host has none.
+	compose *Compose
+}
 
 var (
 	_ Cluster = (*manager)(nil)
@@ -161,10 +167,31 @@ func (e *client) get(ctx context.Context, path string, out any) error {
 	if resp.StatusCode != 200 {
 		return &StatusError{Code: resp.StatusCode, NotKedgrs: e.token != nil && resp.StatusCode == http.StatusForbidden && scopeRefusal(resp.Body)}
 	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+	// The whole body is the answer: decodeAnswer refuses anything after its one value (r2 F8).
+	answer, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return e.parseError(ctx, err)
+	}
+	if err := decodeAnswer(answer, out); err != nil {
 		return e.parseError(ctx, err)
 	}
 	return nil
+}
+
+// errNotAList is a Docker answer to a list request that is not a JSON array.
+var errNotAList = errors.New("Docker list answer is not an array") //nolint:staticcheck // Docker is a proper name.
+
+// decodeAnswer decodes a Docker answer, the whole body, into out. Both decoders read every answer through it. The body
+// must be exactly one JSON value, with only whitespace around it, as json.Unmarshal requires: []null or [] followed by
+// anything else is malformed (r2 F8). When out is a slice, the value must be a JSON array. null would decode as an empty
+// list and pass a malformed answer off as "nothing there" (r1 F6).
+func decodeAnswer(b []byte, out any) error {
+	if t := reflect.TypeOf(out); t != nil && t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Slice && t.Elem().Elem().Kind() != reflect.Uint8 {
+		if trimmed := bytes.TrimLeft(b, " \t\r\n"); len(trimmed) == 0 || trimmed[0] != '[' {
+			return errNotAList
+		}
+	}
+	return json.Unmarshal(b, out)
 }
 
 // StatusError is a Docker answer other than success. NotKedgrs marks a kedgr node's 403 scope refusal: the object exists,
@@ -251,6 +278,7 @@ type service struct {
 		Name string
 		Mode struct{ Replicated *struct{ Replicas uint64 } }
 	}
+	ServiceStatus *ServiceStatus
 }
 type task struct {
 	ID, ServiceID, NodeID, DesiredState string
@@ -502,7 +530,7 @@ func addComposeApp(apps map[string]*api.App, c api.App) {
 // task. A task that Swarm has not placed yet has an empty node ID.
 func (e *manager) SwarmApps(ctx context.Context) ([]api.App, map[string]string, error) {
 	var ss []service
-	if err := e.get(ctx, "/services", &ss); err != nil {
+	if err := e.get(ctx, "/services?status=true", &ss); err != nil {
 		var info struct {
 			Swarm struct{ ControlAvailable bool }
 		}
@@ -526,6 +554,9 @@ func (e *manager) SwarmApps(ctx context.Context) ([]api.App, map[string]string, 
 		a := api.App{Ref: api.AppRef{Kind: "swarm", Name: s.Spec.Name}, ServiceID: s.ID, Roles: []api.Role{{Name: s.Spec.Name, Replicas: []api.Replica{}}}}
 		if s.Spec.Mode.Replicated != nil {
 			a.Roles[0].Desired = &s.Spec.Mode.Replicated.Replicas
+		} else if s.ServiceStatus != nil {
+			desired := s.ServiceStatus.DesiredTasks
+			a.Roles[0].Desired = &desired
 		}
 		for _, t := range tasks {
 			if t.ServiceID != s.ID || !activeTask(t) {

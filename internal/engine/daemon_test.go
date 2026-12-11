@@ -18,7 +18,7 @@ func TestDaemonReadsAreTyped(t *testing.T) {
 		case "/v1.44/info":
 			return response(200, `{"Name":"box","DockerRootDir":"/srv/docker","LoggingDriver":"local","MemoryLimit":true,"Swarm":{"NodeID":"n1","LocalNodeState":"active","ControlAvailable":true}}`), nil
 		case "/version":
-			return response(200, `{"ApiVersion":"1.47","MinAPIVersion":"1.24"}`), nil
+			return response(200, `{"ApiVersion":"1.47","MinAPIVersion":"1.24","Arch":"arm64"}`), nil
 		case "/v1.44/system/df":
 			return response(200, `{"LayersSize":42,"Images":[{"Size":7}]}`), nil
 		case "/v1.44/networks":
@@ -40,7 +40,7 @@ func TestDaemonReadsAreTyped(t *testing.T) {
 	if want := (DaemonInfo{Name: "box", DockerRootDir: "/srv/docker", LoggingDriver: "local", MemoryLimit: &limit, Swarm: SwarmInfo{NodeID: "n1", LocalNodeState: "active", ControlAvailable: true}}); err != nil || !reflect.DeepEqual(info, want) {
 		t.Fatalf("info %+v, %v; want %+v", info, err, want)
 	}
-	if v, err := e.Version(ctx); err != nil || v != (DaemonVersion{APIVersion: "1.47", MinAPIVersion: "1.24"}) {
+	if v, err := e.Version(ctx); err != nil || v != (DaemonVersion{APIVersion: "1.47", MinAPIVersion: "1.24", Arch: "arm64"}) {
 		t.Fatalf("version %+v, %v", v, err)
 	}
 	if d, err := e.DiskUsage(ctx); err != nil || d.LayersSize != 42 || len(d.Images) != 1 || d.Images[0].Size != 7 {

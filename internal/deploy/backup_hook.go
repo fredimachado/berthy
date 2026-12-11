@@ -62,6 +62,11 @@ func hookFailureText(err error, when string) string {
 	if errors.As(err, &f) && f.diagnostic.Kind == "backup" {
 		return when + "-deploy backup failed"
 	}
+	// A command whose server cannot be used, by its placement, never ran: the refusal says why.
+	var r Refusal
+	if errors.As(err, &r) && placementRefusal(r) {
+		return string(r)
+	}
 	return when + "-deploy command failed"
 }
 
@@ -117,7 +122,7 @@ func (c *Controller) runBackupHook(ctx context.Context, opID string, p preparedP
 			return fail("backup target is not owned by this environment")
 		}
 		if len(b.Command) == 0 {
-			volumes, err := c.ComposeVolumeNames(ctx, project)
+			volumes, err := c.ComposeVolumeNames(ctx, applied, b.App)
 			if err != nil || volumes[b.Volume] == "" || !owns(state.ClaimVolume, volumes[b.Volume]) {
 				return fail("backup target is not owned by this environment")
 			}

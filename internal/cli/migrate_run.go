@@ -126,7 +126,8 @@ type migrateRun struct {
 }
 
 // migrateUsageError is a command-line mistake found only once the run knows it needs a destination: with no --host or
-// --server, only row 0 can run (A8-23), and --server must name a server of the manifest.
+// --server, only row 0 can run (A8-23). A --server the manifest does not list is refused earlier, while the command line
+// is checked (review r2 F8).
 type migrateUsageError struct{ text string }
 
 func (e *migrateUsageError) Error() string { return e.text }

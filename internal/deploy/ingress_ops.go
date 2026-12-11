@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"time"
 
 	"kedgr/internal/api"
 	"kedgr/internal/cloudflare"
@@ -166,6 +168,26 @@ func connectorRequest(m manifest.Manifest, from Request, environment string, wit
 		app.Env.Secret = nil
 	}
 	synth := manifest.Manifest{Project: m.Project, Network: m.NetworkName(environment), Protected: m.Protected, Registries: m.Registries, Apps: map[string]manifest.App{manifest.ConnectorAppName: app}, Connector: true}
+	if c := m.Ingress.Cloudflare; c.Placement != nil {
+		// Carry only placement, the fields checkIngress requires, and a bare server entry when placement.server names
+		// one: a placement change rolls the connector while dns, tunnel and server-address changes do not. Leaving
+		// Ingress nil when unplaced keeps the synthesized manifest byte-identical to earlier releases.
+		pl := manifest.ConnectorPlacement{EveryServer: c.Placement.EveryServer}
+		if c.Placement.Server != nil {
+			server := *c.Placement.Server
+			pl.Server = &server
+			synth.Servers = map[string]manifest.Server{server: {}}
+		}
+		if len(c.Placement.Labels) > 0 {
+			pl.Labels = maps.Clone(c.Placement.Labels)
+		}
+		synth.Ingress = &manifest.Ingress{Cloudflare: &manifest.Cloudflare{
+			AccountID:      c.AccountID,
+			APITokenSecret: c.APITokenSecret,
+			Image:          c.Image,
+			Placement:      &pl,
+		}}
+	}
 	return Request{DeployRequest: api.DeployRequest{App: manifest.ConnectorAppName, Version: version, Commit: from.Commit, Modified: from.Modified, Manifest: synth, Kind: "deploy"}}, nil
 }
 
@@ -196,9 +218,9 @@ func (c *Controller) storeTunnelToken(ctx context.Context, opID, token string) (
 // connectorCurrent reports whether the running connector already matches what this apply would deploy, so the rollout
 // can be skipped. It requires the same pinned image as the connector's applied release, the same manifest that release
 // stored (connector app, registries, network, project and protection), the tunnel token unchanged in this run, and for
-// every bound role: the live service is still the bound one, runs the role's replicas, and was started with the stored
-// tunnel token. Health is not checked here; status and doctor report it. Anything that cannot be read counts as not
-// current, so the rollout runs. It changes nothing.
+// every bound role: the live service is still the bound one, matches the role's placement and replicas, and was started
+// with the stored tunnel token. Health is not checked here; status and doctor report it. Anything that cannot be read
+// counts as not current, so the rollout runs. It changes nothing.
 func (c *Controller) connectorCurrent(ctx context.Context, creq Request, image string, tokenChanged bool) bool {
 	if tokenChanged || c.engine() == nil {
 		return false
@@ -241,17 +263,34 @@ func (c *Controller) connectorCurrent(ctx context.Context, creq Request, image s
 		var spec struct {
 			TaskTemplate struct {
 				ContainerSpec struct{ Env []string }
+				Placement     struct{ Constraints []string }
 			}
-			Mode struct{ Replicated *struct{ Replicas int } }
 		}
-		if json.Unmarshal(live.Spec, &spec) != nil || spec.Mode.Replicated == nil {
+		liveDesired, err := snapshotDesiredTasks(live)
+		if json.Unmarshal(live.Spec, &spec) != nil || err != nil {
 			return false
 		}
-		replicas := 1
-		if role.Replicas != nil {
-			replicas = *role.Replicas
+		where := creq.Manifest.RoleWhere(manifest.ConnectorAppName, b.Role)
+		constraints := placementConstraints(where)
+		slices.Sort(constraints)
+		slices.Sort(spec.TaskTemplate.Placement.Constraints)
+		if !slices.Equal(spec.TaskTemplate.Placement.Constraints, constraints) {
+			return false
 		}
-		if spec.Mode.Replicated.Replicas != replicas || !slices.Contains(spec.TaskTemplate.ContainerSpec.Env, environment) {
+		_, wantGlobal := where.(manifest.EveryServer)
+		if wantGlobal != isGlobalSpec(live.Spec) {
+			return false
+		}
+		if !wantGlobal {
+			replicas := 1
+			if role.Replicas != nil {
+				replicas = *role.Replicas
+			}
+			if liveDesired != replicas {
+				return false
+			}
+		}
+		if !slices.Contains(spec.TaskTemplate.ContainerSpec.Env, environment) {
 			return false
 		}
 	}
@@ -817,9 +856,10 @@ func (c *Controller) serviceReplicas(ctx context.Context, b state.Binding) (int,
 		TaskTemplate struct {
 			ContainerSpec struct{ Labels map[string]string }
 		}
-		Mode struct{ Replicated *struct{ Replicas int } }
 	}
-	if json.Unmarshal(live.Spec, &spec) != nil || spec.Mode.Replicated == nil {
+	global := isGlobalSpec(live.Spec)
+	desired, err := snapshotDesiredTasks(live)
+	if json.Unmarshal(live.Spec, &spec) != nil || err != nil {
 		return 0, 0, errors.New("invalid bound service")
 	}
 	generation := spec.TaskTemplate.ContainerSpec.Labels["kedgr.operation"]
@@ -827,16 +867,8 @@ func (c *Controller) serviceReplicas(ctx context.Context, b state.Binding) (int,
 	if err != nil {
 		return 0, 0, errors.New("task inspection failed")
 	}
-	slots := map[uint64]bool{}
-	for _, t := range tasks {
-		if t.ServiceID != live.ID || t.DesiredState != "running" || t.State != "running" || t.Labels["kedgr.operation"] != generation || t.Slot == 0 || t.ContainerID == "" {
-			continue
-		}
-		if health, err := c.taskHealth(ctx, t); err == nil && health == "healthy" {
-			slots[t.Slot] = true
-		}
-	}
-	return len(slots), spec.Mode.Replicated.Replicas, nil
+	running, _ := readyTasks(ctx, c.rollout(), tasks, taskMatch{serviceID: live.ID, generation: generation}, global, 0, time.Now())
+	return running, desired, nil
 }
 
 // TunnelHealth reports whether managed ingress is configured and, if it is, the tunnel's status as Cloudflare reports

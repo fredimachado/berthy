@@ -15,6 +15,7 @@ import (
 
 	"kedgr/internal/api"
 	"kedgr/internal/backup"
+	"kedgr/internal/deploy"
 	"kedgr/internal/state"
 )
 
@@ -47,6 +48,9 @@ func (rt *routeRuntime) parkedSource(call routeCall) (state.Handoff, bool) {
 // source recorded can later be accepted as the one the target installed.
 func (rt *routeRuntime) handleHandoffState(call routeCall) {
 	w, ctx, d := call.w, call.r.Context(), rt.d
+	if _, ok := rt.soleHost(call); !ok {
+		return
+	}
 	h, ok := rt.parkedSource(call)
 	if !ok {
 		return
@@ -101,6 +105,10 @@ func (rt *routeRuntime) handleHandoffState(call routeCall) {
 func (rt *routeRuntime) handleHandoffArchive(call routeCall) {
 	w, ctx, d := call.w, call.r.Context(), rt.d
 	name := call.rest[2]
+	sole, ok := rt.soleHost(call)
+	if !ok {
+		return
+	}
 	h, ok := rt.parkedSource(call)
 	if !ok {
 		return
@@ -109,7 +117,7 @@ func (rt *routeRuntime) handleHandoffArchive(call routeCall) {
 	if !ok {
 		return
 	}
-	archiver := rt.archiver()
+	archiver := rt.archiver(sole)
 	if archiver == nil {
 		writeError(w, 503, "unavailable", archivesDisabled)
 		return
@@ -224,12 +232,15 @@ func (rt *routeRuntime) recordedVolume(call routeCall, name string) (state.Hando
 	return state.HandoffVolume{}, false
 }
 
-// archiver is the helper that reads and fills volumes, or nil on an agent without backups.
-func (rt *routeRuntime) archiver() *backup.Archiver {
-	if rt.backups == nil || rt.backups.Runner == nil {
+// archiver is the helper that reads and fills a move's volumes on sole, the Host SoleHost returned, or nil on an agent
+// without backups or a Host that cannot run the helper's containers. It is the agent's Archiver on sole's Docker
+// (archiverOn), so the move's volumes are read and filled on the Host that was checked (plan section 2.7).
+func (rt *routeRuntime) archiver(sole deploy.Host) *backup.Archiver {
+	host, ok := sole.(backup.ArchiverEngine)
+	if !ok || rt.backups == nil || rt.backups.Runner == nil {
 		return nil
 	}
-	return rt.backups.Runner.Archiver
+	return rt.backups.archiverOn(host)
 }
 
 // writeHandoffStepError answers a store step of a move that failed: the move's refusal, a conflict, or unavailable state.

@@ -123,6 +123,7 @@ func runSetupWithContext(ctx context.Context, args []string, out, errout io.Writ
 		opts.Network, opts.Protected = from.network, from.protected
 		opts.ClusterAlertsGiven, opts.ClusterAlerts = f.clusterAlertsGiven, f.clusterAlerts
 		opts.ListenIP, opts.ListenPort, opts.DefaultListenIP = f.listenIP, f.listenPort, f.defaultListenIP
+		opts.Server = f.agentServer
 		opts.Binary, opts.KeyFile, opts.NewToken, opts.NoInstallDocker = f.binary, f.keyFile, f.newToken, f.noInstall
 		opts.Build, opts.ReleaseURL, opts.Doctor = setupBuild(), os.Getenv("KEDGR_RELEASE_URL"), setupDoctor
 		opts.Tokens = agentclient.Tokens(ctx)
@@ -245,6 +246,7 @@ type setupFlags struct {
 	listenIP, defaultListenIP                                   net.IP
 	listenPort                                                  int
 	server, clusterSecret                                       string
+	agentServer                                                 string // the manifest's key of the target, from setupDestination
 	clusterAlertsGiven, clusterSecretGiven                      bool
 	clusterAlerts                                               *agent.ClusterAlerts
 }
@@ -400,11 +402,15 @@ func parseSetupFlags(args []string, errout io.Writer, fset *flag.FlagSet, opts *
 		return usage("%v", err)
 	}
 	if !f.local && !hostGiven {
-		dest, err := setupDestination(from.manifest, f.env, f.server, serverGiven)
+		name, dest, err := setupDestination(from.manifest, f.env, f.server, serverGiven)
 		if err != nil {
 			return usage("%v", err)
 		}
-		f.host = dest.SSH
+		if from.manifest != nil && len(from.manifest.Servers) >= 2 && !dest.Agent {
+			printRefusal(errout, workerSetupUnavailable, !f.asJSON)
+			return setupFlags{}, setupFrom{}, 1
+		}
+		f.host, f.agentServer = dest.SSH, name
 		if dest.Address != "" {
 			f.defaultListenIP = net.ParseIP(dest.Address)
 		}
@@ -467,9 +473,12 @@ func setupSettings(dir, env, project, network string, protected bool, m *manifes
 	return setupFrom{project: project, network: network, protected: protected}, nil
 }
 
-// setupDestination picks the server entry from the manifest's servers: the one named by --server, or the only one.
-// m is nil when the directory has no manifest.
-func setupDestination(m *manifest.Manifest, env, name string, named bool) (manifest.Server, error) {
+// workerSetupUnavailable refuses `kedgr setup --server NAME` when NAME is a worker entry of a multi-server cluster.
+const workerSetupUnavailable = "setting up worker servers with kedgr setup is not available yet"
+
+// setupDestination selects the server entry from the manifest's servers, and its key: the one named by --server, the only
+// server, or the agent: true entry in a cluster of several servers. m is nil when the directory has no manifest.
+func setupDestination(m *manifest.Manifest, env, name string, named bool) (string, manifest.Server, error) {
 	var servers map[string]manifest.Server
 	if m != nil {
 		servers = m.Servers
@@ -478,21 +487,34 @@ func setupDestination(m *manifest.Manifest, env, name string, named bool) (manif
 	joined := strings.Join(names, ", ")
 	if named {
 		if len(servers) == 0 {
-			return manifest.Server{}, fmt.Errorf("the manifest of %s lists no servers", env)
+			return "", manifest.Server{}, fmt.Errorf("the manifest of %s lists no servers", env)
 		}
 		server, ok := servers[name]
 		if !ok {
-			return manifest.Server{}, fmt.Errorf("the manifest of %s has no server %q: use one of %s", env, name, joined)
+			return "", manifest.Server{}, fmt.Errorf("the manifest of %s has no server %q: use one of %s", env, name, joined)
 		}
-		return server, nil
+		return name, server, nil
 	}
 	switch len(servers) {
 	case 0:
-		return manifest.Server{}, fmt.Errorf("setup needs --host USER@SERVER, a server in the manifest, or --local")
+		return "", manifest.Server{}, fmt.Errorf("setup needs --host USER@SERVER, a server in the manifest, or --local")
 	case 1:
-		return servers[names[0]], nil
+		return names[0], servers[names[0]], nil
 	}
-	return manifest.Server{}, fmt.Errorf("the manifest of %s lists servers %s: pass --server NAME", env, joined)
+	var agentName string
+	for _, n := range names {
+		if servers[n].Agent {
+			if agentName != "" {
+				agentName = ""
+				break
+			}
+			agentName = n
+		}
+	}
+	if agentName != "" {
+		return agentName, servers[agentName], nil
+	}
+	return "", manifest.Server{}, fmt.Errorf("servers: exactly one server sets agent: true in a cluster of several servers")
 }
 
 // secretsStep describes the secrets still needing attention after setup.

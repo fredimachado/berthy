@@ -2,12 +2,14 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
 	"strings"
 
 	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
 
 	"github.com/containerd/platforms"
 )
@@ -153,8 +155,13 @@ func composeExpectedFor(svc composeConfigService, cfg composeConfigFile, content
 // composeExpectations reads, for the configured services, the image contents and network IDs that composeExpectedFor
 // needs, and returns its result by service. A 404 leaves the image or network out, as Compose leaves it out. A malformed
 // platform pin returns errComposeConfig; any other failure returns errComposePlan.
-func (c *Controller) composeExpectations(ctx context.Context, cfg composeConfigFile) (map[string]composeExpected, error) {
-	inspector, ok := c.agentHostOr().(interface {
+func (c *Controller) composeExpectations(ctx context.Context, m manifest.Manifest, app string, cfg composeConfigFile) (map[string]composeExpected, error) {
+	// The images are the app's server's (4d).
+	site, err := c.composeOn(ctx, m, app)
+	if err != nil {
+		return nil, err
+	}
+	inspector, ok := site.host.(interface {
 		InspectImageContent(context.Context, string) (engine.ImageContent, error)
 	})
 	if !ok {
@@ -163,6 +170,9 @@ func (c *Controller) composeExpectations(ctx context.Context, cfg composeConfigF
 	contents := map[string]engine.ImageContent{}
 	inspected := map[string]bool{} // also the references Docker does not hold, which contents leaves out
 	networkIDs := map[string]string{}
+	// A service's networks are its server's (4d, S35-8).
+	inspectNetwork := c.appNetworks(m, app)
+	var lookup appHostError
 	for _, name := range sortedKeys(cfg.Services) {
 		svc := cfg.Services[name]
 		refs := []string{svc.Image}
@@ -181,7 +191,7 @@ func (c *Controller) composeExpectations(ctx context.Context, cfg composeConfigF
 			case statusIs(err, 404):
 				continue
 			case err != nil:
-				return nil, errComposePlan
+				return nil, site.failure(err, errComposePlan)
 			}
 			contents[ref] = img
 		}
@@ -190,8 +200,10 @@ func (c *Controller) composeExpectations(ctx context.Context, cfg composeConfigF
 			if _, seen := networkIDs[key]; !ok || seen || svc.NetworkMode != "" {
 				continue
 			}
-			network, err := c.engine().InspectNetwork(ctx, n.Name)
+			network, err := inspectNetwork(ctx, n.Name)
 			switch {
+			case errors.As(err, &lookup):
+				return nil, lookup.err
 			case statusIs(err, 404):
 				networkIDs[key] = ""
 			case err != nil:
@@ -287,6 +299,7 @@ type composeChecked struct {
 	Config     composeConfigFile         // the staged file's configuration, to read the expectations again after up
 	Hashes     map[string]string         // service -> config hash the staged file asks for, references resolved by composeRefHashes when it could
 	Containers []engine.ComposeContainer // the project's containers when it was planned
+	Site       composeSite               // where the app's Compose commands run
 }
 
 // composeGuardHolds reports whether a guarded up left the project as Compose was told to: every container the plan saw

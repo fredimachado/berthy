@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -56,6 +57,7 @@ func (c *Controller) GuardSecret(ctx context.Context, name string, sub *Submitte
 	if sub == nil {
 		return nil, nil
 	}
+	ctx = withHostScope(ctx)
 	for _, app := range sub.Manifest.SecretReaders(name) {
 		a := sub.Manifest.Apps[app]
 		fail := func() (*GuardFinding, error) {
@@ -84,9 +86,12 @@ func (c *Controller) GuardSecret(ctx context.Context, name string, sub *Submitte
 		if c.engine() == nil {
 			return fail()
 		}
-		var names []string
 		if a.Kind == "compose" {
-			ce, ok := c.agentHostOr().(composeEngine)
+			host, _, err := c.appHost(ctx, sub.Manifest, app)
+			if err != nil {
+				return fail()
+			}
+			ce, ok := host.(composeEngine)
 			if !ok {
 				return fail()
 			}
@@ -97,7 +102,7 @@ func (c *Controller) GuardSecret(ctx context.Context, name string, sub *Submitte
 			if len(containers) > 0 {
 				return &GuardFinding{App: app}, nil
 			}
-			pe, ok := c.agentHostOr().(projectVolumeEngine)
+			pe, ok := host.(projectVolumeEngine)
 			if !ok {
 				return fail()
 			}
@@ -113,9 +118,23 @@ func (c *Controller) GuardSecret(ctx context.Context, name string, sub *Submitte
 			if !ok || manifest.CheckComposeFile([]byte(file)) != nil {
 				return fail()
 			}
-			names, err = manifest.ComposeFixedVolumes([]byte(file))
+			names, err := manifest.ComposeFixedVolumes([]byte(file))
 			if err != nil {
 				return fail()
+			}
+			for _, volume := range names {
+				if !engine.ValidName(volume) {
+					return fail()
+				}
+			}
+			for _, volume := range names {
+				exists, ok := guardVolumeExists(ctx, host, volume)
+				if !ok {
+					return fail()
+				}
+				if exists {
+					return &GuardFinding{App: app, Volume: volume}, nil
+				}
 			}
 		} else {
 			for _, role := range sortedKeys(a.Roles) {
@@ -134,27 +153,49 @@ func (c *Controller) GuardSecret(ctx context.Context, name string, sub *Submitte
 					}
 				}
 			}
-			names = declaredVolumes(a, func(volume string) string { return sub.Manifest.VolumeName(c.Environment, volume) })
-		}
-		for _, volume := range names {
-			if !engine.ValidName(volume) {
-				return fail()
+			rawNames := declaredVolumes(a, func(volume string) string { return volume })
+			for _, raw := range rawNames {
+				if !engine.ValidName(sub.Manifest.VolumeName(c.Environment, raw)) {
+					return fail()
+				}
 			}
-		}
-		if len(names) > 0 {
-			if _, ok := c.agentHostOr().(interface {
-				VolumeExists(context.Context, string) (bool, error)
-			}); !ok {
-				return fail()
-			}
-			volumes, err := c.existingVolumes(ctx, names)
-			if err != nil {
-				return fail()
-			}
-			if len(volumes) > 0 {
-				return &GuardFinding{App: app, Volume: volumes[0]}, nil
+			for _, raw := range rawNames {
+				volume := sub.Manifest.VolumeName(c.Environment, raw)
+				host, _, err := c.volumeHost(ctx, sub.Manifest, raw)
+				if err != nil {
+					return fail()
+				}
+				exists, ok := guardVolumeExists(ctx, host, volume)
+				if !ok {
+					return fail()
+				}
+				if exists {
+					return &GuardFinding{App: app, Volume: volume}, nil
+				}
 			}
 		}
 	}
 	return nil, nil
+}
+
+type volumeExister interface {
+	VolumeExists(context.Context, string) (bool, error)
+}
+
+// guardVolumeExists reports whether volume name exists on host. A node scope refusal (NotKedgrs) means the volume exists
+// there without Kedgr's labels and may still hold data; any other error or a host without VolumeExists fails closed.
+func guardVolumeExists(ctx context.Context, host Host, name string) (exists, ok bool) {
+	ve, can := host.(volumeExister)
+	if !can {
+		return false, false
+	}
+	found, err := ve.VolumeExists(ctx, name)
+	if err != nil {
+		var status *engine.StatusError
+		if errors.As(err, &status) && status.NotKedgrs {
+			return true, true
+		}
+		return false, false
+	}
+	return found, true
 }

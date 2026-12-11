@@ -26,17 +26,26 @@ const maxCommandOutput = 1 << 20
 // ErrServiceVersionConflict means Docker refused the update before writing the service.
 var ErrServiceVersionConflict = errors.New("service update out of sequence")
 
+// ErrServiceStatusUnavailable means Docker did not return an unambiguous ServiceStatus for a global service.
+var ErrServiceStatusUnavailable = errors.New("service status unavailable")
+
 type RegistryAuth struct {
 	Username      string `json:"username"`
 	Password      string `json:"password"`
 	ServerAddress string `json:"serveraddress,omitempty"`
 }
 type UpdateStatus struct{ State, Message string }
+type ServiceStatus struct {
+	RunningTasks   uint64
+	DesiredTasks   uint64
+	CompletedTasks uint64
+}
 type ServiceSnapshot struct {
 	ID                 string
 	Version            uint64
 	Spec, PreviousSpec json.RawMessage
 	UpdateStatus       UpdateStatus
+	ServiceStatus      *ServiceStatus
 }
 type ServiceTask struct {
 	ID, ServiceID, NodeID, ContainerID, State, DesiredState, Image string
@@ -163,16 +172,41 @@ func (e *client) requestAt(ctx context.Context, version, method, path string, bo
 }
 
 func (e *client) sendRequest(ctx context.Context, version, method, path string, body []byte, auth *RegistryAuth, limit requestDeadline) (*http.Response, time.Duration, error) {
+	resp, deadline, sent, err := e.send(ctx, version, method, path, body, auth, limit)
+	switch {
+	case err != nil:
+		return nil, deadline, err
+	case sent != nil:
+		return nil, deadline, unanswered(ctx, sent, deadline)
+	}
+	return resp, deadline, nil
+}
+
+// unanswered is the error of a request sent that got no response head, from net/http's error sent: the context's error,
+// or ErrTransport, the text of a client deadline too.
+func unanswered(ctx context.Context, sent error, deadline time.Duration) error {
+	switch {
+	case ctx.Err() != nil:
+		return &RequestError{cause: ctx.Err(), deadline: deadline}
+	case errors.Is(sent, context.DeadlineExceeded):
+		return &RequestError{cause: context.DeadlineExceeded, deadline: deadline, message: ErrTransport.Error()}
+	}
+	return &RequestError{cause: ErrTransport, deadline: deadline}
+}
+
+// send sends a request and returns Docker's response, the time available to it, and either net/http's own error for a
+// request that got no response head, sent, or err for a request it could not send.
+func (e *client) send(ctx context.Context, version, method, path string, body []byte, auth *RegistryAuth, limit requestDeadline) (resp *http.Response, deadline time.Duration, sent, err error) {
 	req, err := http.NewRequestWithContext(ctx, method, "http://docker/"+version+path, bytes.NewReader(body))
 	if err != nil {
-		return nil, 0, fmt.Errorf("invalid Docker request")
+		return nil, 0, nil, fmt.Errorf("invalid Docker request")
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	h, err := authHeader(auth)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	if h != "" {
 		req.Header.Set("X-Registry-Auth", h)
@@ -181,28 +215,19 @@ func (e *client) sendRequest(ctx context.Context, version, method, path string, 
 	cutoff, bounded := ctx.Deadline()
 	if limit != clientDeadline {
 		if !bounded {
-			return nil, 0, errors.New(string(limit))
+			return nil, 0, nil, errors.New(string(limit))
 		}
 		client = e.untimed()
 	}
-	deadline := client.Timeout
+	deadline = client.Timeout
 	if bounded {
 		remaining := max(0, time.Until(cutoff))
 		if deadline == 0 || remaining < deadline {
 			deadline = remaining
 		}
 	}
-	resp, err := doDocker(client, req)
-	if err != nil {
-		if cause := ctx.Err(); cause != nil {
-			return nil, deadline, &RequestError{cause: cause, deadline: deadline}
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, deadline, &RequestError{cause: context.DeadlineExceeded, deadline: deadline, message: ErrTransport.Error()}
-		}
-		return nil, deadline, &RequestError{cause: ErrTransport, deadline: deadline}
-	}
-	return resp, deadline, nil
+	resp, sent = doDocker(client, req)
+	return resp, deadline, sent, nil
 }
 func (e *client) jsonRequest(ctx context.Context, method, path string, body []byte, auth *RegistryAuth, out any) error {
 	return e.jsonRequestAt(ctx, dockerAPI, method, path, body, auth, out, clientDeadline)
@@ -228,7 +253,7 @@ func (e *client) jsonRequestAt(ctx context.Context, version, method, path string
 	if len(b) > maxDockerResponse {
 		return fmt.Errorf("Docker response too large") //nolint:staticcheck // Docker is a proper name.
 	}
-	if err = json.Unmarshal(b, out); err != nil {
+	if err = decodeAnswer(b, out); err != nil {
 		return fmt.Errorf("invalid Docker response")
 	}
 	return nil
@@ -243,9 +268,49 @@ func (e *manager) InspectService(ctx context.Context, id string) (ServiceSnapsho
 		Version            struct{ Index uint64 }
 		Spec, PreviousSpec json.RawMessage
 		UpdateStatus       UpdateStatus
+		ServiceStatus      *ServiceStatus
 	}
-	err = e.jsonRequest(ctx, "GET", "/services/"+p, nil, nil, &x)
-	return ServiceSnapshot{ID: x.ID, Version: x.Version.Index, Spec: x.Spec, PreviousSpec: x.PreviousSpec, UpdateStatus: x.UpdateStatus}, err
+	if err = e.jsonRequest(ctx, "GET", "/services/"+p, nil, nil, &x); err != nil {
+		return ServiceSnapshot{}, err
+	}
+	if x.ServiceStatus == nil && isGlobalServiceSpec(x.Spec) {
+		// Docker's GET /services/{id} omits ServiceStatus; GET /services?status=true populates DesiredTasks from Swarm's
+		// own scheduler, honouring every constraint Swarm supports.
+		status, err := e.serviceStatus(ctx, x.ID)
+		if err != nil {
+			return ServiceSnapshot{}, err
+		}
+		x.ServiceStatus = status
+	}
+	return ServiceSnapshot{ID: x.ID, Version: x.Version.Index, Spec: x.Spec, PreviousSpec: x.PreviousSpec, UpdateStatus: x.UpdateStatus, ServiceStatus: x.ServiceStatus}, nil
+}
+
+func isGlobalServiceSpec(spec json.RawMessage) bool {
+	var m struct {
+		Mode struct {
+			Global     *struct{}
+			Replicated *struct{}
+		}
+	}
+	return json.Unmarshal(spec, &m) == nil && m.Mode.Global != nil && m.Mode.Replicated == nil
+}
+
+func (e *manager) serviceStatus(ctx context.Context, id string) (*ServiceStatus, error) {
+	filters, err := json.Marshal(map[string][]string{"id": {id}})
+	if err != nil {
+		return nil, err
+	}
+	var list []struct {
+		ID            string
+		ServiceStatus *ServiceStatus
+	}
+	if err := e.jsonRequest(ctx, "GET", "/services?status=true&filters="+url.QueryEscape(string(filters)), nil, nil, &list); err != nil {
+		return nil, err
+	}
+	if len(list) != 1 || list[0].ID != id {
+		return nil, ErrServiceStatusUnavailable
+	}
+	return list[0].ServiceStatus, nil
 }
 func validSpec(s json.RawMessage) bool {
 	return len(s) > 0 && len(s) <= maxDockerResponse && json.Valid(s) && s[0] == '{'
@@ -271,6 +336,12 @@ func (e *manager) UpdateService(ctx context.Context, id string, version uint64, 
 		return err
 	}
 	defer resp.Body.Close()
+	return updateAnswer(resp, deadline, ErrServiceVersionConflict)
+}
+
+// updateAnswer reads the answer to a Swarm object update. Swarm's refusal of a version that is no longer the object's is
+// conflict; any other refusal keeps its status.
+func updateAnswer(resp *http.Response, deadline time.Duration, conflict error) error {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		status := &StatusError{Code: resp.StatusCode}
 		// Docker 28.5.2 exposes this Swarm refusal as a generic HTTP 500 with only a message.
@@ -282,13 +353,12 @@ func (e *manager) UpdateService(ctx context.Context, id string, version uint64, 
 			data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 			if err == nil && len(data) <= limit && strictjson.Unmarshal(data, &body) == nil &&
 				body.Message == "rpc error: code = Unknown desc = update out of sequence" {
-				return &RequestError{cause: errors.Join(ErrServiceVersionConflict, status), deadline: deadline, message: ErrServiceVersionConflict.Error()}
+				return &RequestError{cause: errors.Join(conflict, status), deadline: deadline, message: conflict.Error()}
 			}
 		}
 		return &RequestError{cause: status, deadline: deadline}
 	}
-	_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDockerResponse))
-	if err != nil {
+	if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, maxDockerResponse)); err != nil {
 		return &RequestError{cause: err, deadline: deadline}
 	}
 	return nil
@@ -301,6 +371,18 @@ func (e *manager) DeleteService(ctx context.Context, id string) error {
 	return e.jsonRequestAt(ctx, dockerAPI, "DELETE", "/services/"+p, nil, nil, nil, serviceMutationDeadline)
 }
 func (e *manager) InspectNetwork(ctx context.Context, name string) (Network, error) {
+	return e.inspectNetwork(ctx, name)
+}
+
+// LocalNetwork inspects the network name as this server's daemon knows it: a bridge network Compose made here, which the
+// Swarm manager does not list, or an overlay once a task on this server joined it. It sends the same request as the
+// Cluster's InspectNetwork, under its own name so the Cluster and Host guards stay meaningful (4d, S35-8).
+func (e *daemon) LocalNetwork(ctx context.Context, name string) (Network, error) {
+	return e.inspectNetwork(ctx, name)
+}
+
+// inspectNetwork is GET /networks/{name}; an answer that names another network is refused.
+func (e *client) inspectNetwork(ctx context.Context, name string) (Network, error) {
 	p, err := pathID(name)
 	if err != nil {
 		return Network{}, err
@@ -380,56 +462,112 @@ func (e *daemon) InspectImage(ctx context.Context, ref string) (Image, error) {
 	}
 	return image, err
 }
+
+// ServiceTasks reads only the live service's tasks, so retained tasks elsewhere cannot exhaust the response limit.
 func (e *manager) ServiceTasks(ctx context.Context, serviceID string) ([]ServiceTask, error) {
 	if _, err := pathID(serviceID); err != nil {
 		return nil, err
 	}
-	f, _ := json.Marshal(map[string][]string{"service": {serviceID}}) //nolint:errcheck // A map of strings always marshals successfully.
-	q := url.Values{"filters": {string(f)}}
-	var all []struct {
-		ID, ServiceID, NodeID, DesiredState string
-		Slot                                uint64
-		UpdatedAt                           time.Time
-		Version                             struct{ Index uint64 }
-		SpecVersion                         struct{ Index uint64 }
-		Spec                                json.RawMessage
-		Status                              struct {
-			State, Err, Message string
-			Timestamp           time.Time
-			ContainerStatus     struct {
-				ContainerID string
-				ExitCode    *int
-			}
-		}
-	}
-	if err := e.jsonRequest(ctx, "GET", "/tasks?"+q.Encode(), nil, nil, &all); err != nil {
+	filter, _ := json.Marshal(map[string][]string{"service": {serviceID}}) //nolint:errcheck // The service filter contains only string slices, which always marshal.
+	var all []dockerTask
+	if err := e.jsonRequest(ctx, "GET", "/tasks?filters="+url.QueryEscape(string(filter)), nil, nil, &all); err != nil {
 		return nil, err
 	}
-	out := make([]ServiceTask, 0, len(all))
-	for _, t := range all {
-		var spec struct {
-			ContainerSpec struct {
-				Labels map[string]string
-				Image  string
-			}
+	var out []ServiceTask
+	for _, task := range all {
+		t, keep, err := task.forService(serviceID)
+		if err != nil {
+			return nil, err
 		}
-		if len(t.Spec) > 0 && json.Unmarshal(t.Spec, &spec) != nil {
-			return nil, fmt.Errorf("invalid Docker response")
+		if keep {
+			out = append(out, t)
 		}
-		if t.ServiceID != serviceID {
-			continue
-		}
-		at := t.Status.Timestamp
-		if at.IsZero() {
-			at = t.UpdatedAt
-		}
-		var runningSince time.Time
-		if t.Status.State == "running" {
-			runningSince = t.Status.Timestamp
-		}
-		out = append(out, ServiceTask{ID: t.ID, ServiceID: t.ServiceID, NodeID: t.NodeID, ContainerID: t.Status.ContainerStatus.ContainerID, State: t.Status.State, DesiredState: t.DesiredState, Slot: t.Slot, Version: t.Version.Index, SpecVersion: t.SpecVersion.Index, Labels: spec.ContainerSpec.Labels, Image: spec.ContainerSpec.Image, Spec: t.Spec, Timestamp: at, RunningSince: runningSince, Err: t.Status.Err, Message: t.Status.Message, ExitCode: t.Status.ContainerStatus.ExitCode})
 	}
 	return out, nil
+}
+
+// RemovedServiceTasks streams the manager inventory without resolving a deleted service through a Docker filter.
+// Only exact service-ID matches are retained. Absence is established only by a complete array followed by EOF.
+func (e *manager) RemovedServiceTasks(ctx context.Context, serviceID string) ([]ServiceTask, error) {
+	if _, err := pathID(serviceID); err != nil {
+		return nil, err
+	}
+	resp, err := e.request(ctx, "GET", "/tasks", nil, nil, streamDeadline)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	dec := json.NewDecoder(resp.Body)
+	start, err := dec.Token()
+	if err != nil || start != json.Delim('[') {
+		return nil, errors.New("invalid Docker response")
+	}
+	var out []ServiceTask
+	for dec.More() {
+		var task dockerTask
+		if err := dec.Decode(&task); err != nil {
+			return nil, errors.New("invalid Docker response")
+		}
+		t, keep, err := task.forService(serviceID)
+		if err != nil {
+			return nil, err
+		}
+		if keep {
+			out = append(out, t)
+		}
+	}
+	end, err := dec.Token()
+	if err != nil || end != json.Delim(']') {
+		return nil, errors.New("invalid Docker response")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("invalid Docker response")
+	}
+	return out, nil
+}
+
+type dockerTask struct {
+	ID, ServiceID, NodeID, DesiredState string
+	Slot                                uint64
+	UpdatedAt                           time.Time
+	Version                             struct{ Index uint64 }
+	SpecVersion                         struct{ Index uint64 }
+	Spec                                json.RawMessage
+	Status                              struct {
+		State, Err, Message string
+		Timestamp           time.Time
+		ContainerStatus     struct {
+			ContainerID string
+			ExitCode    *int
+		}
+	}
+}
+
+func (t dockerTask) forService(serviceID string) (ServiceTask, bool, error) {
+	if _, err := pathID(t.ServiceID); err != nil {
+		return ServiceTask{}, false, errors.New("invalid Docker response")
+	}
+	if t.ServiceID != serviceID {
+		return ServiceTask{}, false, nil
+	}
+	var spec struct {
+		ContainerSpec struct {
+			Labels map[string]string
+			Image  string
+		}
+	}
+	if len(t.Spec) > 0 && json.Unmarshal(t.Spec, &spec) != nil {
+		return ServiceTask{}, false, errors.New("invalid Docker response")
+	}
+	at := t.Status.Timestamp
+	if at.IsZero() {
+		at = t.UpdatedAt
+	}
+	var runningSince time.Time
+	if t.Status.State == "running" {
+		runningSince = t.Status.Timestamp
+	}
+	return ServiceTask{ID: t.ID, ServiceID: t.ServiceID, NodeID: t.NodeID, ContainerID: t.Status.ContainerStatus.ContainerID, State: t.Status.State, DesiredState: t.DesiredState, Slot: t.Slot, Version: t.Version.Index, SpecVersion: t.SpecVersion.Index, Labels: spec.ContainerSpec.Labels, Image: spec.ContainerSpec.Image, Spec: t.Spec, Timestamp: at, RunningSince: runningSince, Err: t.Status.Err, Message: t.Status.Message, ExitCode: t.Status.ContainerStatus.ExitCode}, true, nil
 }
 
 // FailedTasksSince counts the tasks that failed at or after since: tasks Swarm marked failed or rejected. Swarm marks a

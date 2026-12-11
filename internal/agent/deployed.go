@@ -12,7 +12,6 @@ import (
 
 	"kedgr/internal/api"
 	"kedgr/internal/deploy"
-	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
 	"kedgr/internal/state"
 )
@@ -122,11 +121,12 @@ func daemonLogMaxSize() string {
 }
 
 // composeLogCheck is the doctor's warning about the services of deployed Compose apps whose logs have no size limit. Kedgr
-// does not rewrite a Compose file, so the operator sets the limit there or in the daemon's log-opts. It reports nothing
-// when no Compose app is deployed, when every service has a limit, or when the Compose configuration or the daemon cannot
-// be read. The check is never critical.
-func composeLogCheck(ctx context.Context, d *deploy.Controller, e *engine.Engine, m manifest.Manifest) (api.Check, bool) {
-	if d == nil || e == nil {
+// does not rewrite a Compose file, so the operator sets the limit there or in the daemon's log-opts. Each app is read on
+// its own server (4d, S35-11); an app whose server cannot be found or does not answer is named as one the doctor could
+// not check, never passed. It reports nothing when no Compose app is deployed, when every service has a limit, or when a
+// project's configuration or its daemon cannot be read for another reason. The check is never critical.
+func composeLogCheck(ctx context.Context, d *deploy.Controller, m manifest.Manifest) (api.Check, bool) {
+	if d == nil {
 		return api.Check{}, false
 	}
 	var apps []string
@@ -139,28 +139,32 @@ func composeLogCheck(ctx context.Context, d *deploy.Controller, e *engine.Engine
 		return api.Check{}, false
 	}
 	slices.Sort(apps)
-	host, err := agentHost(e)
-	if err != nil {
-		return api.Check{}, false
-	}
-	driver, err := host.LoggingDriver(ctx)
-	if err != nil {
-		return api.Check{}, false
-	}
 	maxSize := daemonLogMaxSize()
-	var unlimited []string
+	var unlimited, unchecked []string
 	for _, app := range apps {
 		project := m.ComposeProject(d.Environment, app)
-		services, err := d.ComposeServicesWithoutLogLimit(ctx, project, driver, maxSize)
-		if err != nil {
+		services, err := d.ComposeServicesWithoutLogLimit(ctx, m, app, maxSize)
+		var u deploy.ComposeUncheckable
+		switch {
+		case errors.As(err, &u):
+			unchecked = append(unchecked, fmt.Sprintf("%s (%s)", project, u.Reason))
+			continue
+		case err != nil:
 			continue
 		}
 		for _, s := range services {
 			unlimited = append(unlimited, project+"/"+s)
 		}
 	}
-	if len(unlimited) == 0 {
+	var parts []string
+	if len(unlimited) > 0 {
+		parts = append(parts, fmt.Sprintf("logs without a size limit: %s; set logging options in the Compose file, or log-opts max-size in /etc/docker/daemon.json", strings.Join(unlimited, ", ")))
+	}
+	if len(unchecked) > 0 {
+		parts = append(parts, "could not check the logs of "+strings.Join(unchecked, ", "))
+	}
+	if len(parts) == 0 {
 		return api.Check{}, false
 	}
-	return api.Check{Name: "compose_log_limit", Detail: fmt.Sprintf("logs without a size limit: %s; set logging options in the Compose file, or log-opts max-size in /etc/docker/daemon.json", strings.Join(unlimited, ", "))}, true
+	return api.Check{Name: "compose_log_limit", Detail: strings.Join(parts, "; ")}, true
 }

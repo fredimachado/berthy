@@ -2,8 +2,11 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
+
+	"kedgr/internal/engine"
 )
 
 // TestComposeLogUnlimited is the rule for a Compose service's logs. Only json-file can be unlimited. Its max-size is the
@@ -56,29 +59,91 @@ const logLimitConfig = `{"services":{"bare":{"image":"alpine:3.20"},"capped":{"i
 
 func TestComposeServicesWithoutLogLimitNamesOnlyUnlimitedServices(t *testing.T) {
 	runner := &fakeCompose{config: logLimitConfig}
-	c := Controller{Compose: runner, StateDir: t.TempDir()}
-	got, err := c.ComposeServicesWithoutLogLimit(context.Background(), "shop", "json-file", "")
+	docker := newComposeDocker()
+	docker.logDriver = "json-file"
+	c, _ := composeController(t, runner, docker)
+	m := composeApp(false)
+	got, err := c.ComposeServicesWithoutLogLimit(context.Background(), m, "db", "")
 	if err != nil || !reflect.DeepEqual(got, []string{"bare"}) {
 		t.Fatalf("services %v: %v", got, err)
 	}
 	// The read changes nothing: one config call, no up or other run.
-	if len(runner.runs) != 1 || runner.runs[0].Args[0] != "config" {
+	if len(runner.runs) != 1 || runner.runs[0].Args()[0] != "config" {
 		t.Fatalf("runs %+v", runner.runs)
 	}
 	// With the daemon's max-size, the service that sets no options is limited too.
-	got, err = c.ComposeServicesWithoutLogLimit(context.Background(), "shop", "json-file", "20m")
+	got, err = c.ComposeServicesWithoutLogLimit(context.Background(), m, "db", "20m")
 	if err != nil || len(got) != 0 {
 		t.Fatalf("services with a daemon limit %v: %v", got, err)
 	}
 }
 
 func TestComposeServicesWithoutLogLimitRefusesWhatItCannotRead(t *testing.T) {
-	c := Controller{Compose: &fakeCompose{config: "not json"}, StateDir: t.TempDir()}
-	if _, err := c.ComposeServicesWithoutLogLimit(context.Background(), "shop", "json-file", ""); err == nil {
-		t.Fatal("an unreadable configuration was accepted")
+	c, _ := composeController(t, &fakeCompose{config: "not json"}, newComposeDocker())
+	var u ComposeUncheckable
+	if _, err := c.ComposeServicesWithoutLogLimit(context.Background(), composeApp(false), "db", ""); err == nil || errors.As(err, &u) {
+		t.Fatalf("an unreadable configuration: %v, want an error that is no server's", err)
 	}
 	none := Controller{Compose: &fakeCompose{config: logLimitConfig}}
-	if _, err := none.ComposeServicesWithoutLogLimit(context.Background(), "shop", "json-file", ""); err == nil {
+	if _, err := none.ComposeServicesWithoutLogLimit(context.Background(), composeApp(false), "db", ""); err == nil {
 		t.Fatal("a controller without a state directory was accepted")
+	}
+}
+
+// The doctor's read of a Compose app on b runs config on b; when that config gets no answer, the read is
+// ComposeUncheckable with b's text, never a pass and never another error (4d, S35-11).
+func TestComposeServicesWithoutLogLimitCarryTheServersFault(t *testing.T) {
+	runner := &fakeCompose{config: logLimitConfig, hashes: hashOne}
+	c, calls, m := remoteComposeController(t, runner)
+	hs := c.Hosts.(networkHosts)
+	for _, server := range []string{"a", "b"} {
+		hs.by[server] = readsHost{hs.by[server].(networkHost), calls}
+	}
+	if _, err := c.ComposeServicesWithoutLogLimit(context.Background(), m, "db", ""); err != nil {
+		t.Fatalf("b answers: %v", err)
+	}
+	if runs := calls.taken(); !reflect.DeepEqual(runs, []string{"b config"}) {
+		t.Errorf("Compose runs %q, want config on b", runs)
+	}
+	calls.mu.Lock()
+	calls.faults = map[string]int{"b config": 1}
+	calls.mu.Unlock()
+	_, err := c.ComposeServicesWithoutLogLimit(context.Background(), m, "db", "")
+	var u ComposeUncheckable
+	if !errors.As(err, &u) || string(u.Reason) != "server b is unreachable" {
+		t.Fatalf("b's config gets no answer: %v, want ComposeUncheckable with b's text", err)
+	}
+}
+
+// driverHost is b's Host whose daemon answers the node but fails its /info read with err.
+type driverHost struct {
+	readsHost
+	err error
+}
+
+func (h driverHost) LoggingDriver(context.Context) (string, error) { return "", h.err }
+
+// When b answers the host lookup but its daemon's /info read then times out, or its proxy answers 502, the doctor's
+// read of a Compose app on b is ComposeUncheckable with a fixed text: the app is reported as not checked, never left
+// out (4d review F4).
+func TestComposeLogLimitReportsAnUnreadLogDriver(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"an /info timeout", context.DeadlineExceeded},
+		{"a 502", &engine.StatusError{Code: 502}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &fakeCompose{config: logLimitConfig, hashes: hashOne}
+			c, calls, m := remoteComposeController(t, runner)
+			hs := c.Hosts.(networkHosts)
+			hs.by["b"] = driverHost{readsHost{hs.by["b"].(networkHost), calls}, tc.err}
+			_, err := c.ComposeServicesWithoutLogLimit(context.Background(), m, "db", "")
+			var u ComposeUncheckable
+			if !errors.As(err, &u) || u.Reason != errLogDriverUnread {
+				t.Fatalf("b's log driver unread: %v, want ComposeUncheckable %q", err, errLogDriverUnread)
+			}
+		})
 	}
 }

@@ -359,6 +359,13 @@ func TestSetupResolvesTheHostFromTheEnvironmentManifest(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(multi, "kedgr.p5.yml"), []byte("servers:\n  api1:\n    ssh: ops@api1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	cluster := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cluster, "kedgr.yml"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cluster, "kedgr.p5.yml"), []byte("servers:\n  pg:\n    address: 172.31.250.10\n    agent: true\n  db:\n    ssh: ops@db\n    address: 172.31.250.11\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for file, contents := range map[string]string{
 		"kedgr.p5.yml":      "servers:\n  pg:\n    ssh: ops@p5\n",
 		"kedgr.cleared.yml": "servers:\n  pg: null\n",
@@ -372,24 +379,27 @@ func TestSetupResolvesTheHostFromTheEnvironmentManifest(t *testing.T) {
 	server := installedServer(t, "fixture")
 	made := withSetupRunner(t, server)
 	for _, tc := range []struct {
-		name    string
-		args    []string
-		host    string
-		local   bool
-		problem string
-		exit    int
+		name     string
+		args     []string
+		host     string
+		server   string // the manifest's key of the target, which setup writes to agent.json
+		local    bool
+		problem  string
+		exit     int
+		exactErr bool
 	}{
-		{name: "environment overlay", host: "ops@p5"},
-		{name: "base", args: []string{"--manifest-dir", baseOnly}, host: "ops@base"},
+		{name: "environment overlay", host: "ops@p5", server: "pg"},
+		{name: "base", args: []string{"--manifest-dir", baseOnly}, host: "ops@base", server: "pg"},
 		{name: "override", args: []string{"--host", "ops@replacement"}, host: "ops@replacement"},
 		{name: "local", args: []string{"--local"}, local: true},
 		{name: "explicitly empty host", args: []string{"--host="}, problem: "invalid --host"},
 		{name: "cleared", args: []string{"-e", "cleared"}, problem: "a server in the manifest, or --local"},
 		{name: "invalid", args: []string{"-e", "invalid"}, problem: "servers.pg.ssh", exit: 1},
-		{name: "multiple", args: []string{"--manifest-dir", multi}, problem: "lists servers api1, pg: pass --server NAME"},
-		{name: "named", args: []string{"--manifest-dir", multi, "--server", "api1"}, host: "ops@api1"},
-		{name: "named base", args: []string{"--manifest-dir", multi, "--server", "pg"}, host: "ops@base"},
-		{name: "unknown name", args: []string{"--manifest-dir", multi, "--server", "db"}, problem: "has no server \"db\": use one of api1, pg"},
+		{name: "multiple without agent", args: []string{"--manifest-dir", multi}, problem: "exactly one server sets agent: true in a cluster of several servers", exit: 1},
+		{name: "cluster agent", args: []string{"--manifest-dir", cluster}, host: "ops@base", server: "pg"},
+		{name: "worker server refused", args: []string{"--manifest-dir", cluster, "--server", "db"}, problem: "setting up worker servers with kedgr setup is not available yet", exit: 1, exactErr: true},
+		{name: "named base", args: []string{"--manifest-dir", cluster, "--server", "pg"}, host: "ops@base", server: "pg"},
+		{name: "unknown name", args: []string{"--manifest-dir", cluster, "--server", "api1"}, problem: "has no server \"api1\": use one of db, pg"},
 		{name: "no servers named", args: []string{"-e", "cleared", "--server", "pg"}, problem: "lists no servers"},
 		{name: "server and host", args: []string{"--server", "pg", "--host", "ops@x"}, problem: "only one of --host, --server and --local"},
 		{name: "server and local", args: []string{"--server", "pg", "--local"}, problem: "only one of --host, --server and --local"},
@@ -402,13 +412,23 @@ func TestSetupResolvesTheHostFromTheEnvironmentManifest(t *testing.T) {
 				if tc.exit != 0 {
 					want = tc.exit
 				}
-				if code != want || !strings.Contains(errout, tc.problem) || made[0] != nil {
+				badErr := !strings.Contains(errout, tc.problem)
+				if tc.exactErr {
+					badErr = out != "" || errout != tc.problem+"\n"
+				}
+				if code != want || badErr || made[0] != nil {
 					t.Fatalf("exit %d, output %q, error %q, runner %v", code, out, errout, made)
 				}
 				return
 			}
 			if code != 0 || made[0] != tc.host || made[1] != tc.local {
 				t.Fatalf("exit %d, output %q, error %q, runner %v", code, out, errout, made)
+			}
+			var cliFlags setupCLIFlags
+			fset := setupFlagSet(&cliFlags, io.Discard)
+			f, _, code := parseSetupFlags(append([]string{"--manifest-dir", dir, "--dry-run", "--json"}, tc.args...), io.Discard, fset, &cliFlags)
+			if code != 0 || f.agentServer != tc.server {
+				t.Errorf("exit %d, agent server %q, want %q", code, f.agentServer, tc.server)
 			}
 		})
 	}
@@ -1311,4 +1331,69 @@ func TestSetupThatCannotReachTheAgentKeepsTheOldNextSteps(t *testing.T) {
 	if code != 0 || reads.Load() != 0 || strings.Count(stderr, "agent connection failed at "+addr+": connection failed") != 1 || !strings.Contains(out, "set the secrets the manifest names:") {
 		t.Fatalf("exit %d reads %d stderr %q", code, reads.Load(), stderr)
 	}
+}
+
+func TestAgentServerFromTheAgentEntry(t *testing.T) {
+	readWrittenConfig := func(t *testing.T, server *setupServer) agent.File {
+		t.Helper()
+		var raw []byte
+		for i, sc := range server.scripts {
+			if strings.Contains(sc, "cat > /etc/kedgr/agent.json.new") {
+				raw = server.stdins[i]
+			}
+		}
+		if len(raw) == 0 {
+			t.Fatal("setup did not write /etc/kedgr/agent.json.new")
+		}
+		var cfg agent.File
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			t.Fatalf("decode written agent.json: %v\n%s", err, raw)
+		}
+		return cfg
+	}
+
+	t.Run("two servers pick the agent entry", func(t *testing.T) {
+		dir := projectDir(t)
+		overlay := "servers:\n  api1:\n    ssh: ops@api1\n    address: 172.31.250.11\n  pg:\n    ssh: ops@pg\n    address: 172.31.250.10\n    agent: true\n"
+		if err := os.WriteFile(filepath.Join(dir, "kedgr.p5.yml"), []byte(overlay), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		server := freshServer(t, "ops@pg")
+		made := withSetupRunner(t, server)
+		code, out, errout := runSetupCmd("-e", "p5", "--manifest-dir", dir)
+		if code != 0 || errout != "" {
+			t.Fatalf("exit %d: %s\n%s", code, errout, out)
+		}
+		if made[0] != "ops@pg" || made[1] != false {
+			t.Fatalf("runner made with %v, want ops@pg", made)
+		}
+		cfg := readWrittenConfig(t, server)
+		if cfg.Server != "pg" {
+			t.Fatalf("agent.json server = %q, want %q", cfg.Server, "pg")
+		}
+		if cfg.Listen != "172.31.250.10:7710" {
+			t.Fatalf("agent.json listen = %q, want %q", cfg.Listen, "172.31.250.10:7710")
+		}
+	})
+
+	t.Run("one server takes that server", func(t *testing.T) {
+		dir := projectDir(t)
+		overlay := "servers:\n  pg:\n    ssh: ops@pg\n    address: 172.31.250.10\n"
+		if err := os.WriteFile(filepath.Join(dir, "kedgr.p5.yml"), []byte(overlay), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		server := freshServer(t, "ops@pg")
+		made := withSetupRunner(t, server)
+		code, out, errout := runSetupCmd("-e", "p5", "--manifest-dir", dir)
+		if code != 0 || errout != "" {
+			t.Fatalf("exit %d: %s\n%s", code, errout, out)
+		}
+		if made[0] != "ops@pg" || made[1] != false {
+			t.Fatalf("runner made with %v, want ops@pg", made)
+		}
+		cfg := readWrittenConfig(t, server)
+		if cfg.Server != "pg" {
+			t.Fatalf("agent.json server = %q, want %q", cfg.Server, "pg")
+		}
+	})
 }

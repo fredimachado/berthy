@@ -11,3 +11,9 @@ import (
 func NewRemoteHostForTest(r Remote, dial func(context.Context) (net.Conn, error)) Host {
 	return newRemoteHost(r, dial)
 }
+
+// NewBehindRemoteHostForTest is NewRemoteHostForTest for a server named server whose node's hello named the protocol
+// before this agent's, as Hosts.Host answers it.
+func NewBehindRemoteHostForTest(r Remote, server string, dial func(context.Context) (net.Conn, error)) Host {
+	return behindNode{daemon: newRemoteHost(r, dial), server: server}
+}

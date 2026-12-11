@@ -73,7 +73,7 @@ func TestUptimeRoleDisablesDockerHealthcheck(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			role.Volumes = tc.volumes
-			spec, err := serviceSpec("test", "proj", "web", "worker", "service", "operation", "net", "image", func(s string) string { return s }, nil, role, "start-first", "1s", tc.imageHealth, "")
+			spec, err := serviceSpec("test", "proj", "web", "worker", "service", "operation", "net", "image", func(s string) string { return s }, nil, role, manifest.Anywhere{}, "start-first", "1s", tc.imageHealth, "")
 			if err != nil {
 				t.Fatal(err)
 			}

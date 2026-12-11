@@ -167,7 +167,7 @@ func TestInvalidComposeNameMessageIsPublicAndStrict(t *testing.T) {
 type interpolatedNetworkRunner struct{ *fakeCompose }
 
 func (r *interpolatedNetworkRunner) Run(ctx context.Context, call engine.ComposeRun) ([]byte, []byte, error) {
-	if len(call.Args) > 1 && call.Args[0] == "config" && call.Args[1] == "--format" {
+	if len(call.Args()) > 1 && call.Args()[0] == "config" && call.Args()[1] == "--format" {
 		env, err := os.ReadFile(filepath.Join(call.Dir, ".env"))
 		if err != nil {
 			return nil, nil, err
@@ -343,7 +343,7 @@ func TestRemoveNeverBringsDownAProjectOrDeletesAVolumeAnotherEnvironmentHolds(t 
 		t.Fatalf("volume delete: %v", err)
 	}
 	for _, call := range runner.runs {
-		if call.Args[0] == "down" {
+		if call.Args()[0] == "down" {
 			t.Fatal("compose down ran")
 		}
 	}
@@ -434,7 +434,7 @@ func TestRemoveWithVolumesReleasesTheVolumesClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	journal := 0
-	out := c.removeApp(ctx, op.ID, Request{DeployRequest: api.DeployRequest{App: "app", Volumes: true}}, &removal{plan: RemovePlan{Kind: "image", Volumes: []string{"data"}}}, func(string) {}, &journal)
+	out := c.removeApp(ctx, op.ID, Request{DeployRequest: api.DeployRequest{App: "app", Volumes: true}}, &removal{plan: RemovePlan{Kind: "image", Volumes: []string{"data"}}, volumeHosts: map[string]Host{"data": docker}}, func(string) {}, &journal)
 	if out.State != "succeeded" {
 		t.Fatalf("remove: %+v", out)
 	}
@@ -489,7 +489,7 @@ type namesByComposeDirectory struct {
 }
 
 func (f *namesByComposeDirectory) Run(ctx context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
-	if len(r.Args) > 1 && r.Args[0] == "config" && r.Args[1] != "--hash" {
+	if len(r.Args()) > 1 && r.Args()[0] == "config" && r.Args()[1] != "--hash" {
 		if f.firstDir == "" {
 			f.firstDir = r.Dir
 		}
@@ -830,6 +830,11 @@ func (e *removedComposeNetworkEngine) InspectNetwork(_ context.Context, name str
 	}
 	return engine.Network{ID: "net"}, nil
 }
+
+// LocalNetwork answers as InspectNetwork: the one server's daemon knows what the Cluster does.
+func (e *removedComposeNetworkEngine) LocalNetwork(ctx context.Context, name string) (engine.Network, error) {
+	return e.InspectNetwork(ctx, name)
+}
 func TestComposeDownReleasesOnlyNetworksConfirmedGone(t *testing.T) {
 	ctx := context.Background()
 	runner := &fakeCompose{config: `{"services":{"database":{"image":"alpine"}},"networks":{"gone":{"name":"compose-net"},"kept":{"name":"external-net","external":true}}}`, hashes: hashOne}
@@ -1009,7 +1014,7 @@ func TestComposeDownReservesBeforeDockerChanges(t *testing.T) {
 		t.Fatalf("compose down: %v", err)
 	}
 	for _, run := range runner.runs {
-		if run.Args[0] == "down" {
+		if run.Args()[0] == "down" {
 			t.Fatal("down ran before reservation")
 		}
 	}
@@ -1050,6 +1055,11 @@ func TestComposeDownInventoriesManagedNetworksWithoutFiles(t *testing.T) {
 }
 func (d *composeNetworkInventory) InspectNetwork(context.Context, string) (engine.Network, error) {
 	return engine.Network{}, &engine.StatusError{Code: 404}
+}
+
+// LocalNetwork answers as InspectNetwork: the one server's daemon knows what the Cluster does.
+func (d *composeNetworkInventory) LocalNetwork(ctx context.Context, name string) (engine.Network, error) {
+	return d.InspectNetwork(ctx, name)
 }
 func TestComposeDownKeepsExternalNetworkClaims(t *testing.T) {
 	ctx := context.Background()
@@ -1783,6 +1793,11 @@ func (e composeModeIDLookup) InspectNetwork(ctx context.Context, name string) (e
 	return e.composeDocker.InspectNetwork(ctx, name)
 }
 
+// LocalNetwork answers as InspectNetwork: the one server's daemon knows what the Cluster does.
+func (e composeModeIDLookup) LocalNetwork(ctx context.Context, name string) (engine.Network, error) {
+	return e.InspectNetwork(ctx, name)
+}
+
 func TestComposeNetworkModeRejectsNetworkID(t *testing.T) {
 	runner := &fakeCompose{config: `{"services":{"database":{"image":"alpine","network_mode":"peerid"}}}`, hashes: hashOne}
 	c, _ := composeController(t, runner, newComposeDocker())
@@ -1796,7 +1811,7 @@ func TestComposeNetworkModeRejectsNetworkID(t *testing.T) {
 
 func TestComposeDefaultNetworkModeNeedsNoLookupOrClaim(t *testing.T) {
 	cfg := composeConfigFile{Services: map[string]composeConfigService{"web": {NetworkMode: "default"}}}
-	if err := (&Controller{}).checkComposeNetworkModes(context.Background(), cfg); err != nil {
+	if err := (&Controller{}).checkComposeNetworkModes(context.Background(), manifest.Manifest{}, "", cfg, true); err != nil {
 		t.Fatalf("default lookup: %v", err)
 	}
 	claims, err := composeConfigNames("project", cfg, false)
@@ -1841,7 +1856,7 @@ func TestComposeAllowsNewNetwork(t *testing.T) {
 	cfg := composeConfigFile{Networks: map[string]composeConfigVolume{"new": {Name: "new-net"}}}
 	engine18 := &composeNetworkInventory{}
 	c := &Controller{Engine: engine18, Hosts: hostOf(engine18)}
-	if err := c.checkComposeNetworkModes(context.Background(), cfg); err != nil {
+	if err := c.checkComposeNetworkModes(context.Background(), manifest.Manifest{}, "", cfg, true); err != nil {
 		t.Fatalf("new network: %v", err)
 	}
 }

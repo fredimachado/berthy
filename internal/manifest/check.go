@@ -25,21 +25,39 @@ func (m *Manifest) Validate() error {
 // Check returns every problem of the manifest, in a stable order: the order the sections are checked in, and within a section
 // by name. A check that needs a value that is itself wrong is not made, so one mistake is reported once.
 func (m *Manifest) Check() Problems {
+	return m.check(true)
+}
+
+// ValidateStored is Validate for a manifest Kedgr stored with a release, such as the one a rollback returns to. It skips
+// the submitted-only multi-server rules (see check).
+func (m *Manifest) ValidateStored() error {
+	if p := m.check(false); len(p) > 0 {
+		return p
+	}
+	return nil
+}
+
+// check is Check. submitted is false for a manifest Kedgr stored with a release, which skips the multi-server rules
+// introduced after earlier releases accepted several servers without agent, address or data placement, so those releases
+// stay readable.
+func (m *Manifest) check(submitted bool) Problems {
 	var p Problems
 	m.checkIngress(&p)
+	m.checkConnectorPlacement(&p)
 	if !scope.ValidProject(m.Project) {
 		p.add("project", "invalid project or network")
 	}
 	if m.Network != "" && !identifier.MatchString(m.Network) {
 		p.add("network", "invalid project or network")
 	}
+	agents := 0
 	for _, name := range sortedKeys(m.Servers) {
 		path := join("servers", name)
-		if !identifier.MatchString(name) {
+		if !ValidServerName(name) {
 			p.add(path, "invalid server name %q", name)
 		}
 		srv := m.Servers[name]
-		if !sshhost.Valid(srv.SSH) {
+		if (!m.Connector || srv.SSH != "") && !sshhost.Valid(srv.SSH) {
 			p.add(path+".ssh", "%s.ssh: use USER@SERVER or SERVER", path)
 		}
 		if srv.Address != "" {
@@ -47,7 +65,19 @@ func (m *Manifest) Check() Problems {
 			if err != nil || addr.Zone() != "" || addr.Unmap().IsUnspecified() {
 				p.add(path+".address", "%s.address: use one IP address of the server, such as 10.0.0.5", path)
 			}
+		} else if submitted && len(m.Servers) >= 2 {
+			p.add(path+".address", "%s.address: required in a cluster of several servers", path)
 		}
+		if srv.Agent {
+			agents++
+		}
+		if srv.Agent && srv.Manager {
+			p.add(path+".manager", "%s.manager: the agent's server is always a manager", path)
+		}
+		checkLabels(&p, path+".labels", srv.Labels)
+	}
+	if submitted && len(m.Servers) >= 2 && agents != 1 {
+		p.add("servers", "servers: exactly one server sets agent: true in a cluster of several servers")
 	}
 	if len(m.Apps) == 0 {
 		p.add("apps", "at least one app is required")
@@ -61,6 +91,10 @@ func (m *Manifest) Check() Problems {
 	}
 	if dependsOK {
 		m.checkDependsCycle(&p)
+	}
+	if submitted {
+		m.checkDataServers(&p)
+		m.checkVolumeServers(&p)
 	}
 	m.checkJobs(&p)
 	m.checkDestinations(&p)
@@ -145,7 +179,7 @@ func (m *Manifest) checkApp(p *Problems, name string, a App, hostnames map[strin
 		p.add(path, "invalid app %q", name)
 		return true
 	}
-	if m.Ingress != nil && name == ConnectorAppName {
+	if m.Ingress != nil && !m.Connector && name == ConnectorAppName {
 		p.add(path, "app name %s is reserved for the managed ingress connector", ConnectorAppName)
 	}
 	if a.ProjectName != "" && !identifier.MatchString(a.ProjectName) {
@@ -165,6 +199,7 @@ func (m *Manifest) checkApp(p *Problems, name string, a App, hostnames map[strin
 	} else if a.Kind == "compose" && !composeFileOK(a.File) {
 		p.add(path+".file", "app %s: invalid compose file", name)
 	}
+	m.checkAppPlacement(p, path+".placement", a)
 	dependsOK := m.checkDependsOn(p, name, a)
 	m.checkEnv(p, name, a)
 	if !duration(a.Deploy.DeployTimeout, false) {
@@ -297,6 +332,7 @@ func (m *Manifest) checkEnv(p *Problems, name string, a App) {
 func (m *Manifest) checkRole(p *Problems, name string, a App, rn string, r Role, known bool, hostnames map[string]bool) {
 	path := join("apps", name) + ".roles." + rn
 	where := fmt.Sprintf("app %s role %s", name, rn)
+	m.checkRolePlacement(p, path+".placement", a, r)
 	if known {
 		for i, host := range r.Hostnames {
 			if a.Kind != "image" || m.Ingress == nil || r.Port == 0 || len(host) > 253 || !hostnamePattern.MatchString(host) || hostnames[host] {

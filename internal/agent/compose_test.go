@@ -19,7 +19,7 @@ import (
 type taggedPostgresCompose struct{ generateComposeEngine }
 
 func (*taggedPostgresCompose) Run(_ context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
-	switch strings.Join(r.Args, " ") {
+	switch strings.Join(r.Args(), " ") {
 	case "config --format json --no-env-resolution":
 		return []byte(`{"services":{"postgres":{"image":"postgres:17.2-alpine"}}}`), nil, nil
 	case "config --hash *":
@@ -29,7 +29,7 @@ func (*taggedPostgresCompose) Run(_ context.Context, r engine.ComposeRun) ([]byt
 	case "ps --all --no-trunc --format json":
 		return []byte(`{"ID":"postgres-1","ExitCode":0,"Service":"postgres","State":"running"}`), nil, nil
 	default:
-		return nil, nil, fmt.Errorf("unexpected Compose arguments: %v", r.Args)
+		return nil, nil, fmt.Errorf("unexpected Compose arguments: %v", r.Args())
 	}
 }
 

@@ -132,6 +132,9 @@ const (
 // HandoffApps is the app list a first park records, read live. A Compose app that cannot be moved refuses the park with its
 // reason, before anything is recorded.
 func (c *Controller) HandoffApps(ctx context.Context) ([]state.HandoffApp, error) {
+	if _, err := c.soleHost(ctx); err != nil {
+		return nil, err
+	}
 	apps, reasons, err := c.handoffApps(ctx)
 	if err != nil {
 		return nil, err
@@ -177,6 +180,9 @@ func (c *Controller) handoffApps(ctx context.Context) (apps []state.HandoffApp, 
 // registry digest for each service that has a container, and no such service may use a service that has none. It is read
 // live and changes nothing.
 func (c *Controller) HandoffImages(ctx context.Context) (api.HandoffImages, error) {
+	if _, err := c.soleHost(ctx); err != nil {
+		return api.HandoffImages{}, err
+	}
 	apps, reasons, err := c.handoffApps(ctx)
 	if err != nil {
 		return api.HandoffImages{}, err
@@ -191,6 +197,9 @@ func (c *Controller) HandoffImages(ctx context.Context) (api.HandoffImages, erro
 // HandoffInventory is what a park would record if it began now, read live: the apps HandoffApps lists, the volumes the park
 // would record, and the claimed volumes a move leaves where they are, each with its fixed reason.
 func (c *Controller) HandoffInventory(ctx context.Context) ([]state.HandoffApp, []state.HandoffVolume, []UnmovableVolume, error) {
+	if _, err := c.soleHost(ctx); err != nil {
+		return nil, nil, nil, err
+	}
 	apps, _, err := c.handoffApps(ctx)
 	if err != nil {
 		return nil, nil, nil, err
@@ -207,6 +216,9 @@ func (c *Controller) HandoffInventory(ctx context.Context) ([]state.HandoffApp, 
 // the park recorded is never listed here. On a restoring source a handoff start applies a new release with the recorded
 // digest, so that release is read too: the status must still answer after a start whose response was lost (review S5-F1).
 func (c *Controller) HandoffStays(ctx context.Context, apps []state.HandoffApp, recorded []state.HandoffVolume) ([]UnmovableVolume, error) {
+	if _, err := c.soleHost(ctx); err != nil {
+		return nil, err
+	}
 	_, stays, err := c.handoffVolumes(ctx, apps, true)
 	if err != nil {
 		return nil, err
@@ -244,7 +256,7 @@ func (c *Controller) composePins(ctx context.Context, app, project string) (pins
 	if c.Compose == nil {
 		return nil, "", errComposeUnavailable
 	}
-	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Args: []string{"config", "--format", "json", "--no-env-resolution"}})
+	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposeConfig{}})
 	if err != nil {
 		return nil, "", errComposeConfig
 	}
@@ -347,6 +359,9 @@ func repositoryDigest(image string, digests []string) (string, bool) {
 // BeginPark records the start of a move to the agent at to. Only a first park reads the apps live; a retry of a park that
 // is stopping or parked keeps the list it recorded first, because what it stopped can no longer be read.
 func (c *Controller) BeginPark(ctx context.Context, actor state.Actor, from, to string, tokens []state.FileToken) (state.Handoff, error) {
+	if _, err := c.soleHost(ctx); err != nil {
+		return state.Handoff{}, err
+	}
 	h, ok, err := c.Store.Handoff(ctx)
 	if err != nil {
 		return state.Handoff{}, err
@@ -365,6 +380,9 @@ func (c *Controller) BeginPark(ctx context.Context, actor state.Actor, from, to 
 // parked; any other is refused. closed runs once the move is recorded, before the admission, to stop what a closed
 // environment does not run.
 func (c *Controller) Park(ctx context.Context, actor Actor, req Request, from, to string, tokens []state.FileToken, closed func()) (state.Operation, error) {
+	if _, err := c.soleHost(ctx); err != nil {
+		return state.Operation{}, err
+	}
 	stateActor := state.Actor{ID: actor.ID, Name: actor.Name, Remote: actor.Remote}
 	if _, err := c.Store.OperationForRequest(ctx, req.RequestID); err == nil {
 		h, ok, err := c.Store.Handoff(ctx)
@@ -400,6 +418,9 @@ const handoffPullKind = "handoff_pull"
 // HandoffPull admits the pull of the images of the move attempt, on its parked target. The request id is bound to the
 // attempt, so one resent for another move is another request. The operation pulls each recorded image the target lacks.
 func (c *Controller) HandoffPull(ctx context.Context, actor Actor, req Request, attempt string) (state.Operation, error) {
+	if _, err := c.soleHost(ctx); err != nil {
+		return state.Operation{}, err
+	}
 	req.Kind, req.move = handoffPullKind, attempt
 	h, ok, err := c.Store.Handoff(ctx)
 	if err != nil {
@@ -544,12 +565,13 @@ const (
 // HandoffStartable reports, for each recorded app, why the release a handoff start runs, its Target, cannot be started
 // again here, or "" when it can. A start is a rollback to that release, so this asks what Admit asks of one: that the
 // release resolves, and then the local-changes rule (refuseLocalChanges) on the request it resolves to. A move that would
-// retire the source for a start Admit refuses is refused before the park instead (council PB-F1).
-func (c *Controller) HandoffStartable(ctx context.Context, apps []state.HandoffApp) map[string]string {
+// retire the source for a start Admit refuses is refused before the park instead (council PB-F1). It returns no error, so
+// it takes sole, the Host SoleHost returned to its caller, which refused a cluster of several servers (plan section 2.7).
+func (c *Controller) HandoffStartable(ctx context.Context, sole Host, apps []state.HandoffApp) map[string]string {
 	out := map[string]string{}
 	for _, a := range apps {
 		// The release a start runs: under deploy.retain: 1 an earlier start may have retired the recorded id (plan-39 R5-2).
-		planned, err := c.rollbackRequest(ctx, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: a.Name, TargetRelease: c.HandoffTarget(ctx, a)}})
+		planned, err := c.rollbackRequest(ctx, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: a.Name, TargetRelease: c.HandoffTarget(ctx, sole, a)}})
 		if err == nil {
 			err = c.refuseLocalChanges(ctx, planned)
 		}
@@ -795,7 +817,11 @@ func (c *Controller) handoffOwners(ctx context.Context, apps []state.HandoffApp,
 // park, such as an operator's, is not, and a move must not copy it as the environment's. An error means Docker or the state
 // could not be read, including a volume Docker no longer holds.
 func (c *Controller) HandoffVolumeIntact(ctx context.Context, v state.HandoffVolume) (bool, error) {
-	ve, ok := c.agentHostOr().(interface {
+	sole, err := c.soleHost(ctx)
+	if err != nil {
+		return false, err
+	}
+	ve, ok := sole.(interface {
 		InspectVolume(context.Context, string) (engine.VolumeInfo, error)
 	})
 	if !ok {

@@ -130,7 +130,7 @@ func (c *Controller) prepareRun(ctx context.Context, req Request) (runTarget, pr
 			c.dropReservation(capCtx, reserved)
 		}
 	}()
-	if _, msg, err := c.ensureImage(ctx, p); err != nil {
+	if _, msg, err := c.ensureImage(ctx, p, []manifest.Where{t.Manifest.RoleWhere(req.App, t.Role)}); err != nil {
 		return runTarget{}, preparedPlan{}, reservation{}, Refusal(msg)
 	}
 	transferred = true
@@ -152,12 +152,9 @@ func (c *Controller) planRun(ctx context.Context, actor Actor, req Request) (Pla
 
 // runRun runs the command in a new container of the applied release and removes the container once its output is recorded.
 func (c *Controller) runRun(ctx context.Context, op state.Operation, actor Actor, req Request) (outcome state.Outcome) {
+	ctx = withHostScope(ctx)
 	if !actor.Admin {
 		return state.Outcome{State: "failed", Err: "administrator required"}
-	}
-	e, ok := c.agentHostOr().(runEngine)
-	if !ok {
-		return state.Outcome{State: "failed", Err: "one-off containers unavailable"}
 	}
 	t, p, reserved, err := c.prepareRun(ctx, req)
 	if err != nil {
@@ -168,11 +165,19 @@ func (c *Controller) runRun(ctx context.Context, op state.Operation, actor Actor
 		defer done()
 		c.dropReservation(capCtx, reserved)
 	}()
+	h, server, err := c.oneOffHost(ctx, p, t.Role, t.Volumes)
+	if err != nil {
+		return state.Outcome{State: "failed", Err: publicOr(err, errRunPrepare).Error()}
+	}
+	e, ok := h.(runEngine)
+	if !ok {
+		return state.Outcome{State: "failed", Err: "one-off containers unavailable"}
+	}
 	redact, ok := c.redactor(ctx)
 	if !ok {
 		return state.Outcome{State: "failed", Err: "secret redaction unavailable"}
 	}
-	_, runErr := c.runOneOff(ctx, op.ID, p, oneOff{Ordinal: runOrdinal, Kind: "run", Role: t.Role, Argv: req.Command, Timeout: t.Timeout, Resources: t.Limits, Volumes: t.Volumes})
+	_, runErr := c.runOneOff(ctx, op.ID, p, oneOff{Ordinal: runOrdinal, Kind: "run", Role: t.Role, Argv: req.Command, Timeout: t.Timeout, Resources: t.Limits, Volumes: t.Volumes, host: h, server: server})
 	container, exit, finished, err := c.runContainer(ctx, op.ID)
 	if err != nil {
 		return state.Outcome{State: "recovery_required", Err: "run journal requires recovery"}

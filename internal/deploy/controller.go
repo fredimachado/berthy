@@ -454,11 +454,12 @@ func (c *Controller) plan(ctx context.Context, actor Actor, req Request) (result
 		return c.planOperation(ctx, actor, req)
 	}
 	check = "manifest validation"
-	if err := req.Manifest.Validate(); err != nil {
+	if err := validateManifest(req); err != nil {
 		return Plan{}, err
 	}
 	check = "compose plan"
 	if composeRequest(req) {
+		// planCompose checks the placement in the Compose preflight it shares with execution.
 		p, err := c.planCompose(ctx, actor, req)
 		if err != nil {
 			return Plan{}, err
@@ -467,6 +468,10 @@ func (c *Controller) plan(ctx context.Context, actor Actor, req Request) (result
 			return Plan{}, err
 		}
 		return p, nil
+	}
+	check = "placement"
+	if err := c.checkPlacement(ctx, req.Manifest, []string{req.App}, !req.rollback); err != nil {
+		return Plan{}, err
 	}
 	check = "image selection"
 	if err := checkComposeRequest(req); err != nil {
@@ -671,12 +676,15 @@ func (c *Controller) Admit(ctx context.Context, actor Actor, req Request) (state
 		}
 	}
 	if c.Store != nil && req.Kind == "scale" {
-		_, compose, err := c.appliedCompose(ctx, req.App)
+		m, compose, err := c.appliedCompose(ctx, req.App)
 		if err != nil {
 			return state.Operation{}, false, err
 		}
 		if compose {
 			return state.Operation{}, false, errScaleCompose
+		}
+		if isEveryServerConnector(req.App, m) {
+			return state.Operation{}, false, errScaleEveryServer
 		}
 	}
 	if req.Kind == "exec" {
@@ -810,7 +818,7 @@ func (c *Controller) Recover(ctx context.Context) error {
 	for _, i := range intents {
 		if i.Kind == "oneoff" {
 			hasHooks = true
-		} else if i.Kind == "schema_source" || i.Kind == "compose_source" || i.Kind == "claims" {
+		} else if i.Kind == "schema_source" || i.Kind == "compose_source" || i.Kind == "claims" || i.Kind == connectorRemoveKind {
 		} else if i.Kind == "compose" {
 			composeRun = true
 		} else if i.Kind == "barrier" {
@@ -847,6 +855,13 @@ func (c *Controller) Recover(ctx context.Context) error {
 	if err = c.compensateRollout(ctx, op.App, intents); err != nil {
 		return required("service recovery required")
 	}
+	for _, i := range intents {
+		if i.Kind == connectorRemoveKind && i.Phase != "finished" {
+			if err := c.finishConnectorReplacement(ctx, op.ID, i); err != nil {
+				return required(string(errConnectorReplaceRecovery))
+			}
+		}
+	}
 	return c.finishRecovery(ctx, op, state.Outcome{State: "interrupted", Err: "operation interrupted and cleaned up", SchemaBefore: before, SchemaAfter: after, Reason: reason})
 }
 
@@ -875,6 +890,15 @@ func recordedSchema(op state.Operation, intents []state.Intent) (before, after s
 		}
 	}
 	return before, after
+}
+
+// validateManifest validates the request's manifest. A rollback's is the stored manifest of the release it returns to, which
+// can come from before the rules that keep data on one server, so they are not applied to it.
+func validateManifest(req Request) error {
+	if req.rollback {
+		return req.Manifest.ValidateStored()
+	}
+	return req.Manifest.Validate()
 }
 
 func (c *Controller) rollbackRequest(ctx context.Context, req Request) (Request, error) {
@@ -1023,10 +1047,8 @@ func (c *Controller) verifyRollout(ctx context.Context, intents []state.Intent, 
 		if live.ID != receipt.ID || !sameSpec(live.Spec, receipt.Spec) {
 			return errors.New("service changed after verification")
 		}
-		var spec struct {
-			Mode struct{ Replicated *struct{ Replicas int } }
-		}
-		if json.Unmarshal(live.Spec, &spec) != nil || spec.Mode.Replicated == nil {
+		desired, err := snapshotDesiredTasks(live)
+		if err != nil && !isGlobalSpec(live.Spec) {
 			return errors.New("invalid service mode")
 		}
 		role, ok := app.Roles[i.Role]
@@ -1037,13 +1059,30 @@ func (c *Controller) verifyRollout(ctx context.Context, intents []state.Intent, 
 		if err != nil {
 			return err
 		}
-		if err = healthyOnce(ctx, c.rollout(), live.ID, i.Generation, spec.Mode.Replicated.Replicas, uptime); err != nil {
+		target := replicatedTarget(desired)
+		if isGlobalSpec(live.Spec) {
+			budget, err := deployStartupBudget(app)
+			if err != nil {
+				return err
+			}
+			verifyCtx, stop := context.WithTimeout(ctx, budget)
+			_, err = waitHealthyTarget(verifyCtx, c.rollout(), taskMatch{serviceID: live.ID, generation: i.Generation}, targetForSpec(c.rollout(), receipt.ID, receipt.Spec, 0), startBudget{uptime: uptime}, rolloutTiming{})
+			stop()
+			if errors.Is(err, errServiceIdentityChanged) || errors.Is(err, errVerifiedServiceChanged) {
+				return finalRolloutFailure(err.Error())
+			}
+			if err != nil {
+				return finalRolloutFailure("final health verification failed")
+			}
+			continue
+		}
+		if err = healthyOnceTarget(ctx, c.rollout(), live.ID, i.Generation, target, uptime); err != nil {
 			return finalRolloutFailure("final health verification failed")
 		}
 		if err = waitDrain(ctx, c.rollout(), live.ID, i.Generation); err != nil {
 			return finalRolloutFailure("final drain verification failed")
 		}
-		if i.Kind == "update" && updateHasTasks(i.Before) && live.UpdateStatus.State != "completed" {
+		if i.Kind == "update" && !isGlobalSpec(live.Spec) && updateHasTasks(i.Before) && live.UpdateStatus.State != "completed" {
 			return finalRolloutFailure("service update did not complete")
 		}
 	}
@@ -1143,6 +1182,9 @@ func (c *Controller) planSchemaRevert(ctx context.Context, actor Actor, req Requ
 	if err != nil {
 		return Plan{}, err
 	}
+	if err = c.checkCommandPlacement(ctx, sr.Prepared.Request.Manifest, sr.Prepared.Request.App); err != nil {
+		return Plan{}, err
+	}
 	plan := Plan{App: req.App, Image: sr.Prepared.Image, Roles: []string{}}
 	summary := SchemaRevertSummary{SourceOperation: sr.Source.ID, SourceImage: sr.Prepared.Image, From: sr.Source.SchemaAfter, Target: sr.Target}
 	if sr.Image != nil {
@@ -1204,7 +1246,8 @@ func (c *Controller) schemaRevertPlan(ctx context.Context, req Request) (schemaR
 			break
 		}
 	}
-	if !journaled || source.Manifest.Validate() != nil {
+	// The source is a deploy that ran, so its manifest is stored, like a release's.
+	if !journaled || source.Manifest.ValidateStored() != nil {
 		return schemaRevert{}, errSourceMissing
 	}
 	app, ok := source.Manifest.Apps[req.App]
@@ -1468,9 +1511,30 @@ func (c *Controller) absentClaims(ctx context.Context, claims []state.Claim) []s
 	if c.engine() == nil {
 		return nil
 	}
+	ctx = withHostScope(ctx)
 	var gone []state.Claim
 	var projects map[string]string
 	projectsRead := false
+	// A volume or a Compose project may be on any server, so it is absent only when every server confirms it; a server
+	// that cannot answer keeps the claim (4c, S35-8). A node with no kedgr registration holds nothing of Kedgr's.
+	var hosts []pullTarget
+	hostsRead, hostsOK := false, false
+	everyHostAgrees := func(absentOn func(Host) bool) bool {
+		if !hostsRead {
+			hostsRead = true
+			targets, faults, err := c.everyHost(ctx)
+			hosts, hostsOK = targets, err == nil && len(faults) == 0 && len(targets) > 0
+		}
+		if !hostsOK {
+			return false
+		}
+		for _, h := range hosts {
+			if !absentOn(h.Host) {
+				return false
+			}
+		}
+		return true
+	}
 	for _, claim := range claims {
 		absent := false
 		switch claim.Kind {
@@ -1478,29 +1542,46 @@ func (c *Controller) absentClaims(ctx context.Context, claims []state.Claim) []s
 			_, err := c.engine().InspectService(ctx, claim.Name)
 			absent = serviceMissing(err)
 		case state.ClaimNetwork:
+			// The Cluster knows an overlay, and a server's daemon a Compose network it made (4d, S35-29).
 			_, err := c.engine().InspectNetwork(ctx, claim.Name)
-			absent = statusIs(err, 404)
-		case state.ClaimVolume:
-			if e, ok := c.agentHostOr().(interface {
-				VolumeExists(context.Context, string) (bool, error)
-			}); ok {
-				exists, err := e.VolumeExists(ctx, claim.Name)
-				absent = err == nil && !exists
-			}
-		case state.ClaimComposeProject:
-			if e, ok := c.agentHostOr().(composeEngine); ok {
-				containers, err := e.ComposeContainers(ctx, claim.Name)
-				if err == nil && len(containers) == 0 {
-					if !projectsRead {
-						projectsRead = true
-						projects, err = c.AppliedComposeProjects(ctx)
-						if err != nil {
-							projects = nil
-						}
-					}
-					_, applied := projects[claim.Name]
-					absent = projects != nil && !applied
+			absent = statusIs(err, 404) && everyHostAgrees(func(h Host) bool {
+				ln, ok := h.(localNetworker)
+				if !ok {
+					return false
 				}
+				_, err := ln.LocalNetwork(ctx, claim.Name)
+				return statusIs(err, 404)
+			})
+		case state.ClaimVolume:
+			absent = everyHostAgrees(func(h Host) bool {
+				e, ok := h.(interface {
+					VolumeExists(context.Context, string) (bool, error)
+				})
+				if !ok {
+					return false
+				}
+				exists, err := e.VolumeExists(ctx, claim.Name)
+				return err == nil && !exists
+			})
+		case state.ClaimComposeProject:
+			if everyHostAgrees(func(h Host) bool {
+				e, ok := h.(composeEngine)
+				if !ok {
+					return false
+				}
+				containers, err := e.ComposeContainers(ctx, claim.Name)
+				return err == nil && len(containers) == 0
+			}) {
+				if !projectsRead {
+					projectsRead = true
+					var err error
+					projects, err = c.AppliedComposeProjects(ctx)
+					if err != nil {
+						projects = nil
+					}
+				}
+				_, applied := projects[claim.Name]
+				absent = projects != nil && !applied
 			}
 		}
 		if absent {

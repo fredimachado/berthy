@@ -61,19 +61,8 @@ func (c *Controller) RunCommand(ctx context.Context, m manifest.Manifest, kind, 
 // volumes, on the shared network. The container is stopped when the run is over before the command is, and removed in every case,
 // once the last lines of a run that failed have been read. It needs no running replica.
 func (c *Controller) runImageCommand(ctx context.Context, kind, name, id string, job manifest.Job, st jobs.Streams) (jobs.Outcome, error) {
+	ctx = withHostScope(ctx)
 	streamed := st != jobs.Streams{}
-	var e runEngine
-	var se streamEngine
-	var ok bool
-	if streamed {
-		se, ok = c.agentHostOr().(streamEngine)
-		e = se
-	} else {
-		e, ok = c.agentHostOr().(runEngine)
-	}
-	if !ok {
-		return jobs.Outcome{}, errors.New("one-off containers unavailable")
-	}
 	t, p, reserved, err := c.prepareRun(ctx, Request{DeployRequest: api.DeployRequest{App: job.App, Role: job.Role, Command: job.Command, Timeout: job.Timeout}})
 	if err != nil {
 		var r Refusal
@@ -88,6 +77,26 @@ func (c *Controller) runImageCommand(ctx context.Context, kind, name, id string,
 		defer done()
 		c.dropReservation(capCtx, reserved)
 	}()
+	h, _, err := c.oneOffHost(ctx, p, t.Role, t.Volumes)
+	if err != nil {
+		var r Refusal
+		if errors.As(err, &r) {
+			return jobs.Outcome{Detail: string(r)}, nil
+		}
+		return jobs.Outcome{}, err
+	}
+	var e runEngine
+	var se streamEngine
+	var ok bool
+	if streamed {
+		se, ok = h.(streamEngine)
+		e = se
+	} else {
+		e, ok = h.(runEngine)
+	}
+	if !ok {
+		return jobs.Outcome{}, errors.New("one-off containers unavailable")
+	}
 	labels := c.id().Labels()
 	labels["kedgr."+kind], labels["kedgr.oneoff"] = name, kind
 	var term *terminal
@@ -140,18 +149,18 @@ func (c *Controller) runImageCommand(ctx context.Context, kind, name, id string,
 		_ = e.StopContainer(capCtx, cid, runStopGrace) //nolint:errcheck // The stream or wait error determines the result; deferred removal also attempts to stop the container.
 		if cancelledJob(ctx) {
 			// A cancel stopped it: the last lines it wrote are kept, as for a run that failed.
-			out.Output = c.jobOutput(capCtx, cid, streamed, tail)
+			out.Output = c.jobOutput(capCtx, h, cid, streamed, tail)
 			return out, err
 		}
 		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return out, err
 		}
-		out.TimedOut, out.Output = true, c.jobOutput(capCtx, cid, streamed, tail)
+		out.TimedOut, out.Output = true, c.jobOutput(capCtx, h, cid, streamed, tail)
 		return out, nil
 	}
 	out.Exit = &exit
 	if exit != 0 {
-		out.Output = c.jobOutput(capCtx, cid, streamed, tail)
+		out.Output = c.jobOutput(capCtx, h, cid, streamed, tail)
 	} else if inErr != nil {
 		// The command ended well without taking all of its input.
 		return out, inErr
@@ -168,11 +177,11 @@ func cancelledJob(ctx context.Context) bool {
 // jobOutput is the last lines of a container's output, with every managed secret value replaced. It is empty when they cannot be
 // read or redacted: output that might hold a secret is never kept. A streamed run has its stderr tail already, and the container
 // holds no log to read.
-func (c *Controller) jobOutput(ctx context.Context, container string, streamed bool, tail string) string {
+func (c *Controller) jobOutput(ctx context.Context, host Host, container string, streamed bool, tail string) string {
 	if streamed {
 		return c.lastLines(ctx, tail)
 	}
-	de, ok := c.agentHostOr().(diagnosticEngine)
+	de, ok := host.(diagnosticEngine)
 	if !ok {
 		return ""
 	}
@@ -182,17 +191,22 @@ func (c *Controller) jobOutput(ctx context.Context, container string, streamed b
 	return d.Logs
 }
 
-// runComposeCommand runs the command as an exec in the running container of the job's service. Docker cannot stop an exec, so a
-// command that runs past its time limit is recorded as timed out and may go on, as may one whose run is cancelled: the outcome's
-// Exec names it. A command that is streamed ends with its stream.
+// runComposeCommand runs the command as an exec in the running container of the job's service, on the app's server
+// (dockerSite). Docker cannot stop an exec, so a command that runs past its time limit is recorded as timed out and may go
+// on, as may one whose run is cancelled: the outcome's Exec names it. A command that is streamed ends with its stream. A
+// lookup, list or exec that gets no answer from the app's server records that server's text.
 func (c *Controller) runComposeCommand(ctx context.Context, m manifest.Manifest, job manifest.Job, st jobs.Streams) (jobs.Outcome, error) {
-	e, ok := c.agentHostOr().(composeJobEngine)
+	site, err := c.dockerSite(ctx, m, job.App)
+	if err != nil {
+		return refusedRun(jobs.Outcome{}, err)
+	}
+	e, ok := site.host.(composeJobEngine)
 	if !ok {
 		return jobs.Outcome{}, errors.New("exec unavailable")
 	}
 	containers, err := e.ComposeContainers(ctx, m.ComposeProject(c.Environment, job.App))
 	if err != nil {
-		return jobs.Outcome{}, err
+		return refusedRun(jobs.Outcome{}, site.failure(err, err))
 	}
 	id, err := jobs.PickComposeContainer(containers, job.Service)
 	switch {
@@ -219,9 +233,20 @@ func (c *Controller) runComposeCommand(ctx context.Context, m manifest.Manifest,
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		out.TimedOut, out.Output = true, c.lastLines(capCtx, tail)
 	default:
-		return out, err
+		return refusedRun(out, site.failure(err, err))
 	}
 	return out, nil
+}
+
+// refusedRun is out with a refusal's text as its Detail, for a command that a refusal kept from running or ending, such as
+// its server's fault; any other error is returned as it is.
+func refusedRun(out jobs.Outcome, err error) (jobs.Outcome, error) {
+	var r Refusal
+	if errors.As(err, &r) {
+		out.Detail = string(r)
+		return out, nil
+	}
+	return out, err
 }
 
 // lastLines is the last diagnosticLogLines lines of the tail of a command's output, redacted. A tail that filled its buffer

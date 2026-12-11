@@ -1,19 +1,19 @@
 #!/bin/bash
 # 102-server-list lists the servers of the cluster and reads a replica's logs on the server that runs it. The harness
-# has one Swarm node, the agent's own, so server list shows one row named by the agent's hostname, ps --json puts that
+# has one Swarm node, the agent's own, so server list shows one row named by the server agent.json names, ps --json puts that
 # name on every running replica of web, and logs reads the line nginx writes for a request made inside the replica.
 # Usage mistakes exit 2 with the usage line.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 
-name=$(hostname)
+name=$(jq -er '.server' "$RUN/agent.json") || exit 1
 
 out=$(adm server list 2>&1); code=$?
 expect_code "server list answers" 0 "$code" "$out"
 rows=$(printf '%s\n' "$out" | tail -n +2)
 expect_eq "server list shows one server" 1 "$(printf '%s\n' "$rows" | grep -c .)"
 row=$(printf '%s\n' "$rows" | head -n 1)
-expect_eq "the row is named by the agent's hostname" "$name" "$(printf '%s\n' "$row" | awk '{print $1}')"
+expect_eq "the row is named by the agent's server" "$name" "$(printf '%s\n' "$row" | awk '{print $1}')"
 expect_contains "the row shows the agent's manager role" "$row" "manager (agent)"
 expect_contains "the row shows the node ready" "$row" " ready "
 expect_contains "the row shows the node active" "$row" " active "

@@ -63,8 +63,9 @@ func migrateFlagSet(f *migrateFlags, errout io.Writer) *flag.FlagSet {
 	return fset
 }
 
-// migrateCommand is a kedgr migrate command line once it is checked. The selected server is resolved only once a run needs
-// it (destination), so a run that needs none, such as row 0, is not stopped by it (A8-23, review S8-F2).
+// migrateCommand is a kedgr migrate command line once it is checked. A --server is resolved while the command line is
+// checked; a missing selector is refused only once a run needs a destination, so a run that needs none, such as row 0, is
+// not stopped by it (A8-23, review S8-F2, review r2 F8).
 type migrateCommand struct {
 	f               migrateFlags
 	envFromVariable bool
@@ -74,7 +75,8 @@ type migrateCommand struct {
 	listenIP        net.IP
 	listenPort      int
 	defaultListenIP net.IP
-	manifestProject bool // the project may come from the manifest in --manifest-dir
+	agentServer     string // the selected server's key in the manifest, with --server, which setup writes to agent.json
+	manifestProject bool   // the project may come from the manifest in --manifest-dir
 }
 
 // errNoDestination is a run that needs the selected server without --host or --server.
@@ -87,11 +89,11 @@ func (c *migrateCommand) destination() error {
 	case "--host":
 		return nil
 	case "--server":
-		dest, err := setupDestination(c.manifest, c.f.env, c.f.server, true)
+		name, dest, err := setupDestination(c.manifest, c.f.env, c.f.server, true)
 		if err != nil {
 			return &migrateUsageError{text: err.Error()}
 		}
-		c.host = dest.SSH
+		c.host, c.agentServer = dest.SSH, name
 		if dest.Address != "" {
 			c.defaultListenIP = net.ParseIP(dest.Address)
 		}
@@ -184,6 +186,11 @@ func parseMigrate(args []string, errout io.Writer) (migrateCommand, int) {
 		c.selector, c.host = "--host", f.host
 	case serverGiven:
 		c.selector = "--server"
+		// A --server the manifest does not list is a usage mistake, refused before the configuration, a credential or a
+		// request. Only a missing selector waits until the run knows it needs one (review r2 F8).
+		if err := c.destination(); err != nil {
+			return usage("%s", err.Error())
+		}
 	}
 	return c, 0
 }
@@ -255,18 +262,6 @@ func runMigrateWithContext(ctx context.Context, args []string, out, errout io.Wr
 		return code
 	}
 	f := cmd.f
-	if f.cleanup {
-		// The old server is resolved before any configuration or credential, so a mistake there is a usage mistake.
-		if err := cmd.destination(); err != nil {
-			var usage *migrateUsageError
-			if !errors.As(err, &usage) {
-				usage = &migrateUsageError{text: err.Error()}
-			}
-			printRefusal(errout, terminalSafe(usage.text), !f.asJSON)
-			fmt.Fprintln(errout, migrateUsage)
-			return 2
-		}
-	}
 	sel := agentclient.Selector{Project: f.project, Environment: f.env}
 	if cmd.manifestProject {
 		sel.ManifestDir = f.dir
@@ -443,7 +438,7 @@ func migrateSummary(r migrateReport, selector string, s cliStyle) string {
 // set before the probe so that check judges the source's network (R6-4), and the command's install flags.
 func migrateSessionOptions(cmd migrateCommand, id scope.ID, src migrateSourceEntry, c api.HandoffStatus, keyFile string) setup.Options {
 	return setup.Options{Env: id.Environment, Project: id.Project, CLIConfig: cmd.f.config, Network: c.Network, Protected: c.Protected,
-		KeyFile: keyFile, ListenIP: cmd.listenIP, ListenPort: cmd.listenPort, DefaultListenIP: cmd.defaultListenIP, Binary: cmd.f.binary,
+		KeyFile: keyFile, ListenIP: cmd.listenIP, ListenPort: cmd.listenPort, DefaultListenIP: cmd.defaultListenIP, Server: cmd.agentServer, Binary: cmd.f.binary,
 		NoInstallDocker: cmd.f.noInstall, Build: setupBuild(), ReleaseURL: os.Getenv("KEDGR_RELEASE_URL"), Doctor: setupDoctor,
 		Tokens: src.store}
 }

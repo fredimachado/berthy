@@ -32,6 +32,10 @@ const handoffStartKind = "handoff_start"
 // only the services that had a container at park, each from its pin. A resend with the same request id returns the
 // operation admitted first.
 func (c *Controller) HandoffStart(ctx context.Context, actor Actor, req Request, attempt string) (state.Operation, error) {
+	sole, err := c.soleHost(ctx)
+	if err != nil {
+		return state.Operation{}, err
+	}
 	req.Kind = "rollback"
 	req.move = handoffStartKind + "\x00" + attempt
 	// A resend returns the operation admitted first before any check: that start may since have moved the app's target
@@ -65,7 +69,7 @@ func (c *Controller) HandoffStart(ctx context.Context, actor Actor, req Request,
 		return state.Operation{}, api.NewError(409, "conflict", string(errStartApp), nil)
 	}
 	a := apps[i]
-	if req.TargetRelease != c.HandoffTarget(ctx, a) {
+	if req.TargetRelease != c.HandoffTarget(ctx, sole, a) {
 		return state.Operation{}, api.NewError(409, "conflict", string(errStartRelease), nil)
 	}
 	if chosen, err := c.selectRollback(ctx, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: a.Name, TargetRelease: req.TargetRelease}}); err != nil || chosen.Digest != a.Digest {
@@ -77,8 +81,9 @@ func (c *Controller) HandoffStart(ctx context.Context, actor Actor, req Request,
 
 // HandoffTarget is the release a handoff start of a runs: the applied release when its digest is the recorded one, else
 // the recorded release. Under deploy.retain: 1 a handoff start may have retired the recorded id, and the applied one is
-// that start's durable result (plan-39 R5-2).
-func (c *Controller) HandoffTarget(ctx context.Context, a state.HandoffApp) int64 {
+// that start's durable result (plan-39 R5-2). It returns no error, so it takes the Host SoleHost returned to its caller,
+// which refused a cluster of several servers (plan section 2.7); it reads only the store.
+func (c *Controller) HandoffTarget(ctx context.Context, _ Host, a state.HandoffApp) int64 {
 	if rel, err := c.Store.Applied(ctx, a.Name); err == nil && rel.Digest == a.Digest {
 		return rel.ID
 	}
@@ -95,6 +100,10 @@ const errDoneOperation Refusal = "the operation did not start the app from its r
 // must run now, and the app is recorded not restarted. An app already done is kept as it is. On a source the last app
 // ends the move.
 func (c *Controller) HandoffAppDone(ctx context.Context, actor state.Actor, attempt, app, operation string) error {
+	host, err := c.soleHost(ctx)
+	if err != nil {
+		return err
+	}
 	h, ok, err := c.Store.Handoff(ctx)
 	if err != nil {
 		return err
@@ -117,9 +126,9 @@ func (c *Controller) HandoffAppDone(ctx context.Context, actor state.Actor, atte
 		return nil
 	}
 	if operation == "" {
-		err = c.confirmRunning(ctx, a)
+		err = c.confirmRunning(ctx, host, a)
 	} else {
-		err = c.verifyAppDone(ctx, a, operation)
+		err = c.verifyAppDone(ctx, host, a, operation)
 	}
 	if err != nil {
 		return err
@@ -137,6 +146,10 @@ const (
 // runs: the move can then start it again (plan-39 R5-2). An app that runs is refused, so a reset never undoes a start
 // that holds.
 func (c *Controller) HandoffAppReset(ctx context.Context, actor state.Actor, attempt, app string) error {
+	host, err := c.soleHost(ctx)
+	if err != nil {
+		return err
+	}
 	h, ok, err := c.Store.Handoff(ctx)
 	if err != nil {
 		return err
@@ -152,7 +165,7 @@ func (c *Controller) HandoffAppReset(ctx context.Context, actor state.Actor, att
 	if i < 0 || !apps[i].Done {
 		return api.NewError(409, "conflict", string(errResetNotDone), nil)
 	}
-	switch err := c.VerifyWorkloads(ctx, apps[i]); {
+	switch err := c.workloads(ctx, host, apps[i], true); {
 	case err == nil:
 		return api.NewError(409, "conflict", string(errAppRunning), nil)
 	case !errors.Is(err, errNotRunning):
@@ -164,7 +177,7 @@ func (c *Controller) HandoffAppReset(ctx context.Context, actor state.Actor, att
 // verifyAppDone requires operation to be the newest handoff start of a admitted after its start mark, to have
 // succeeded, and to have left the recorded digest applied with every container of a pinned service on its pin. Only
 // admission order places the operation, so no clock copied from another host can (review F2).
-func (c *Controller) verifyAppDone(ctx context.Context, a state.HandoffApp, operation string) error {
+func (c *Controller) verifyAppDone(ctx context.Context, host Host, a state.HandoffApp, operation string) error {
 	refused := api.NewError(409, "conflict", string(errDoneOperation), nil)
 	latest, found, err := c.Store.LatestOperation(ctx, a.Name, handoffStartKind, a.StartMark)
 	if err != nil {
@@ -176,7 +189,7 @@ func (c *Controller) verifyAppDone(ctx context.Context, a state.HandoffApp, oper
 	if rel, err := c.Store.Applied(ctx, a.Name); err != nil || rel.Digest != a.Digest {
 		return refused
 	}
-	if err := c.workloads(ctx, a, false); errors.Is(err, errNotRunning) {
+	if err := c.workloads(ctx, host, a, false); errors.Is(err, errNotRunning) {
 		return refused
 	} else if err != nil {
 		return err
@@ -188,14 +201,15 @@ func (c *Controller) verifyAppDone(ctx context.Context, a state.HandoffApp, oper
 // (plan-39 n1, R5-1, N39-3): whether it runs now on the recorded digest, and, for an app not done, the id of its handoff
 // start to reconcile. That is its newest handoff start since its start mark, when it passes verifyAppDone and the app
 // runs; so a start whose workload is gone is never reconciled. It reads Docker and runs Compose, so only that query calls
-// it.
-func (c *Controller) HandoffProgress(ctx context.Context, a state.HandoffApp) (running bool, reconcile string) {
-	running = c.confirmRunning(ctx, a) == nil
+// it. It returns no error, so it takes the Host SoleHost returned to its caller, which refused a cluster of several
+// servers (plan section 2.7).
+func (c *Controller) HandoffProgress(ctx context.Context, host Host, a state.HandoffApp) (running bool, reconcile string) {
+	running = c.confirmRunning(ctx, host, a) == nil
 	if a.Done || !running {
 		return running, ""
 	}
 	latest, found, err := c.Store.LatestOperation(ctx, a.Name, handoffStartKind, a.StartMark)
-	if err != nil || !found || c.verifyAppDone(ctx, a, latest.ID) != nil {
+	if err != nil || !found || c.verifyAppDone(ctx, host, a, latest.ID) != nil {
 		return running, ""
 	}
 	return running, latest.ID
@@ -213,6 +227,10 @@ const (
 // run now on its recorded digest. Those checks read Docker and the store's pool outside any transaction; the store then
 // rechecks the attempt, the phase, the done marks and the applied releases read before the checks, in one transaction.
 func (c *Controller) SealHandoff(ctx context.Context, attempt string) ([]byte, error) {
+	host, err := c.soleHost(ctx)
+	if err != nil {
+		return nil, err
+	}
 	h, ok, err := c.Store.Handoff(ctx)
 	if err != nil {
 		return nil, err
@@ -243,7 +261,7 @@ func (c *Controller) SealHandoff(ctx context.Context, attempt string) ([]byte, e
 		if !a.Done {
 			return nil, api.NewError(409, "conflict", string(errSealNotDone), nil)
 		}
-		if err := c.confirmRunning(ctx, a); err != nil {
+		if err := c.confirmRunning(ctx, host, a); err != nil {
 			return nil, err
 		}
 	}
@@ -255,12 +273,12 @@ func (c *Controller) SealHandoff(ctx context.Context, attempt string) ([]byte, e
 }
 
 // confirmRunning requires the applied release of a to have the recorded digest and a to run now (plan-39 R5-1).
-func (c *Controller) confirmRunning(ctx context.Context, a state.HandoffApp) error {
+func (c *Controller) confirmRunning(ctx context.Context, host Host, a state.HandoffApp) error {
 	refused := api.NewError(409, "conflict", string(errNotRunning), nil)
 	if rel, err := c.Store.Applied(ctx, a.Name); err != nil || rel.Digest != a.Digest {
 		return refused
 	}
-	if err := c.VerifyWorkloads(ctx, a); errors.Is(err, errNotRunning) {
+	if err := c.workloads(ctx, host, a, true); errors.Is(err, errNotRunning) {
 		return refused
 	} else if err != nil {
 		return err
@@ -279,12 +297,17 @@ const errNotRunning Refusal = "an app of the environment is not running on this 
 // health check are. A service with no pin is not checked: a handoff start does not create it (R5-4, R6-1). A workload that
 // does not run is errNotRunning; any other error is a read that failed.
 func (c *Controller) VerifyWorkloads(ctx context.Context, a state.HandoffApp) error {
-	return c.workloads(ctx, a, true)
+	host, err := c.soleHost(ctx)
+	if err != nil {
+		return err
+	}
+	return c.workloads(ctx, host, a, true)
 }
 
-// workloads checks the recorded app a as VerifyWorkloads does. Without ready it checks only that the containers of a
-// Compose app's pinned services run their pins, and nothing of an image app, whose applied digest is its image.
-func (c *Controller) workloads(ctx context.Context, a state.HandoffApp, ready bool) error {
+// workloads checks the recorded app a as VerifyWorkloads does, reading Docker on host, the Host soleHost returned. Without
+// ready it checks only that the containers of a Compose app's pinned services run their pins, and nothing of an image
+// app, whose applied digest is its image.
+func (c *Controller) workloads(ctx context.Context, host Host, a state.HandoffApp, ready bool) error {
 	rel, err := c.Store.Applied(ctx, a.Name)
 	if err != nil {
 		return err
@@ -298,7 +321,7 @@ func (c *Controller) workloads(ctx context.Context, a state.HandoffApp, ready bo
 		return errors.New("applied release unavailable")
 	}
 	if app.Kind == "compose" {
-		return c.composeWorkloads(ctx, m.ComposeProject(c.Environment, a.Name), a.Pins, ready)
+		return c.composeWorkloads(ctx, host, m.ComposeProject(c.Environment, a.Name), a.Pins, ready)
 	}
 	if !ready {
 		return nil
@@ -327,14 +350,17 @@ func (c *Controller) imageWorkloads(ctx context.Context, name string, app manife
 		// The count must be there and valid, as runtimeSpec requires: a missing or null count is not 0 (review S5-F4).
 		var v struct {
 			TaskTemplate json.RawMessage
-			Mode         struct{ Replicated *struct{ Replicas *int } }
 		}
-		if json.Unmarshal(live.Spec, &v) != nil || v.Mode.Replicated == nil || v.Mode.Replicated.Replicas == nil || *v.Mode.Replicated.Replicas < 0 {
+		replicas, err := snapshotDesiredTasks(live)
+		if json.Unmarshal(live.Spec, &v) != nil || err != nil {
 			return errNotRunning
 		}
-		replicas := *v.Mode.Replicated.Replicas
-		if replicas == 0 {
+		global := isGlobalSpec(live.Spec)
+		if !global && replicas == 0 {
 			continue
+		}
+		if global && replicas == 0 {
+			return errNotRunning
 		}
 		uptime, err := appliedRoleUptime(app, b.Role, live.Spec)
 		if err != nil {
@@ -348,7 +374,7 @@ func (c *Controller) imageWorkloads(ctx context.Context, name string, app manife
 		if err != nil {
 			return errNotRunning
 		}
-		if slots, _ := readySlots(ctx, c.rollout(), tasks, match, uptime, time.Now()); !slotsCover(slots, replicas) {
+		if ready, _ := readyTasks(ctx, c.rollout(), tasks, match, global, uptime, time.Now()); ready < replicas {
 			return errNotRunning
 		}
 	}
@@ -357,19 +383,18 @@ func (c *Controller) imageWorkloads(ctx context.Context, name string, app manife
 
 // composeWorkloads checks the containers of a Compose project's pinned services as they are now, and with ready that
 // they are ready: compose ps must show exactly the containers counted against each pin, and each must be ready. With
-// no pin there is nothing a move started, so nothing to check.
-func (c *Controller) composeWorkloads(ctx context.Context, project string, pins map[string]string, ready bool) error {
+// no pin there is nothing a move started, so nothing to check. h is the move's Host, the agent's server's (soleHost).
+func (c *Controller) composeWorkloads(ctx context.Context, h Host, project string, pins map[string]string, ready bool) error {
 	if len(pins) == 0 {
 		return nil
 	}
-	h := c.agentHostOr()
 	ce, ok := h.(interface {
 		ComposeContainers(context.Context, string) ([]engine.ComposeContainer, error)
 	})
 	if !ok || c.Compose == nil {
 		return errComposeUnavailable
 	}
-	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Args: []string{"config", "--format", "json", "--no-env-resolution"}})
+	out, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposeConfig{}})
 	if err != nil {
 		return errNotRunning
 	}
@@ -410,7 +435,7 @@ func (c *Controller) composeWorkloads(ctx context.Context, project string, pins 
 	if !ready {
 		return nil
 	}
-	ps, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Args: []string{"ps", "--all", "--no-trunc", "--format", "json"}})
+	ps, _, err := c.Compose.Run(ctx, engine.ComposeRun{Project: project, Dir: c.composeDir(project), Command: engine.ComposePS{}})
 	if err != nil {
 		return errNotRunning
 	}
@@ -438,7 +463,7 @@ func (c *Controller) composeWorkloads(ctx context.Context, project string, pins 
 		}
 	}
 	// A restart counts only from now: this is a read of what runs, not of a deploy that just started it.
-	if ready, _, failure := composeVerdict(c.observeCompose(ctx, services, time.Now())); !ready || failure != "" {
+	if ready, _, failure := composeVerdict(c.observeCompose(ctx, h, services, time.Now())); !ready || failure != "" {
 		return errNotRunning
 	}
 	return nil

@@ -152,6 +152,9 @@ servers:
   pg:
     ssh: ops@deploy.example.com
     address: 10.0.0.5
+    agent: true
+    labels:
+      tier: db
 min_version: 0.9.0
 timezone: Europe/Lisbon
 registries:
@@ -163,8 +166,13 @@ apps:
     kind: image
     image: ghcr.io/acme/web
     depends_on: [db]
+    placement:
+      server: pg
     roles:
       main:
+        placement:
+          labels:
+            tier: web
         service: demo-web-main
         command: ["serve"]
         entrypoint: ["/app/run"]
@@ -226,12 +234,19 @@ apps:
   queue:
     kind: image
     image: ghcr.io/acme/worker
+    placement:
+      labels:
+        tier: worker
     roles:
       worker:
+        placement:
+          server: pg
         health:
           uptime: 20s
   db:
     kind: compose
+    placement:
+      server: pg
     file: deploy/db.yml
     project_name: demo-db
     stateful: true
@@ -324,11 +339,26 @@ ingress:
     api_token_secret: CF_TOKEN
     image: cloudflare/cloudflared:2026.11.0
     replicas: 1
+    placement:
+      server: pg
     tunnel: demo-prod
     dns: true
 aliases:
   weblogs: logs web
 `
+
+// everyServerManifest is fullManifest with the keys that conflict with another key of fullManifest (connector
+// every_server with replicas or placement.server, and server manager with agent). Between them, the two set every key.
+var everyServerManifest = strings.Replace(
+	strings.Replace(fullManifest, "    agent: true\n", "    manager: true\n", 1),
+	`    replicas: 1
+    placement:
+      server: pg
+`, `    placement:
+      labels:
+        tier: edge
+      every_server: true
+`, 1)
 
 // bareManifest sets only what the manifest requires, and one of each thing that has defaults.
 const bareManifest = `
@@ -427,13 +457,18 @@ func eachKeyAt(doc map[string]any, path string, fn func(holder map[string]any, n
 }
 
 func TestFullManifestIsValidAndSetsEveryKey(t *testing.T) {
-	if _, err := decodeDoc(yamlDoc(t, fullManifest)); err != nil {
-		t.Fatalf("the full manifest of the tests is not valid: %v", err)
+	if everyServerManifest == fullManifest {
+		t.Fatal("everyServerManifest does not change the connector of fullManifest")
 	}
-	doc := yamlDoc(t, fullManifest)
+	for _, text := range []string{fullManifest, everyServerManifest} {
+		if _, err := decodeDoc(yamlDoc(t, text)); err != nil {
+			t.Fatalf("a full manifest of the tests is not valid: %v", err)
+		}
+	}
+	full, every := yamlDoc(t, fullManifest), yamlDoc(t, everyServerManifest)
 	for _, k := range Keys {
-		if eachKeyAt(doc, k.Path, func(map[string]any, string) {}) == 0 {
-			t.Errorf("the full manifest of the tests does not set %s", k.Path)
+		if eachKeyAt(full, k.Path, func(map[string]any, string) {}) == 0 && eachKeyAt(every, k.Path, func(map[string]any, string) {}) == 0 {
+			t.Errorf("the full manifests of the tests do not set %s", k.Path)
 		}
 	}
 }
@@ -441,19 +476,26 @@ func TestFullManifestIsValidAndSetsEveryKey(t *testing.T) {
 // exclusive are keys of which a manifest sets exactly one, or that others refer to, so a manifest without them is refused
 // although they are optional. Each says why.
 var exclusive = map[string]string{
-	"apps.<name>.roles.<role>.health.test":   "health has one of test and uptime",
-	"apps.<name>.roles.<role>.health.uptime": "health has one of test and uptime",
-	"apps.<name>.hooks.pre_deploy[].backup":  "a hook is a backup or a run",
-	"apps.<name>.hooks.pre_deploy[].run":     "a hook is a backup or a run",
-	"apps.<name>.hooks.post_deploy[].backup": "a hook is a backup or a run",
-	"apps.<name>.hooks.post_deploy[].run":    "a hook is a backup or a run",
-	"probes.<name>.http":                     "a probe has one of http, tcp and service",
-	"probes.<name>.tcp":                      "a probe has one of http, tcp and service",
-	"probes.<name>.service":                  "a probe has one of http, tcp and service",
-	"destinations":                           "backups and state_backup name a destination",
-	"backups":                                "hooks name a backup",
-	"backups.<name>.volume":                  "a backup has one of volume and command",
-	"backups.<name>.command":                 "a backup has one of volume and command",
+	"apps.<name>.roles.<role>.health.test":              "health has one of test and uptime",
+	"apps.<name>.roles.<role>.health.uptime":            "health has one of test and uptime",
+	"apps.<name>.hooks.pre_deploy[].backup":             "a hook is a backup or a run",
+	"apps.<name>.hooks.pre_deploy[].run":                "a hook is a backup or a run",
+	"apps.<name>.hooks.post_deploy[].backup":            "a hook is a backup or a run",
+	"apps.<name>.hooks.post_deploy[].run":               "a hook is a backup or a run",
+	"probes.<name>.http":                                "a probe has one of http, tcp and service",
+	"probes.<name>.tcp":                                 "a probe has one of http, tcp and service",
+	"probes.<name>.service":                             "a probe has one of http, tcp and service",
+	"destinations":                                      "backups and state_backup name a destination",
+	"backups":                                           "hooks name a backup",
+	"backups.<name>.volume":                             "a backup has one of volume and command",
+	"backups.<name>.command":                            "a backup has one of volume and command",
+	"apps.<name>.placement.server":                      "a placement has one of server and labels",
+	"apps.<name>.placement.labels":                      "a placement has one of server and labels",
+	"apps.<name>.placement.labels.<label>":              "the full manifest's labels have one label, and empty labels are no labels",
+	"apps.<name>.roles.<role>.placement.server":         "a placement has one of server and labels",
+	"apps.<name>.roles.<role>.placement.labels":         "a placement has one of server and labels",
+	"apps.<name>.roles.<role>.placement.labels.<label>": "the full manifest's labels have one label, and empty labels are no labels",
+	"ingress.cloudflare.placement.server":               "a placement has one of server and labels",
 }
 
 // companions are keys that must go with another to leave a valid manifest: what refers to the key being removed.
@@ -463,6 +505,7 @@ var companions = map[string][]string{
 	"apps.<name>.roles.<role>.port": {"apps.<name>.roles.<role>.hostnames", "apps.<name>.roles.<role>.readiness"},
 	"apps.<name>.env":               {"secrets"},
 	"apps.<name>.env.secret":        {"secrets"},
+	"servers":                       {"apps.<name>.placement", "apps.<name>.roles.<role>.placement", "ingress.cloudflare.placement"},
 }
 
 // TestRequiredKeysAgreeWithValidate removes each key from the full manifest. A manifest without a required key is refused,

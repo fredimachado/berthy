@@ -40,7 +40,7 @@ type Cluster struct {
 
 // OpenCluster opens and claims the server state of a validated file.
 func OpenCluster(sh Shared, f File) (*Cluster, error) {
-	hostname, err := os.Hostname()
+	hostname, err := f.ServerName()
 	if err != nil {
 		return nil, startupError{public: "cannot read server hostname", cause: err}
 	}

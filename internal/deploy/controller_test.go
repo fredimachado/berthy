@@ -78,6 +78,11 @@ type positiveEngine struct {
 func (e *positiveEngine) InspectNetwork(_ context.Context, name string) (engine.Network, error) {
 	return engine.Network{ID: "net", Name: name, Driver: "overlay", Scope: "swarm", Attachable: true}, nil
 }
+
+// LocalNetwork answers as InspectNetwork: a test cluster of one server, whose daemon knows each network the Cluster does.
+func (e *positiveEngine) LocalNetwork(ctx context.Context, name string) (engine.Network, error) {
+	return e.InspectNetwork(ctx, name)
+}
 func (e *positiveEngine) ResolveImage(context.Context, string, *engine.RegistryAuth) (string, error) {
 	return "", errors.New("unexpected resolution")
 }
@@ -562,7 +567,7 @@ func TestAdoptionPlansExistingHealthyPinnedService(t *testing.T) {
 	digest := "docker.io/example/web@sha256:" + strings.Repeat("a", 64)
 	one := 1
 	role := manifest.Role{Service: "existing", Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}
-	spec, err := serviceSpec("test", "proj", "web", "web", (&manifest.Manifest{Project: "proj"}).ServiceName("test", "web", "web"), "prior", "net", digest, func(v string) string { return (&manifest.Manifest{Project: "proj"}).VolumeName("test", v) }, nil, role, "start-first", "1s", nil, "")
+	spec, err := serviceSpec("test", "proj", "web", "web", (&manifest.Manifest{Project: "proj"}).ServiceName("test", "web", "web"), "prior", "net", digest, func(v string) string { return (&manifest.Manifest{Project: "proj"}).VolumeName("test", v) }, nil, role, manifest.Anywhere{}, "start-first", "1s", nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -649,7 +654,7 @@ func TestAdoptionPersistsBindingWithoutServiceWrite(t *testing.T) {
 	digest := "docker.io/example/web@sha256:" + strings.Repeat("a", 64)
 	one := 1
 	role := manifest.Role{Service: "existing", Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}
-	spec, err := serviceSpec("test", "proj", "web", "web", (&manifest.Manifest{Project: "proj"}).ServiceName("test", "web", "web"), "prior", "net", digest, func(v string) string { return (&manifest.Manifest{Project: "proj"}).VolumeName("test", v) }, nil, role, "start-first", "1s", nil, "")
+	spec, err := serviceSpec("test", "proj", "web", "web", (&manifest.Manifest{Project: "proj"}).ServiceName("test", "web", "web"), "prior", "net", digest, func(v string) string { return (&manifest.Manifest{Project: "proj"}).VolumeName("test", v) }, nil, role, manifest.Anywhere{}, "start-first", "1s", nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -699,7 +704,7 @@ func TestDeployUpdatesUnlabeledAdoptedService(t *testing.T) {
 	digest := "docker.io/example/web@sha256:" + strings.Repeat("a", 64)
 	one := 1
 	role := manifest.Role{Service: "existing", Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}
-	spec, err := serviceSpec("test", "proj", "web", "web", (&manifest.Manifest{Project: "proj"}).ServiceName("test", "web", "web"), "prior", "net", digest, func(v string) string { return (&manifest.Manifest{Project: "proj"}).VolumeName("test", v) }, nil, role, "start-first", "1s", nil, "")
+	spec, err := serviceSpec("test", "proj", "web", "web", (&manifest.Manifest{Project: "proj"}).ServiceName("test", "web", "web"), "prior", "net", digest, func(v string) string { return (&manifest.Manifest{Project: "proj"}).VolumeName("test", v) }, nil, role, manifest.Anywhere{}, "start-first", "1s", nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1184,7 +1189,7 @@ func TestAdoptedServiceWithDockerStoredEmptySettingsIsAdoptedAndUpdated(t *testi
 	digest := "docker.io/example/web@sha256:" + strings.Repeat("a", 64)
 	one := 1
 	role := manifest.Role{Service: "existing", Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}}
-	spec, err := serviceSpec("test", "proj", "web", "web", (&manifest.Manifest{Project: "proj"}).ServiceName("test", "web", "web"), "prior", "net", digest, func(v string) string { return (&manifest.Manifest{Project: "proj"}).VolumeName("test", v) }, nil, role, "start-first", "1s", nil, "")
+	spec, err := serviceSpec("test", "proj", "web", "web", (&manifest.Manifest{Project: "proj"}).ServiceName("test", "web", "web"), "prior", "net", digest, func(v string) string { return (&manifest.Manifest{Project: "proj"}).VolumeName("test", v) }, nil, role, manifest.Anywhere{}, "start-first", "1s", nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1417,7 +1422,7 @@ func TestAdoptionRefusesAnExistingUnscopedVolume(t *testing.T) {
 	digest := "docker.io/example/web@sha256:" + strings.Repeat("a", 64)
 	one := 1
 	role := manifest.Role{Service: "existing", Replicas: &one, Health: &manifest.Health{Test: []string{"CMD", "true"}}, Volumes: []string{"data:/data"}}
-	spec, err := serviceSpec("test", "proj", "web", "web", "existing", "prior", "net", digest, func(v string) string { return v }, nil, role, "start-first", "1s", nil, "")
+	spec, err := serviceSpec("test", "proj", "web", "web", "existing", "prior", "net", digest, func(v string) string { return v }, nil, role, manifest.Anywhere{}, "start-first", "1s", nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1431,7 +1436,7 @@ func TestAdoptionRefusesAnExistingUnscopedVolume(t *testing.T) {
 	if !PublicMessage(err.Error()) {
 		t.Fatalf("refusal is not public: %v", err)
 	}
-	spec, err = serviceSpec("test", "proj", "web", "web", "existing", "prior", "net", digest, func(v string) string { return req.Manifest.VolumeName("test", v) }, nil, role, "start-first", "1s", nil, "")
+	spec, err = serviceSpec("test", "proj", "web", "web", "existing", "prior", "net", digest, func(v string) string { return req.Manifest.VolumeName("test", v) }, nil, role, manifest.Anywhere{}, "start-first", "1s", nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

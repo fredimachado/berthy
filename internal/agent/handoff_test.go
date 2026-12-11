@@ -216,7 +216,7 @@ func (pinnedWebDocker) InspectImage(_ context.Context, ref string) (engine.Image
 type configOnlyCompose struct{}
 
 func (configOnlyCompose) Run(_ context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
-	if r.Args[0] == "config" {
+	if r.Args()[0] == "config" {
 		return []byte(`{"services":{"web":{"image":"ghcr.io/acme/web:1"}}}`), nil, nil
 	}
 	return nil, nil, errors.New("compose exited with status 1")
@@ -325,6 +325,13 @@ func TestWorkersRestartAfterResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	recordAppRelease(t, r.deployment.Store, "r1", "api", monitoredManifest(""))
+	// A move asks the Cluster how many servers it has. The runtime's engine has no daemon, so the Cluster lists one node,
+	// which the agent's server alone answers for.
+	agentHost, err := r.deployment.Hosts.Host(t.Context(), r.deployment.Hosts.AgentServer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.deployment.Engine, r.deployment.Hosts = listedNodes{Engine: r.deployment.Engine, n: 1}, hostOf(agentHost)
 	// Each scheduler reads the manifest on every tick while it runs. The volume scheduler reads it again a second later when
 	// nothing is deployed; the state scheduler reads it once a minute, so its clock moves a minute on every tick.
 	looked := make(chan string, 64)
@@ -733,7 +740,8 @@ func TestParkedBootCleansUpTheLastProcess(t *testing.T) {
 	docker.inventory = []engine.InventoryContainer{
 		{ID: "left-archive", State: "running", Labels: map[string]string{"kedgr.project": "demo", "kedgr.environment": "lab", "kedgr.helper": "archive"}},
 	}
-	r.backups.Runner.Archiver.Engine = docker
+	r.backups.agent.Engine = docker
+	useServers(r.deployment, map[string]*fakeArchiveEngine{"a": docker}, nil)
 	if err := r.Start(context.Background()); err != nil {
 		r.Close()
 		t.Fatal(err)
@@ -866,7 +874,7 @@ type countingCompose struct {
 func (c *countingCompose) Run(_ context.Context, r engine.ComposeRun) ([]byte, []byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.runs = append(c.runs, r.Args[0])
+	c.runs = append(c.runs, r.Args()[0])
 	return nil, nil, errors.New("compose exited with status 1")
 }
 

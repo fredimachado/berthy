@@ -74,7 +74,7 @@ func TestComposeRunArgumentsAndMinimalEnvironment(t *testing.T) {
 	t.Setenv("KEDGR_TEST_LEAK", "must-not-pass")
 	dir := t.TempDir()
 	auth := filepath.Join(dir, "auth")
-	out, _, err := helperCompose().Run(context.Background(), ComposeRun{Project: "shop-db", Dir: dir, Args: []string{"config", "--format", "json"}, DockerConfig: auth})
+	out, _, err := helperCompose().Run(context.Background(), ComposeRun{Project: "shop-db", Dir: dir, Command: rawCommand{"config", "--format", "json"}, DockerConfig: auth})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestComposeRunArgumentsAndMinimalEnvironment(t *testing.T) {
 }
 
 func TestComposeRunOmitsDockerConfigWhenNotGiven(t *testing.T) {
-	out, _, err := helperCompose().Run(context.Background(), ComposeRun{Project: "shop-db", Dir: t.TempDir(), Args: []string{"restart"}})
+	out, _, err := helperCompose().Run(context.Background(), ComposeRun{Project: "shop-db", Dir: t.TempDir(), Command: rawCommand{"restart"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestComposeRunOmitsDockerConfigWhenNotGiven(t *testing.T) {
 }
 
 func TestComposeRunErrorNeverCarriesOutput(t *testing.T) {
-	_, stderr, err := helperCompose().Run(context.Background(), ComposeRun{Project: "shop-db", Dir: t.TempDir(), Args: []string{"fail"}})
+	_, stderr, err := helperCompose().Run(context.Background(), ComposeRun{Project: "shop-db", Dir: t.TempDir(), Command: rawCommand{"fail"}})
 	if err == nil || err.Error() != "compose exited with status 3" {
 		t.Fatalf("error %v", err)
 	}
@@ -144,7 +144,7 @@ func TestComposeRunKeepsFinalStderrOnFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, stderr, err := helperCompose().Run(context.Background(), ComposeRun{
-				Project: "shop-db", Dir: t.TempDir(), Args: []string{"fail-with-stderr", strconv.Itoa(tc.size)},
+				Project: "shop-db", Dir: t.TempDir(), Command: rawCommand{"fail-with-stderr", strconv.Itoa(tc.size)},
 			})
 			if err == nil || err.Error() != "compose exited with status 3" {
 				t.Fatalf("error %v", err)
@@ -173,7 +173,7 @@ func TestBoundedBufferConsumesWriteAcrossLimit(t *testing.T) {
 }
 
 func TestComposeRunCapsEachStream(t *testing.T) {
-	out, _, err := helperCompose().Run(context.Background(), ComposeRun{Project: "shop-db", Dir: t.TempDir(), Args: []string{"flood"}})
+	out, _, err := helperCompose().Run(context.Background(), ComposeRun{Project: "shop-db", Dir: t.TempDir(), Command: rawCommand{"flood"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestComposeRunCapsEachStream(t *testing.T) {
 func TestComposeRunPassesExtraFilesAfterTheComposeFile(t *testing.T) {
 	dir := t.TempDir()
 	extra := filepath.Join(t.TempDir(), "refs.yaml")
-	out, _, err := helperCompose().Run(context.Background(), ComposeRun{Project: "shop-db", Dir: dir, Files: []string{extra}, Args: []string{"config", "--hash", "web"}})
+	out, _, err := helperCompose().Run(context.Background(), ComposeRun{Project: "shop-db", Dir: dir, Files: []string{extra}, Command: rawCommand{"config", "--hash", "web"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestComposeRunPassesExtraFilesAfterTheComposeFile(t *testing.T) {
 		t.Fatalf("args %q", got.Args)
 	}
 	// A command without files cannot take extra ones.
-	if _, _, err = helperCompose().Run(context.Background(), ComposeRun{Project: "shop-db", Dir: dir, NoFiles: true, Files: []string{extra}, Args: []string{"down"}}); err == nil {
+	if _, _, err = helperCompose().Run(context.Background(), ComposeRun{Project: "shop-db", Dir: dir, NoFiles: true, Files: []string{extra}, Command: rawCommand{"down"}}); err == nil {
 		t.Fatal("extra files accepted with NoFiles")
 	}
 }
@@ -228,10 +228,10 @@ func TestComposeRunRejectsInvalidCommands(t *testing.T) {
 		c    Compose
 		r    ComposeRun
 	}{
-		{"no command", Compose{Host: "unix:///x"}, ComposeRun{Project: "shop-db", Dir: dir, Args: []string{"up"}}},
-		{"no host", Compose{Command: []string{"docker", "compose"}}, ComposeRun{Project: "shop-db", Dir: dir, Args: []string{"up"}}},
-		{"bad project", Compose{Command: []string{"docker", "compose"}, Host: "unix:///x"}, ComposeRun{Project: "Shop DB", Dir: dir, Args: []string{"up"}}},
-		{"no directory", Compose{Command: []string{"docker", "compose"}, Host: "unix:///x"}, ComposeRun{Project: "shop-db", Args: []string{"up"}}},
+		{"no command", Compose{Host: "unix:///x"}, ComposeRun{Project: "shop-db", Dir: dir, Command: rawCommand{"up"}}},
+		{"no host", Compose{Command: []string{"docker", "compose"}}, ComposeRun{Project: "shop-db", Dir: dir, Command: rawCommand{"up"}}},
+		{"bad project", Compose{Command: []string{"docker", "compose"}, Host: "unix:///x"}, ComposeRun{Project: "Shop DB", Dir: dir, Command: rawCommand{"up"}}},
+		{"no directory", Compose{Command: []string{"docker", "compose"}, Host: "unix:///x"}, ComposeRun{Project: "shop-db", Command: rawCommand{"up"}}},
 		{"no arguments", Compose{Command: []string{"docker", "compose"}, Host: "unix:///x"}, ComposeRun{Project: "shop-db", Dir: dir}},
 	} {
 		if _, _, err := tc.c.Run(context.Background(), tc.r); err == nil {
@@ -351,7 +351,7 @@ func TestNodeIDIsThisNodesSwarmID(t *testing.T) {
 
 func TestComposeRunWithoutFilesNamesOnlyTheProject(t *testing.T) {
 	dir := t.TempDir()
-	out, _, err := helperCompose().Run(context.Background(), ComposeRun{Project: "shop-db", Dir: dir, NoFiles: true, Args: []string{"down", "--remove-orphans"}})
+	out, _, err := helperCompose().Run(context.Background(), ComposeRun{Project: "shop-db", Dir: dir, NoFiles: true, Command: ComposeDown{}})
 	if err != nil {
 		t.Fatal(err)
 	}

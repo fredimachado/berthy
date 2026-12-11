@@ -24,6 +24,7 @@ import (
 
 	"kedgr/internal/api"
 	"kedgr/internal/backupcrypt"
+	"kedgr/internal/engine"
 	"kedgr/internal/jobs"
 	"kedgr/internal/logctx"
 	"kedgr/internal/manifest"
@@ -167,8 +168,11 @@ func lastBytes(s string, n int) string {
 
 // Runner backs up the volumes the manifest names, lists what is in storage and restores it. Its fields are set before use.
 type Runner struct {
-	Store    *state.Store
-	Archiver *Archiver
+	Store *state.Store
+	// ArchiverFor is the Archiver of the server that holds the volume backup b names in m (4d, S35-11). The Runner asks
+	// once per run, a backup's and a restore's alike, and uses its answer for every Docker call of the run. A backup whose
+	// lookup fails with an *engine.ServerError or a Refusal is refused with its text after the backup's name.
+	ArchiverFor func(ctx context.Context, m manifest.Manifest, b manifest.Backup) (*Archiver, error)
 	// Objects builds the client of a destination, with its credentials. It returns ErrCredentials when they are missing.
 	Objects func(ctx context.Context, d manifest.Destination) (objectstore.Store, error)
 	// Jobs runs a backup's `before` job. It is nil when the agent has no scheduler.
@@ -342,6 +346,7 @@ type Pending struct {
 	key          string
 	format       objectFormat
 	seal         *backupcrypt.Key // nil for a plaintext backup; the key of a sealed one is set when the run begins
+	arch         *Archiver        // the volume's server's; nil for a command backup
 }
 
 // ID is the run's ID, which `backup run` and `backup runs` show.
@@ -405,6 +410,7 @@ func (r *Runner) begin(ctx context.Context, m manifest.Manifest, name, trigger s
 		return nil, err
 	}
 	var dockerVolume, claim string
+	var arch *Archiver
 	format := objectFormat{command: len(b.Command) > 0, sealed: b.Encrypt}
 	if format.command {
 		if r.Commands == nil {
@@ -417,7 +423,11 @@ func (r *Runner) begin(ctx context.Context, m manifest.Manifest, name, trigger s
 		case errors.Is(err, ErrNotMounted):
 			return nil, Refusal(fmt.Sprintf("backup %s: volume %s is not mounted by app %s", name, b.Volume, b.App))
 		case err != nil:
-			return nil, Refusal(fmt.Sprintf("backup %s: volume lookup failed", name))
+			// The server's refusal, as a Compose app's volume names are read on its server, or the fixed text.
+			return nil, archiverRefusal(name, err)
+		}
+		if arch, err = r.ArchiverFor(ctx, m, b); err != nil {
+			return nil, archiverRefusal(name, err)
 		}
 		claim = dockerVolume
 	}
@@ -458,7 +468,21 @@ func (r *Runner) begin(ctx context.Context, m manifest.Manifest, name, trigger s
 		return nil, err
 	}
 	run := state.BackupRun{ID: id, Backup: name, App: b.App, Volume: b.Volume, Destination: b.Destination, ObjectKey: key, Trigger: trigger, Scheduled: scheduled, Started: started, Status: "running"}
-	return &Pending{r: r, m: m, run: run, backup: b, store: store, claim: claim, dockerVolume: dockerVolume, dir: dir, key: key, format: format, seal: seal}, nil
+	return &Pending{r: r, m: m, run: run, backup: b, store: store, claim: claim, dockerVolume: dockerVolume, dir: dir, key: key, format: format, seal: seal, arch: arch}, nil
+}
+
+// archiverRefusal is the refusal of backup name when its volume cannot be resolved or the Archiver of its volume's server
+// cannot be had: the server's fixed text, or the lookup's own refusal, after the backup's name; else the volume lookup's.
+func archiverRefusal(name string, err error) error {
+	var server *engine.ServerError
+	var refusal Refusal
+	switch {
+	case errors.As(err, &server):
+		return Refusal("backup " + name + ": " + server.Error())
+	case errors.As(err, &refusal):
+		return Refusal("backup " + name + ": " + string(refusal))
+	}
+	return Refusal(fmt.Sprintf("backup %s: volume lookup failed", name))
 }
 
 func (r *Runner) claim(what string) bool {
@@ -623,7 +647,7 @@ func (p *Pending) transfer(ctx context.Context) (size int64, sum, stage string, 
 	archived := make(chan struct{})
 	go func() {
 		defer close(archived)
-		_, changed, aerr := p.r.Archiver.archive(tctx, p.dockerVolume, dst)
+		_, changed, aerr := p.arch.archive(tctx, p.dockerVolume, dst)
 		changedFiles = changed
 		if aerr != nil {
 			record("archive failed", aerr)
@@ -926,6 +950,7 @@ func (r *Runner) List(ctx context.Context, m manifest.Manifest, name string) ([]
 
 // located is a backup found in storage by its key.
 type located struct {
+	backup  manifest.Backup // the backup whose directory holds the key
 	store   objectstore.Store
 	sidecar Sidecar
 	format  objectFormat
@@ -942,7 +967,11 @@ func (r *Runner) Check(ctx context.Context, m manifest.Manifest, key, into strin
 	if loc.format.command {
 		return Sidecar{}, ErrCommandBackup
 	}
-	if err = r.checkTarget(ctx, into); err != nil {
+	arch, err := r.ArchiverFor(ctx, m, loc.backup)
+	if err != nil {
+		return Sidecar{}, err
+	}
+	if err = checkTarget(ctx, arch, into); err != nil {
 		return Sidecar{}, err
 	}
 	return loc.sidecar, nil
@@ -961,11 +990,12 @@ func (r *Runner) CheckCommand(ctx context.Context, m manifest.Manifest, key stri
 	return loc.sidecar, nil
 }
 
-func (r *Runner) checkTarget(ctx context.Context, into string) error {
+// checkTarget refuses a restore into a volume whose name is not a Docker volume name, or which exists on arch's server.
+func checkTarget(ctx context.Context, arch *Archiver, into string) error {
 	if !volumeName.MatchString(into) {
 		return ErrVolumeName
 	}
-	exists, err := r.Archiver.Engine.VolumeExists(ctx, into)
+	exists, err := arch.Engine.VolumeExists(ctx, into)
 	if err != nil {
 		return Refusal("volume lookup failed")
 	}
@@ -1011,7 +1041,7 @@ func (r *Runner) locate(ctx context.Context, m manifest.Manifest, key string) (l
 			// The archive is not the kind of object its sidecar describes.
 			return located{}, ErrNotFound
 		}
-		loc := located{store: store, sidecar: sc, format: format}
+		loc := located{backup: b, store: store, sidecar: sc, format: format}
 		if format.sealed {
 			// The key is resolved here, so a check refuses a backup whose key the state does not hold without reading it.
 			secret, err := r.Store.BackupKey(ctx, sc.KeyID)
@@ -1098,7 +1128,12 @@ func (r *Runner) Restore(ctx context.Context, m manifest.Manifest, key, intoVolu
 	if loc.format.command {
 		return ErrCommandBackup
 	}
-	if err = r.checkTarget(ctx, intoVolume); err != nil {
+	// The new volume is made on the server of the backed-up volume, as the archive was read there.
+	arch, err := r.ArchiverFor(ctx, m, loc.backup)
+	if err != nil {
+		return err
+	}
+	if err = checkTarget(ctx, arch, intoVolume); err != nil {
 		return err
 	}
 	body, _, err := loc.store.Get(ctx, key)
@@ -1122,7 +1157,7 @@ func (r *Runner) Restore(ctx context.Context, m manifest.Manifest, key, intoVolu
 	labels["kedgr.restored-from"], labels[RestoreOperationLabel] = key, operationID
 	// A sealed archive reaches the helper only chunk by authenticated chunk; one that does not open fails the copy, and the new
 	// volume is removed.
-	return r.Archiver.Restore(ctx, intoVolume, r.plaintext(io.TeeReader(body, counted), loc, key), labels, verify)
+	return arch.Restore(ctx, intoVolume, r.plaintext(io.TeeReader(body, counted), loc, key), labels, verify)
 }
 
 // RestoreCommand streams the command backup with this key, decompressed, into the input of a command, which job names. It

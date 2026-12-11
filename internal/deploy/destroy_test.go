@@ -228,7 +228,7 @@ func newDestroyFixtureWithStore(t *testing.T, adoptRecord bool, s *state.Store) 
 		t.Fatal(err)
 	}
 	for _, x := range []state.AcquiredImage{{Ref: acquiredRef, ID: "id-acquired"}, {Ref: heldRef, ID: "id-held"}} {
-		if err = f.store.RecordImageAcquired(ctx, x.Ref, x.ID); err != nil {
+		if err = f.store.RecordImageAcquired(ctx, fallbackNodeID, x.Ref, x.ID); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -371,7 +371,7 @@ func TestDestroyRemovesWhatKedgrMadeInOrderAndKeepsTheRest(t *testing.T) {
 	if len(f.docker.removed) != 0 || f.docker.volumes["demo-test_data"] != "" {
 		t.Fatalf("volumes are kept without --volumes: removed %v", f.docker.removed)
 	}
-	if runs := downRuns(f.runner); len(runs) != 1 || !reflect.DeepEqual(runs[0].Args, []string{"down", "--remove-orphans"}) {
+	if runs := downRuns(f.runner); len(runs) != 1 || !reflect.DeepEqual(runs[0].Args(), []string{"down", "--remove-orphans"}) {
 		t.Fatalf("down runs %+v", runs)
 	}
 	// Apps first, then the connector, then containers, then images.
@@ -505,7 +505,7 @@ func TestDestroyDeletesVolumesOnlyWithTheFlag(t *testing.T) {
 	if !reflect.DeepEqual(f.docker.removed, []string{"demo-test_data"}) {
 		t.Fatalf("removed volumes %v", f.docker.removed)
 	}
-	if runs := downRuns(f.runner); len(runs) != 1 || !reflect.DeepEqual(runs[0].Args, []string{"down", "--remove-orphans", "--volumes"}) {
+	if runs := downRuns(f.runner); len(runs) != 1 || !reflect.DeepEqual(runs[0].Args(), []string{"down", "--remove-orphans", "--volumes"}) {
 		t.Fatalf("down runs %+v", runs)
 	}
 }

@@ -73,14 +73,24 @@ func (c *Controller) imageDrift(ctx context.Context, release state.Release, m ma
 	if err != nil {
 		return nil, nil, err
 	}
-	// The release's image is read, never pulled: an image that is not here cannot be what runs.
-	h, err := c.agentHost()
+	// The release's image is read, never pulled, on a server that may run it and holds it: an image that is on no such
+	// server cannot be what runs, and a pinned reference is the same image on each. The roles' servers run what drift
+	// compares.
+	if c.hosts() == nil {
+		return nil, nil, errHostsUnavailable
+	}
+	var img engine.Image
+	err = c.readImage(ctx, releaseWheres(m, app, false), func(h Host) bool {
+		got, err := h.InspectImage(ctx, prepared.Image)
+		img = got
+		// An answer of {} decodes to an image with no ID, which shows nothing held there (r2 F7).
+		return err == nil && got.ID != ""
+	})
+	if errors.Is(err, errImageNotRead) {
+		return nil, nil, errImageNotRead
+	}
 	if err != nil {
 		return nil, nil, err
-	}
-	img, err := h.InspectImage(ctx, prepared.Image)
-	if err != nil {
-		return nil, nil, errors.New("release image unavailable")
 	}
 	roles := make([]string, 0, len(m.Apps[app].Roles))
 	for role := range m.Apps[app].Roles {

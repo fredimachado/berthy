@@ -136,7 +136,11 @@ func remoteEngine(t *testing.T, asked *pathLog, docker http.Handler) *engine.Eng
 		return func(ctx context.Context) (net.Conn, error) { return (&net.Dialer{}).DialContext(ctx, "tcp", address) }
 	}
 	f := node.File{Listen: "127.0.0.1:7711", TokenDigest: nodeproto.TokenDigest(token)}
-	srv := httptest.NewServer(asked.record(node.Handler(f, allow, dial(dockerSrv.Listener.Addr().String()), statsHost{}, engine.Compose{}, t.TempDir())))
+	handler, err := node.Handler(f, allow, dial(dockerSrv.Listener.Addr().String()), statsHost{}, engine.Compose{}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(asked.record(handler))
 	t.Cleanup(srv.Close)
 	hs, err := engine.HostsOf("box", map[string]engine.Host{"box": emptyDaemon{nodeDaemon{node: "n1"}}})
 	if err != nil {

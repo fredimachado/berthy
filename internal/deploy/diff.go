@@ -50,6 +50,7 @@ func ReleaseDiff(app string, prev, next *ReleaseSide) Diff {
 	d.image(pa, na, prev, next)
 	d.app(pa, na)
 	d.roles(pa, na)
+	d.placement(app, pm, nm)
 	d.deploy(pa.Deploy, na.Deploy)
 	d.env(pa.Env, na.Env)
 	d.hooks("pre_deploy", pa.Hooks.PreDeploy, na.Hooks.PreDeploy)
@@ -128,6 +129,7 @@ func releaseSide(r state.Release) (*ReleaseSide, error) {
 	if json.Unmarshal(r.Manifest, &m) != nil {
 		return nil, Refusal("saved release invalid")
 	}
+	m.Connector = r.App == manifest.ConnectorAppName
 	return &ReleaseSide{Manifest: m, Image: r.Digest, Tag: r.Tag}, nil
 }
 
@@ -229,6 +231,46 @@ func (d *differ) roles(pa, na manifest.App) {
 			d.role(name, p, na.Roles[name])
 		}
 	}
+}
+
+// placement notes a Compose app's placement, and the effective placement of each role both releases have: the role's
+// own, else the app's. An app placement is noted on each role it moves.
+func (d *differ) placement(app string, pm, nm manifest.Manifest) {
+	pa, na := pm.Apps[app], nm.Apps[app]
+	if pa.Kind == "compose" || na.Kind == "compose" {
+		d.setting("app", "placement", whereText(pm.RoleWhere(app, "")), whereText(nm.RoleWhere(app, "")), "")
+		return
+	}
+	for _, name := range slices.Sorted(maps.Keys(na.Roles)) {
+		if _, ok := pa.Roles[name]; ok {
+			d.setting(name, "placement", whereText(pm.RoleWhere(app, name)), whereText(nm.RoleWhere(app, name)), "", "roles", name, "placement")
+		}
+	}
+}
+
+// whereText is how a diff shows a placement: anywhere, server NAME, or labels KEY=VALUE in key order.
+func whereText(w manifest.Where) string {
+	switch w := w.(type) {
+	case manifest.OnServer:
+		return "server " + w.Server
+	case manifest.OnLabels:
+		var pairs []string
+		for _, p := range w.Labels.Pairs() {
+			pairs = append(pairs, p.Key+"="+p.Value)
+		}
+		return "labels " + strings.Join(pairs, ", ")
+	case manifest.EveryServer:
+		pairs := w.Labels.Pairs()
+		if len(pairs) == 0 {
+			return "every server"
+		}
+		out := make([]string, 0, len(pairs))
+		for _, p := range pairs {
+			out = append(out, p.Key+"="+p.Value)
+		}
+		return "every server " + strings.Join(out, ", ")
+	}
+	return "anywhere"
 }
 
 func (d *differ) role(name string, p, n manifest.Role) {

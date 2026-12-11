@@ -522,7 +522,7 @@ func (rt *routeRuntime) handleDoctor(call routeCall) {
 		checks = append(checks, driftDoctorChecks(r.Context(), deployment)...)
 		if m, mErr := runningManifest(r.Context(), deployment.Store); mErr == nil {
 			logCtx, cancelLog := context.WithTimeout(r.Context(), doctorLogTimeout)
-			if check, ok := composeLogCheck(logCtx, deployment, e, m); ok {
+			if check, ok := composeLogCheck(logCtx, deployment, m); ok {
 				checks = append(checks, check)
 			}
 			cancelLog()

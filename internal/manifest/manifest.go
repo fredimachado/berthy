@@ -73,8 +73,11 @@ type Manifest struct {
 }
 
 type Server struct {
-	SSH     string `json:"ssh" yaml:"ssh"`
-	Address string `json:"address,omitempty" yaml:"address,omitempty"` // optional: the server's private or VPN IP
+	SSH     string            `json:"ssh,omitempty" yaml:"ssh,omitempty"`
+	Address string            `json:"address,omitempty" yaml:"address,omitempty"` // optional with one server, required with several: the server's private or VPN IP
+	Agent   bool              `json:"agent,omitempty" yaml:"agent,omitempty"`
+	Manager bool              `json:"manager,omitempty" yaml:"manager,omitempty"`
+	Labels  map[string]string `json:"labels,omitempty" yaml:"labels,omitempty"`
 }
 
 type Ingress struct {
@@ -87,6 +90,8 @@ type Cloudflare struct {
 	Replicas       *int   `json:"replicas,omitempty" yaml:"replicas,omitempty"`
 	Tunnel         string `json:"tunnel,omitempty" yaml:"tunnel,omitempty"`
 	DNS            *bool  `json:"dns,omitempty" yaml:"dns,omitempty"`
+
+	Placement *ConnectorPlacement `json:"placement,omitempty" yaml:"placement,omitempty"`
 }
 type Registry struct {
 	Username       string `json:"username" yaml:"username"`
@@ -98,6 +103,7 @@ type App struct {
 	File        string          `json:"file,omitempty" yaml:"file,omitempty"`
 	ProjectName string          `json:"project_name,omitempty" yaml:"project_name,omitempty"`
 	Stateful    bool            `json:"stateful,omitempty" yaml:"stateful,omitempty"`
+	Placement   *Placement      `json:"placement,omitempty" yaml:"placement,omitempty"`
 	Roles       map[string]Role `json:"roles,omitempty" yaml:"roles,omitempty"`
 	Env         Env             `json:"env,omitempty" yaml:"env,omitempty"`
 	Deploy      Deploy          `json:"deploy,omitempty" yaml:"deploy,omitempty"`
@@ -120,6 +126,7 @@ type Role struct {
 	Hostnames  []string   `json:"hostnames,omitempty" yaml:"hostnames,omitempty"`
 	Logging    *Logging   `json:"logging,omitempty" yaml:"logging,omitempty"`
 	Readiness  *Readiness `json:"readiness,omitempty" yaml:"readiness,omitempty"`
+	Placement  *Placement `json:"placement,omitempty" yaml:"placement,omitempty"`
 }
 
 // Readiness is a role's opt-in HTTP readiness on the shared network, checked before a deploy records its release.
@@ -466,6 +473,9 @@ var logOptionKey = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 // ValidNetwork reports whether name is a valid network name, by the rule the manifest applies to its network.
 func ValidNetwork(name string) bool { return identifier.MatchString(name) }
 
+// ValidServerName reports whether name satisfies the grammar of a key of the manifest's servers.
+func ValidServerName(name string) bool { return identifier.MatchString(name) }
+
 // ValidAppName reports whether name satisfies the manifest's app name grammar.
 func ValidAppName(name string) bool { return identifier.MatchString(name) }
 
@@ -804,16 +814,18 @@ func LoadDetailed(dir, env string) (*Loaded, error) {
 
 // DecodeJSON decodes and validates a manifest sent to the agent. It never sets the connector flag.
 func DecodeJSON(data []byte) (*Manifest, error) {
-	return decodeManifest(data, false)
+	return decodeManifest(data, false, true)
 }
 
 // DecodeRelease decodes and validates a manifest that Kedgr stored with a release. connector is true only for the
-// connector's own release, the one manifest that may carry the tunnel token.
+// connector's own release, the one manifest that may carry the tunnel token. The rules that keep data on one server are
+// not applied: a release stored before them stays readable.
 func DecodeRelease(data []byte, connector bool) (*Manifest, error) {
-	return decodeManifest(data, connector)
+	return decodeManifest(data, connector, false)
 }
 
-func decodeManifest(data []byte, connector bool) (*Manifest, error) {
+// decodeManifest decodes and validates data. submitted is false for a stored release; see check.
+func decodeManifest(data []byte, connector, submitted bool) (*Manifest, error) {
 	if !json.Valid(data) {
 		return nil, fmt.Errorf("invalid JSON manifest")
 	}
@@ -843,7 +855,7 @@ func decodeManifest(data []byte, connector bool) (*Manifest, error) {
 	// leaves the manifest unreliable, so it is not.
 	problems := found
 	if len(w.wrong) == 0 {
-		problems = append(problems, m.Check()...)
+		problems = append(problems, m.check(submitted)...)
 	}
 	if len(problems) > 0 {
 		return nil, problems

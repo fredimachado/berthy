@@ -134,8 +134,11 @@ func finalFixture(t *testing.T, fault string, roles int) (*Controller, *state.St
 	f := &finalCheckEngine{budgetEngine: &budgetEngine{boundFake: &boundFake{}}, store: s, fault: fault, roles: roles, oneOff: newDiagFake()}
 	c := &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "test", rolloutHold: zeroTestRolloutHold()}
 	t.Cleanup(func() {
-		if err := c.Drain(context.Background()); err != nil {
-			t.Error(err)
+		// A failure-only watchdog (F9): a worker that never ends fails the test instead of hanging the package.
+		waitCtx, cancel := context.WithTimeout(context.Background(), testWait)
+		defer cancel()
+		if err := c.Drain(waitCtx); err != nil {
+			t.Errorf("an operation is still running at the end of the test: %v", err)
 		}
 	})
 	return c, s, f
@@ -148,8 +151,11 @@ func finalDeploy(t *testing.T, c *Controller, s *state.Store, request, digit str
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Drain(ctx); err != nil {
-		t.Fatal(err)
+	// The operation's end establishes success; the watchdog only fails a worker that never ends (F9).
+	waitCtx, cancel := context.WithTimeout(ctx, testWait)
+	defer cancel()
+	if err := c.Drain(waitCtx); err != nil {
+		t.Fatalf("the deploy did not end: %v", err)
 	}
 	op, err = s.Operation(ctx, op.ID)
 	if err != nil {

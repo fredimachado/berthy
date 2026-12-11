@@ -315,7 +315,7 @@ func TestSchemaRevertToAnImageReleaseOfADesignatedAppPullsNothing(t *testing.T) 
 	if n := f.pulls.Load(); n != 0 {
 		t.Fatalf("the refused revert pulled %d images", n)
 	}
-	if acquired, err := s.AcquiredImages(ctx); err != nil || len(acquired) != 0 {
+	if acquired, err := s.AcquiredImages(ctx, fallbackNodeID); err != nil || len(acquired) != 0 {
 		t.Fatalf("the refused revert recorded acquired images %+v: %v", acquired, err)
 	}
 }

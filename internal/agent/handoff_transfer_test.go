@@ -262,6 +262,39 @@ func (e transferEngine) RemoveVolume(ctx context.Context, name string) error {
 	return e.docker.RemoveVolume(ctx, name)
 }
 
+// The helper's containers and new volumes are the fake's too, so the move's Archiver on this Host runs there.
+func (e transferEngine) CreateContainer(ctx context.Context, name string, spec json.RawMessage) (string, error) {
+	return e.docker.CreateContainer(ctx, name, spec)
+}
+
+func (e transferEngine) Attach(ctx context.Context, id string, stdin bool) (io.ReadCloser, io.WriteCloser, *engine.BoundedBuffer, error) {
+	return e.docker.Attach(ctx, id, stdin)
+}
+
+func (e transferEngine) StartContainer(ctx context.Context, id string) error {
+	return e.docker.StartContainer(ctx, id)
+}
+
+func (e transferEngine) WaitContainer(ctx context.Context, id string) (int, error) {
+	return e.docker.WaitContainer(ctx, id)
+}
+
+func (e transferEngine) RemoveContainer(ctx context.Context, id string) error {
+	return e.docker.RemoveContainer(ctx, id)
+}
+
+func (e transferEngine) InventoryContainers(ctx context.Context) ([]engine.InventoryContainer, error) {
+	return e.docker.InventoryContainers(ctx)
+}
+
+func (e transferEngine) VolumeExists(ctx context.Context, name string) (bool, error) {
+	return e.docker.VolumeExists(ctx, name)
+}
+
+func (e transferEngine) CreateVolume(ctx context.Context, name string, labels map[string]string) error {
+	return e.docker.CreateVolume(ctx, name, labels)
+}
+
 // The volume every transfer fixture records for its move.
 const (
 	movedVolume  = "demo-lab_data"
@@ -632,5 +665,25 @@ func TestHandoffArchiveClearsItsWriteDeadline(t *testing.T) {
 	})
 	if got := f.exports(); len(got) != 1 {
 		t.Fatalf("exports %+v, want the complete archive's", got)
+	}
+}
+
+// The move's archive runs on the Host SoleHost returned: the volume is read there even when the agent's own Archiver, the
+// template every server's Archiver copies, has another Docker, which runs no helper (4d review F8).
+func TestHandoffArchiveRunsOnTheCheckedHost(t *testing.T) {
+	f := newTransferFixture(t, state.HandoffSource)
+	elsewhere := newHandoffDocker()
+	arch := &backup.Archiver{Engine: elsewhere, Image: func(context.Context) (string, error) { return "kedgr-helper:test", nil }, Project: "demo", Env: "lab"}
+	f.h = newDeploymentHandler(f.cfg, nil, nil, f.ctrl, nil, nil, newBackups("lab", f.ctrl, arch, nil, nil), newLimits(), nil, nil, nil)
+	resp := f.get("/handoff/volumes/" + movedVolume + "/archive")
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK || len(body) == 0 {
+		t.Fatalf("archive = %d, %d bytes, %v; want the volume's archive", resp.StatusCode, len(body), err)
+	}
+	if n := len(elsewhere.drivers()); n != 0 {
+		t.Fatalf("the template's Docker ran %d helpers", n)
+	}
+	if n := len(f.docker.drivers()); n == 0 {
+		t.Fatal("the checked Host ran no helper")
 	}
 }

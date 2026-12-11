@@ -61,6 +61,10 @@ else
   d logs "$name" >&2
   finish
 fi
+# The containerised agent shares the fixture's Swarm node, so it labels that node with the server agent.json names, as
+# every fixture agent on this daemon does, not with a name of its own.
+expect_eq "the containerised agent keeps the node's server label" "$(jq -r '.server // "unset"' "$RUN/agent.json")" \
+  "$(d node inspect self --format '{{index .Spec.Labels "kedgr.server"}}' 2>&1)"
 
 d stop "$name" >/dev/null || { fail "stop memory agent" "docker stop failed"; finish; }
 write_memory 101 || exit 1

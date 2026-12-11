@@ -9,6 +9,8 @@ import (
 	"kedgr/internal/api"
 	"kedgr/internal/logs"
 	"kedgr/internal/metrics"
+	"kedgr/internal/nodeproto"
+	"maps"
 	"sort"
 	"sync"
 	"time"
@@ -21,10 +23,16 @@ type Cluster interface {
 	CreateService(ctx context.Context, spec json.RawMessage, auth *RegistryAuth) (string, error)
 	UpdateService(ctx context.Context, id string, version uint64, spec json.RawMessage, auth *RegistryAuth) error
 	DeleteService(ctx context.Context, id string) error
+	// ServiceTasks reads a live service through Docker's service filter.
 	ServiceTasks(ctx context.Context, serviceID string) ([]ServiceTask, error)
+	// RemovedServiceTasks streams the unfiltered inventory after deletion, selecting the exact service ID.
+	RemovedServiceTasks(ctx context.Context, serviceID string) ([]ServiceTask, error)
 	InventoryServices(ctx context.Context) ([]InventoryService, error)
 	InspectNetwork(ctx context.Context, name string) (Network, error)
 	Nodes(ctx context.Context) ([]Node, error)
+	// OwnNode and UpdateNode read and label the agent's own node.
+	OwnNode(ctx context.Context) (NodeSnapshot, error)
+	UpdateNode(ctx context.Context, id string, version uint64, spec json.RawMessage) error
 	// SwarmApps is the Swarm part of Apps: each service with its active tasks, as replicas without container details, and
 	// the node ID of each listed task, empty while Swarm has not placed it.
 	SwarmApps(ctx context.Context) (apps []api.App, taskNodes map[string]string, err error)
@@ -88,6 +96,8 @@ type Host interface {
 	VolumeLabels(ctx context.Context, name string) (map[string]string, bool, error)
 	ProjectVolumes(ctx context.Context, project string) ([]string, error)
 	ProjectNetworks(ctx context.Context, project string) ([]string, error)
+	LocalNetwork(ctx context.Context, name string) (Network, error)
+	RunCompose(ctx context.Context, r ComposeRun) (stdout, stderr []byte, err error)
 }
 
 // DaemonInfo is what a daemon's /info says about itself.
@@ -103,8 +113,9 @@ type SwarmInfo struct {
 	ControlAvailable       bool
 }
 
-// DaemonVersion is the API version range a daemon serves.
-type DaemonVersion struct{ APIVersion, MinAPIVersion string }
+// DaemonVersion is the API version range a daemon serves, and the CPU architecture it runs on, in GOARCH's terms
+// ("amd64", "arm64").
+type DaemonVersion struct{ APIVersion, MinAPIVersion, Arch string }
 
 // HostReplicas is what one daemon knows of the replicas Apps lists: its Compose apps (Health "unknown", ExitCode of an exited
 // container), and the container of each Swarm task it runs, from com.docker.swarm.task.id.
@@ -182,6 +193,9 @@ func (hs *Hosts) nodeHost(ctx context.Context, server string, names map[string]s
 	protocol, fault := hs.hello(ctx, nodeID, remote)
 	if fault != 0 {
 		return nil, 0, &ServerError{Server: server, Fault: fault}
+	}
+	if protocol < nodeproto.Protocol {
+		return behindNode{daemon: remote, server: server}, protocol, nil
 	}
 	return remote, protocol, nil
 }
@@ -277,6 +291,32 @@ type resolved struct {
 // Resolver starts the server lookups of one request. A caller makes one per request and drops it with the request.
 func (hs *Hosts) Resolver() *Resolver {
 	return &Resolver{hs: hs, found: map[string]*resolved{}}
+}
+
+// ResolverOver is a Resolver whose one node list is nodes, which the caller read from the cluster: it never lists the nodes
+// itself, so the names it gives and the servers it looks up all come from that one list. Without a node list on hs, only
+// the servers whose Host it holds itself have a name, as in Resolver.
+func (hs *Hosts) ResolverOver(ctx context.Context, nodes []Node) (*Resolver, error) {
+	r := hs.Resolver()
+	r.listed = true
+	if hs.nodes == nil {
+		return r, nil
+	}
+	agentNode, err := hs.agentNodeID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r.names = ServerNames(agentNode, hs.agent, nodes)
+	return r, nil
+}
+
+// Names is ServerNames over the request's one node list, by node ID, which the caller owns; nil without a node list.
+func (r *Resolver) Names(ctx context.Context) (map[string]string, error) {
+	names, err := r.all(ctx)
+	if err != nil || names == nil {
+		return nil, err
+	}
+	return maps.Clone(names), nil
 }
 
 // Host is Hosts.Host for this request: the first lookup of a server decides its answer for the rest of the request.

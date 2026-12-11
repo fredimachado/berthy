@@ -2,7 +2,11 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"regexp"
+	"strconv"
 )
 
 // Node is one Swarm node of the agent's cluster, as the manager lists it.
@@ -34,6 +38,57 @@ func (e *manager) Nodes(ctx context.Context) ([]Node, error) {
 		out = append(out, Node{ID: n.ID, Hostname: n.Description.Hostname, Role: n.Spec.Role, Availability: n.Spec.Availability, State: n.Status.State, Addr: n.Status.Addr, Labels: n.Spec.Labels})
 	}
 	return out, nil
+}
+
+// ErrNodeVersionConflict means Swarm refused a node update whose version is no longer the node's.
+var ErrNodeVersionConflict = errors.New("node update out of sequence")
+
+// NodeSnapshot is a node as the manager stores it: the version an update names, and the spec an update sends back whole.
+type NodeSnapshot struct {
+	ID      string
+	Version uint64
+	Spec    json.RawMessage
+}
+
+// OwnNode reads the node of the manager's own daemon, which is the agent's server.
+func (e *manager) OwnNode(ctx context.Context) (NodeSnapshot, error) {
+	id, err := (&daemon{client: e.client}).NodeID(ctx)
+	if err != nil {
+		return NodeSnapshot{}, err
+	}
+	p, err := pathID(id)
+	if err != nil {
+		return NodeSnapshot{}, err
+	}
+	var x struct {
+		ID      string
+		Version struct{ Index uint64 }
+		Spec    json.RawMessage
+	}
+	if err := e.jsonRequest(ctx, "GET", "/nodes/"+p, nil, nil, &x); err != nil {
+		return NodeSnapshot{}, err
+	}
+	if x.ID != id || !validSpec(x.Spec) {
+		return NodeSnapshot{}, fmt.Errorf("invalid Docker response")
+	}
+	return NodeSnapshot{ID: x.ID, Version: x.Version.Index, Spec: x.Spec}, nil
+}
+
+// UpdateNode replaces the node's spec at version. A version that is no longer the node's is ErrNodeVersionConflict.
+func (e *manager) UpdateNode(ctx context.Context, id string, version uint64, spec json.RawMessage) error {
+	p, err := pathID(id)
+	if err != nil {
+		return err
+	}
+	if !validSpec(spec) {
+		return fmt.Errorf("invalid node spec")
+	}
+	resp, deadline, err := e.sendRequest(ctx, dockerAPI, "POST", "/nodes/"+p+"/update?version="+strconv.FormatUint(version, 10), spec, nil, serviceMutationDeadline)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return updateAnswer(resp, deadline, ErrNodeVersionConflict)
 }
 
 // serverLabel is the node label that names a node's server, and serverLabelValue the names it accepts: manifest

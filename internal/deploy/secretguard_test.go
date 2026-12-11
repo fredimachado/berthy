@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"testing"
 
+	"kedgr/internal/api"
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
 	"kedgr/internal/state"
@@ -229,6 +230,209 @@ func TestGuardChecksBothImageServiceNamesWhenAbsentOrUnavailable(t *testing.T) {
 			}
 			if !reflect.DeepEqual(docker.inspected, want) {
 				t.Fatalf("inspected %v, want %v", docker.inspected, want)
+			}
+		})
+	}
+}
+
+type guardClusterEngine struct {
+	*composeDocker
+	nodes []engine.Node
+}
+
+func (e *guardClusterEngine) Nodes(context.Context) ([]engine.Node, error) { return e.nodes, nil }
+
+type guardClusterHost struct {
+	*composeDocker
+	unlabelled map[string]bool
+}
+
+func (h *guardClusterHost) VolumeExists(ctx context.Context, name string) (bool, error) {
+	if h.unlabelled[name] {
+		return false, &engine.StatusError{Code: 403, NotKedgrs: true}
+	}
+	return h.composeDocker.VolumeExists(ctx, name)
+}
+
+type guardClusterHosts struct {
+	hosts  map[string]Host
+	faults map[string]error
+	byNode map[string]string
+}
+
+func (h *guardClusterHosts) Host(_ context.Context, server string) (Host, error) {
+	if err := h.faults[server]; err != nil {
+		return nil, err
+	}
+	host, ok := h.hosts[server]
+	if !ok {
+		return nil, &engine.UnknownServerError{Server: server}
+	}
+	return host, nil
+}
+func (h *guardClusterHosts) Servers(context.Context) ([]string, error) {
+	return []string{"a", "b"}, nil
+}
+func (h *guardClusterHosts) AgentServer() string { return "a" }
+func (h *guardClusterHosts) ServerOf(_ context.Context, node string) (string, error) {
+	if s, ok := h.byNode[node]; ok {
+		return s, nil
+	}
+	return "", &engine.UnknownServerError{Server: node}
+}
+
+// GuardSecret and DeclaredSecrets follow placement: Compose readers check appHost and image volumes check volumeHost,
+// and an unreachable worker refuses generation rather than treating resources as absent (council L2 / B3 / A2).
+func TestGuardFollowsPlacementForComposeAndImageVolumes(t *testing.T) {
+	nodes := []engine.Node{
+		{ID: "n1", State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": "a"}},
+		{ID: "n2", State: "ready", Availability: "active", Labels: map[string]string{"kedgr.server": "b"}},
+	}
+	servers := map[string]manifest.Server{
+		"a": {SSH: "ops@10.0.0.5", Address: "10.0.0.5", Agent: true},
+		"b": {SSH: "ops@10.0.0.6", Address: "10.0.0.6"},
+	}
+	worker := "b"
+	composeManifest := func() manifest.Manifest {
+		return manifest.Manifest{
+			Project: "shop",
+			Network: "demo",
+			Servers: servers,
+			Secrets: map[string]manifest.DeclaredSecret{"PASS": {Generate: &manifest.GenerateRule{Format: "hex"}}},
+			Apps: map[string]manifest.App{
+				"db": {
+					Kind:      "compose",
+					File:      "compose.yml",
+					Placement: &manifest.Placement{Server: &worker},
+					Env:       manifest.Env{Secret: []manifest.SecretVar{{Var: "PASS", Secret: "PASS"}}},
+				},
+			},
+		}
+	}
+	imageManifest := func() manifest.Manifest {
+		return manifest.Manifest{
+			Project: "shop",
+			Network: "demo",
+			Servers: servers,
+			Secrets: map[string]manifest.DeclaredSecret{"PASS": {Generate: &manifest.GenerateRule{Format: "hex"}}},
+			Apps: map[string]manifest.App{
+				"db": {
+					Kind:  "image",
+					Image: "ghcr.io/acme/db",
+					Env:   manifest.Env{Secret: []manifest.SecretVar{{Var: "PASS", Secret: "PASS"}}},
+					Roles: map[string]manifest.Role{
+						"web": {
+							Volumes:   []string{"pgdata:/var/lib/postgresql/data"},
+							Placement: &manifest.Placement{Server: &worker},
+						},
+					},
+				},
+			},
+		}
+	}
+
+	for _, tc := range []struct {
+		name       string
+		m          manifest.Manifest
+		compose    map[string]string
+		workerHost *guardClusterHost
+		workerErr  error
+		wantApp    string
+		wantVol    string
+		wantRefuse bool
+	}{
+		{
+			name:       "compose project volume only on worker",
+			m:          composeManifest(),
+			compose:    map[string]string{"db": "services:\n  db:\n    image: postgres:16\nvolumes:\n  pgdata: {}\n"},
+			workerHost: &guardClusterHost{composeDocker: &composeDocker{positiveEngine: &positiveEngine{}, projectVolumes: []string{"shop-test-db_pgdata"}}},
+			wantApp:    "db",
+			wantVol:    "shop-test-db_pgdata",
+		},
+		{
+			name:       "compose fixed volume only on worker",
+			m:          composeManifest(),
+			compose:    map[string]string{"db": "volumes: {data: {external: true, name: shared-pg}}"},
+			workerHost: &guardClusterHost{composeDocker: &composeDocker{positiveEngine: &positiveEngine{}, volumes: map[string]bool{"shared-pg": true}}},
+			wantApp:    "db",
+			wantVol:    "shared-pg",
+		},
+		{
+			name:       "compose unlabelled fixed volume only on worker",
+			m:          composeManifest(),
+			compose:    map[string]string{"db": "volumes: {data: {external: true, name: shared-pg}}"},
+			workerHost: &guardClusterHost{composeDocker: newComposeDocker(), unlabelled: map[string]bool{"shared-pg": true}},
+			wantApp:    "db",
+			wantVol:    "shared-pg",
+		},
+		{
+			name:       "compose stopped container only on worker",
+			m:          composeManifest(),
+			compose:    map[string]string{"db": "services:\n  db:\n    image: postgres:16\n"},
+			workerHost: &guardClusterHost{composeDocker: &composeDocker{positiveEngine: &positiveEngine{}, containers: []engine.ComposeContainer{{State: "exited"}}}},
+			wantApp:    "db",
+		},
+		{
+			name:       "image volume only on worker",
+			m:          imageManifest(),
+			workerHost: &guardClusterHost{composeDocker: &composeDocker{positiveEngine: &positiveEngine{}, volumes: map[string]bool{"shop-test_pgdata": true}}},
+			wantApp:    "db",
+			wantVol:    "shop-test_pgdata",
+		},
+		{
+			name:       "image unlabelled volume only on worker",
+			m:          imageManifest(),
+			workerHost: &guardClusterHost{composeDocker: newComposeDocker(), unlabelled: map[string]bool{"shop-test_pgdata": true}},
+			wantApp:    "db",
+			wantVol:    "shop-test_pgdata",
+		},
+		{
+			name:       "unreachable worker refuses compose reader",
+			m:          composeManifest(),
+			compose:    map[string]string{"db": "services:\n  db:\n    image: postgres:16\n"},
+			workerErr:  &engine.ServerError{Server: "b", Fault: engine.ServerUnreachable},
+			wantRefuse: true,
+		},
+		{
+			name:       "unreachable worker refuses image volume reader",
+			m:          imageManifest(),
+			workerErr:  &engine.ServerError{Server: "b", Fault: engine.ServerUnreachable},
+			wantRefuse: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agentDocker := newComposeDocker()
+			eng := &guardClusterEngine{composeDocker: agentDocker, nodes: nodes}
+			hs := &guardClusterHosts{
+				hosts:  map[string]Host{"a": agentDocker},
+				faults: map[string]error{},
+				byNode: map[string]string{"n1": "a", "n2": "b"},
+			}
+			if tc.workerErr != nil {
+				hs.faults["b"] = tc.workerErr
+			} else {
+				hs.hosts["b"] = tc.workerHost
+			}
+			c := &Controller{Store: openStore(t), Engine: eng, Hosts: hs, Environment: "test"}
+			sub := Submitted{Manifest: tc.m, ComposeFiles: tc.compose}
+
+			finding, err := c.GuardSecret(context.Background(), "PASS", &sub)
+			if tc.wantRefuse {
+				var refusal Refusal
+				if !errors.As(err, &refusal) || err.Error() != "the state of app db cannot be established, so nothing is generated" {
+					t.Fatalf("GuardSecret: finding=%+v err=%v, want refusal", finding, err)
+				}
+				if _, derr := c.DeclaredSecrets(context.Background(), sub); !errors.As(derr, &refusal) {
+					t.Fatalf("DeclaredSecrets: err=%v, want refusal", derr)
+				}
+				return
+			}
+			if err != nil || finding == nil || finding.App != tc.wantApp || finding.Volume != tc.wantVol {
+				t.Fatalf("GuardSecret: finding=%+v err=%v, want app=%q vol=%q", finding, err, tc.wantApp, tc.wantVol)
+			}
+			outcomes, derr := c.DeclaredSecrets(context.Background(), sub)
+			if derr != nil || len(outcomes) != 1 || outcomes[0].Outcome != api.DeclaredRefuse || outcomes[0].App != tc.wantApp || outcomes[0].Volume != tc.wantVol {
+				t.Fatalf("DeclaredSecrets: outcomes=%+v err=%v, want refuse app=%q vol=%q", outcomes, derr, tc.wantApp, tc.wantVol)
 			}
 		})
 	}

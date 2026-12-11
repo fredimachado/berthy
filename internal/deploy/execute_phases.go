@@ -76,7 +76,7 @@ func (c *Controller) prepareDeployRoles(ctx context.Context, d *deployRun, req R
 	}
 	d.prepared = prepared
 	req = prepared.Request
-	img, msg, err := c.ensureImage(ctx, prepared)
+	img, msg, err := c.ensureImage(ctx, prepared, releaseWheres(req.Manifest, req.App, !d.rollback))
 	if err != nil {
 		d.outcome.Err = msg
 		return false
@@ -145,10 +145,6 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 		d.outcome.Err = "role preflight failed"
 		return false
 	}
-	replicas := 1
-	if r.Replicas != nil {
-		replicas = *r.Replicas
-	}
 	var recoveryAllowance time.Duration
 	if len(d.work) > 0 {
 		recoveryAllowance = d.work[len(d.work)-1].recoveryAllowance
@@ -164,6 +160,14 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 			d.outcome.Err = roleHealthcheckMessage(req.App, role)
 		}
 		return false
+	}
+	replicas := 1
+	if !isGlobalSpec(spec) {
+		replicas, e = replicatedDesiredTasks(spec)
+		if e != nil {
+			d.outcome.Err = "role preflight failed"
+			return false
+		}
 	}
 	name := req.Manifest.ServiceName(c.Environment, req.App, role)
 	intent := state.Intent{Ordinal: ordinal, Kind: "create", Role: role, Name: name, Generation: d.opID, Desired: spec}
@@ -218,11 +222,12 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 					}
 				}
 			}
-			if json.Unmarshal(live.Spec, &previous) != nil || previous.Mode.Replicated == nil || previous.Mode.Replicated.Replicas < 0 {
+			priorDesired, err := startupTaskCount(live)
+			if json.Unmarshal(live.Spec, &previous) != nil || err != nil {
 				d.outcome.Err = "prior service health cannot be verified"
 				return false
 			}
-			if previous.Mode.Replicated.Replicas > 0 {
+			if priorDesired > 0 {
 				if d.predecessor == nil {
 					release, err := c.Store.Applied(ctx, req.App)
 					var applied manifest.Manifest
@@ -232,7 +237,11 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 					priorApp := applied.Apps[req.App]
 					d.predecessor = &priorApp
 				}
-				startup, err := replacementBudget(*d.predecessor, replicas, previous.Mode.Replicated.Replicas, previous.parallelism())
+				fromBudget := replicas
+				if isGlobalSpec(spec) {
+					fromBudget = priorDesired
+				}
+				startup, err := replacementBudget(*d.predecessor, fromBudget, priorDesired, previous.parallelism())
 				if err != nil {
 					return false
 				}
@@ -251,7 +260,7 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 					d.outcome.Err = "prior image is not pinned"
 					return false
 				}
-				if healthyImageOnce(ctx, c.rollout(), live.ID, previous.TaskTemplate.ContainerSpec.Image, previous.Mode.Replicated.Replicas) != nil {
+				if healthyImageOnceTarget(ctx, c.rollout(), live.ID, previous.TaskTemplate.ContainerSpec.Image, targetForSpec(c.rollout(), live.ID, live.Spec, priorDesired)) != nil {
 					d.outcome.Err = "prior service health cannot be verified"
 					return false
 				}
@@ -273,7 +282,32 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 		}
 	}
 	intent.Uptime = uptime
-	d.work = append(d.work, roleWork{intent: intent, replicas: replicas, recoveryAllowance: recoveryAllowance, readiness: readiness})
+	d.work = append(d.work, roleWork{intent: intent, replicas: replicas, replace: intent.Kind == "update" && connectorModeChanges(req, role, intent.Before), recoveryAllowance: recoveryAllowance, readiness: readiness})
+	return true
+}
+
+// ensureDeployVolumes creates the volumes of each role pinned to a registered server there, before any hook or service
+// change: a refusal leaves nothing changed but the volumes it created.
+func (c *Controller) ensureDeployVolumes(ctx context.Context, d *deployRun) bool {
+	req := d.prepared.Request
+	for _, w := range d.work {
+		volumes := req.Manifest.RoleVolumes(req.App, w.intent.Role)
+		if _, pinned := req.Manifest.RoleWhere(req.App, w.intent.Role).(manifest.OnServer); !pinned || len(volumes) == 0 {
+			continue
+		}
+		h, server, err := c.roleHost(ctx, req.Manifest, req.App, w.intent.Role)
+		if err == nil {
+			err = c.ensureVolumes(ctx, h, server, req.Manifest, req.App, volumes)
+		}
+		if err != nil {
+			c.recordPreflight(ctx, d.opID, "remote volumes", err)
+			var refusal Refusal
+			if errors.As(err, &refusal) && PublicMessage(string(refusal)) {
+				d.outcome.Err = string(refusal)
+			}
+			return false
+		}
+	}
 	return true
 }
 
@@ -321,6 +355,19 @@ func (c *Controller) rollDeployRoles(ctx context.Context, d *deployRun) bool {
 		timing := rolloutTiming{window: d.budget, cutoff: time.Now().Add(d.budget), hold: hold, drain: d.drain}
 		w.intent.Deadline = timing.cutoff
 		rollCtx, stopRoll := interruptible(ctx)
+		if w.replace {
+			if err := c.replaceConnectorRole(rollCtx, d.opID, w.intent); err != nil {
+				stopRoll()
+				d.outcome = state.Outcome{State: "recovery_required", Err: string(errConnectorReplaceRecovery)}
+				var before beforeServiceMutation
+				if errors.As(err, &before) {
+					d.outcome = state.Outcome{State: "failed", Err: string(errConnectorReplace)}
+				}
+				return false
+			}
+			w.intent.Kind, w.intent.ServiceID, w.intent.Before, w.intent.SeenVersion = "create", "", nil, 0
+			d.work[n] = w
+		}
 		id := w.intent.ServiceID
 		starts := startBudget{limit: attempts, uptime: w.intent.Uptime}
 		var e error

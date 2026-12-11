@@ -45,12 +45,46 @@ func (e *commandEngine) ExecStream(_ context.Context, _ string, command []string
 	return e.exit, e.stderr, "exec-1", nil
 }
 
+// commandArchiveHost is the commandEngine's server, whose volume archives and restores the rig's fake Docker runs.
+type commandArchiveHost struct {
+	*commandEngine
+	arch *fakeArchiveEngine
+}
+
+func (h commandArchiveHost) CreateContainer(ctx context.Context, name string, spec json.RawMessage) (string, error) {
+	return h.arch.CreateContainer(ctx, name, spec)
+}
+func (h commandArchiveHost) Attach(ctx context.Context, id string, stdin bool) (io.ReadCloser, io.WriteCloser, *engine.BoundedBuffer, error) {
+	return h.arch.Attach(ctx, id, stdin)
+}
+func (h commandArchiveHost) StartContainer(ctx context.Context, id string) error {
+	return h.arch.StartContainer(ctx, id)
+}
+func (h commandArchiveHost) WaitContainer(ctx context.Context, id string) (int, error) {
+	return h.arch.WaitContainer(ctx, id)
+}
+func (h commandArchiveHost) RemoveContainer(ctx context.Context, id string) error {
+	return h.arch.RemoveContainer(ctx, id)
+}
+func (h commandArchiveHost) InventoryContainers(ctx context.Context) ([]engine.InventoryContainer, error) {
+	return h.arch.InventoryContainers(ctx)
+}
+func (h commandArchiveHost) VolumeExists(ctx context.Context, name string) (bool, error) {
+	return h.arch.VolumeExists(ctx, name)
+}
+func (h commandArchiveHost) CreateVolume(ctx context.Context, name string, labels map[string]string) error {
+	return h.arch.CreateVolume(ctx, name, labels)
+}
+func (h commandArchiveHost) RemoveVolume(ctx context.Context, name string) error {
+	return h.arch.RemoveVolume(ctx, name)
+}
+
 func commandRig(t *testing.T) (*backupRig, *commandEngine) {
 	t.Helper()
 	g := newBackupRig(t)
 	e := &commandEngine{dump: "PGDMP the dump"}
 	g.ctrl.Engine = e
-	g.ctrl.Hosts = hostOf(e)
+	g.ctrl.Hosts = hostOf(commandArchiveHost{e, g.docker})
 	withDump := strings.Replace(backupManifest(g.url), `"backups":{`, `"backups":{"dump":{"app":"files","service":"db","command":["pg_dump","-Fc"],"destination":"offsite"},`, 1)
 	recordAppRelease(t, g.store, "r-files-2", "files", withDump)
 	return g, e

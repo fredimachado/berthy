@@ -24,10 +24,19 @@ import (
 // DialFunc opens a connection to the node's Docker socket.
 type DialFunc func(ctx context.Context) (net.Conn, error)
 
-// Handler serves one node: token check, then HelloPath, HostPath, ComposePath (4d), or a Docker request matched against
-// the allowlist. composeRoot is nodeproto.ComposeRoot in production and a temp dir in tests.
-func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.HostReader, compose engine.Compose, composeRoot string) http.Handler {
-	_ = compose // 4d runs Compose; until then a Compose request is not a route
+// Handler serves one node: token check, then HelloPath, HostPath, ComposePath, or a Docker request matched against the
+// allowlist. composeRoot is nodeproto.ComposeRoot in production and a temp dir in tests. compose runs Compose against the
+// node's Docker socket: its Command, or ["docker","compose"] when it names none. Handler recovers what a node stopped
+// during a Compose request left under composeRoot before it returns, so before the node serves. When it cannot, it
+// returns errComposeSweep and no handler: the node must not serve with ownership recovery did not settle.
+func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.HostReader, compose engine.Compose, composeRoot string) (http.Handler, error) {
+	if err := sweepComposeRoot(composeRoot); err != nil {
+		return nil, err
+	}
+	if len(compose.Command) == 0 {
+		compose.Command = []string{"docker", "compose"}
+	}
+	compose.Host = "unix://" + f.DockerSocket
 	// Every request to Docker gets its own connection, so nothing stays open on the socket between requests.
 	// MaxIdleConnsPerHost < 0 closes each connection after its answer without sending Connection: close, which would
 	// make Docker's HTTP server skip draining an unread request body and reset the connection before the proxy reads
@@ -38,7 +47,7 @@ func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.Ho
 		// The proxy forwards bytes as Docker sent them; the transport must not ask for or undo compression.
 		DisableCompression: true,
 	}
-	n := &node{digest: []byte(f.TokenDigest), allow: allow, docker: transport, host: host, composeRoot: composeRoot}
+	n := &node{digest: []byte(f.TokenDigest), allow: allow, docker: transport, host: host, composeRoot: composeRoot, composer: compose}
 	n.proxy = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.Out.URL.Scheme, r.Out.URL.Host, r.Out.Host = "http", "docker", "docker"
@@ -67,7 +76,7 @@ func Handler(f File, allow nodeproto.Allowlist, docker DialFunc, host metrics.Ho
 			w.WriteHeader(http.StatusBadGateway)
 		},
 	}
-	return n
+	return n, nil
 }
 
 type node struct {
@@ -79,8 +88,11 @@ type node struct {
 	hostMu sync.Mutex
 	host   metrics.HostReader
 	proxy  *httputil.ReverseProxy
-	// composeRoot holds a directory for each Compose project deployed on this node, which makes its objects Kedgr's.
-	composeRoot string
+	// composeRoot holds a committed directory for each Compose project deployed on this node, which makes its objects
+	// Kedgr's.
+	composeRoot  string
+	composer     engine.Compose
+	composeLocks composeLocks
 }
 
 func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -95,6 +107,9 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.EscapedPath() == nodeproto.HostPath && r.URL.RawQuery == "":
 		writeJSON(w, http.StatusOK, n.readHost(r.Context()))
 		logAnswer(withRoute(r, nodeproto.HostPath[1:]), http.StatusOK)
+		return
+	case r.Method == http.MethodPost && r.URL.EscapedPath() == nodeproto.ComposePath && r.URL.RawQuery == "":
+		n.compose(w, withRoute(r, nodeproto.ComposePath[1:]))
 		return
 	}
 	upgrade, tcp := upgrades(r)

@@ -131,15 +131,19 @@ start_fixture_agent() {
   fi
 }
 
+# agent_config PHASE ENTRY: the agent's configuration for PHASE. The new agent names the fixture's server, as every fixture
+# agent on this daemon does; the old one predates the server key.
 agent_config() {
-  local phase=$1 entry=$2
+  local phase=$1 entry=$2 server=
+  if [ "$phase" = new ]; then server=$(fixture_server) || return 1; fi
   jq -en --arg p "$PROJECT" --arg e "$R" --arg listen "$AGENT2_LISTEN" --arg sock "$SOCK" \
     --arg telegram "http://$TG_LISTEN" --arg compose "$COMPOSE_BIN" --arg dir "$pre" \
-    --arg phase "$phase" --arg net "$network" --argjson token "$entry" \
+    --arg phase "$phase" --arg net "$network" --argjson token "$entry" --arg server "$server" \
     '{listen:$listen,docker_socket:$sock,telegram_api_url:$telegram,compose_command:[$compose],
       cluster:{state_dir:($dir+"/cluster-"+$phase+"/state"),key_file:($dir+"/cluster-"+$phase+"/key")},
       environments:[{project:$p,environment:$e,state_dir:($dir+"/"+$phase+"-state"),
-        key_file:($dir+"/env.key"),network:$net,tokens:[$token]}]}' > "$pre/$phase.json"
+        key_file:($dir+"/env.key"),network:$net,tokens:[$token]}]}
+     | if $server != "" then {server:$server} + . else . end' > "$pre/$phase.json"
 }
 
 admin_token() {

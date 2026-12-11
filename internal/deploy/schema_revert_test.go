@@ -8,10 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"kedgr/internal/api"
+	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
 	"kedgr/internal/state"
 )
@@ -350,7 +353,7 @@ func TestSchemaRevertRollsBackImageBeforeRevert(t *testing.T) {
 	seedDeploy(t, s, "old", "", state.Outcome{State: "succeeded", Release: releaseOf(oldImage)})
 	binding := state.Binding{App: "app", Role: "web", Name: "proj-app-web", ServiceID: "id"}
 	seedDeploy(t, s, "new", newImage, state.Outcome{State: "succeeded", SchemaBefore: "v1", SchemaAfter: "v2", Release: releaseOf(newImage, binding)})
-	live, err := serviceSpec("test", "proj", "app", "web", (&manifest.Manifest{Project: "proj"}).ServiceName("test", "app", "web"), "prior", "net", newImage, func(v string) string { return (&manifest.Manifest{Project: "proj"}).VolumeName("test", v) }, nil, role, "start-first", "1s", nil, "")
+	live, err := serviceSpec("test", "proj", "app", "web", (&manifest.Manifest{Project: "proj"}).ServiceName("test", "app", "web"), "prior", "net", newImage, func(v string) string { return (&manifest.Manifest{Project: "proj"}).VolumeName("test", v) }, nil, role, manifest.Anywhere{}, "start-first", "1s", nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,6 +375,68 @@ func TestSchemaRevertRollsBackImageBeforeRevert(t *testing.T) {
 	}
 	if !strings.Contains(string(f.specs[1]), newImage) {
 		t.Fatalf("revert did not run from the migration image: %s", f.specs[1])
+	}
+}
+
+// prunedMigrationImage is a revert fake whose host no longer holds the migration's image until it pulls it, and counts
+// its pulls.
+type prunedMigrationImage struct {
+	*revertFake
+	mu    sync.Mutex
+	pulls []string
+}
+
+func (p *prunedMigrationImage) InspectImage(ctx context.Context, ref string) (engine.Image, error) {
+	p.mu.Lock()
+	pulled := slices.Contains(p.pulls, ref)
+	p.mu.Unlock()
+	if ref == newImage && !pulled {
+		return engine.Image{}, &engine.StatusError{Code: 404}
+	}
+	return p.revertFake.InspectImage(ctx, ref) //nolint:staticcheck // The promoted method would recurse into this fake.
+}
+
+func (p *prunedMigrationImage) PullImage(_ context.Context, ref string, _ *engine.RegistryAuth) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pulls = append(p.pulls, ref)
+	return nil
+}
+
+// A schema revert that rolls the image back checks the rollback target's placement before it reserves names or pulls
+// the migration's image, so a target the cluster cannot place is refused with its text, and nothing is pulled or
+// recorded as acquired.
+func TestSchemaRevertChecksTheTargetPlacementFirst(t *testing.T) {
+	const refuse = "app app: server b has not joined the cluster"
+	s := openStore(t)
+	m := revertManifest()
+	m.Servers = map[string]manifest.Server{"b": {SSH: "ops@b"}}
+	app := m.Apps["app"]
+	app.Placement = onServer("b")
+	m.Apps["app"] = app
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedDeploy(t, s, "old", "", state.Outcome{State: "succeeded", Release: &state.Release{App: "app", Digest: oldImage, Manifest: raw}})
+	seedDeploy(t, s, "new", newImage, state.Outcome{State: "succeeded", SchemaBefore: "v1", SchemaAfter: "v2", Release: releaseOf(newImage)})
+	op := admitRevert(t, s)
+	f := &prunedMigrationImage{revertFake: newRevertFake(s, op.ID, []int{0, 0, 0}, "v2", "v1")}
+	c := &Controller{Engine: f, Hosts: hostOf(f), Store: s, Environment: "test", rolloutHold: zeroTestRolloutHold()}
+	c.execute(context.Background(), op, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "rollback", App: "app", RevertSchema: true}})
+	got, err := s.Operation(context.Background(), op.ID)
+	if err != nil || got.State != "failed" || got.Err != refuse || !PublicMessage(refuse) {
+		t.Fatalf("operation %+v: %v, want failed with %q", got, err, refuse)
+	}
+	if len(f.pulls) != 0 {
+		t.Fatalf("the refused revert pulled %q", f.pulls)
+	}
+	acquired, err := s.AcquiredImages(context.Background(), fallbackNodeID)
+	if err != nil || len(acquired) != 0 {
+		t.Fatalf("acquired images %+v: %v", acquired, err)
+	}
+	if len(f.specs) != 0 {
+		t.Fatalf("the refused revert ran a one-off: %q", f.specs)
 	}
 }
 

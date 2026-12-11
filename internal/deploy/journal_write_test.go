@@ -63,7 +63,7 @@ func TestRemoveFailureReportsUnwrittenReceipt(t *testing.T) {
 	}
 	refuseFinishedReceipt(t, dir, composeDownKind)
 	journal := 0
-	err = c.removeProject(ctx, op.ID, "shop-test-db", false, &journal)
+	err = c.removeProject(ctx, op.ID, c.agentSite("shop-test-db"), "shop-test-db", false, &journal)
 	if err != errRemoveJournal {
 		t.Errorf("removeProject = %v, want %v", err, errRemoveJournal)
 	}

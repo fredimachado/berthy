@@ -139,6 +139,12 @@ func (c *Controller) prepare(ctx context.Context, req Request, image string) (re
 	if n.Name != req.Manifest.NetworkName(c.Environment) || n.Driver != "overlay" || n.Scope != "swarm" || !n.Attachable {
 		return Plan{}, errors.New("network must be an attachable swarm overlay")
 	}
+	check = "connector replacement"
+	if replace, err := c.planConnectorReplacement(ctx, req); err != nil {
+		return Plan{}, err
+	} else if replace {
+		p.Notes = append(p.Notes, connectorReplaceNote)
+	}
 	check = "deployment image reference"
 	named, err := reference.ParseNormalizedNamed(image)
 	if err != nil {
@@ -158,7 +164,16 @@ func (c *Controller) prepare(ctx context.Context, req Request, image string) (re
 	}
 	check = "deployment image resolution"
 	if _, ok := named.(reference.Canonical); !ok {
-		h, err := c.agentHost()
+		// A tag resolves to one digest in the registry, so one server that will run the image asks, the first readImage
+		// offers: the agent's when it is eligible. The deploy then pulls the digest on each.
+		if c.hosts() == nil {
+			return Plan{}, errHostsUnavailable
+		}
+		var h Host
+		err := c.readImage(ctx, releaseWheres(req.Manifest, req.App, !req.rollback), func(found Host) bool {
+			h = found
+			return true
+		})
 		if err != nil {
 			return Plan{}, err
 		}
@@ -354,9 +369,12 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (plan Plan, 
 					Env         []string
 				}
 			}
-			Mode struct{ Replicated *struct{ Replicas int } }
 		}
-		if json.Unmarshal(live.Spec, &spec) != nil || spec.Name != r.Service || spec.Mode.Replicated == nil || spec.Mode.Replicated.Replicas < 1 {
+		if json.Unmarshal(live.Spec, &spec) != nil || spec.Name != r.Service || isGlobalSpec(live.Spec) {
+			return Plan{}, nil, errors.New("incompatible adoption service")
+		}
+		desiredCount, e := snapshotDesiredTasks(live)
+		if e != nil || desiredCount < 1 {
 			return Plan{}, nil, errors.New("incompatible adoption service")
 		}
 		check = "adoption running image"
@@ -375,7 +393,7 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (plan Plan, 
 		// image is not a difference, and takes the service's own values for the secret variables, which are read at deploy.
 		check = "adoption health configuration"
 		order, _ := app.UpdateOrder(role)
-		desired, e := serviceSpec(c.Environment, req.Manifest.Project, req.App, role, req.Manifest.ServiceName(c.Environment, req.App, role), "adoption", net.ID, spec.TaskTemplate.ContainerSpec.Image, func(v string) string { return req.Manifest.VolumeName(c.Environment, v) }, adoptionEnv(app.Env, spec.TaskTemplate.ContainerSpec.Env), r, order, func() string {
+		desired, e := serviceSpec(c.Environment, req.Manifest.Project, req.App, role, req.Manifest.ServiceName(c.Environment, req.App, role), "adoption", net.ID, spec.TaskTemplate.ContainerSpec.Image, func(v string) string { return req.Manifest.VolumeName(c.Environment, v) }, adoptionEnv(app.Env, spec.TaskTemplate.ContainerSpec.Env), r, req.Manifest.RoleWhere(req.App, role), order, func() string {
 			if app.Deploy.DrainTimeout == "" {
 				return "30s"
 			}
@@ -421,7 +439,7 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (plan Plan, 
 				}
 			}
 		}
-		if !slotsCover(slots, spec.Mode.Replicated.Replicas) {
+		if !slotsCover(slots, desiredCount) {
 			category := "service not healthy"
 			if inspectFailed {
 				category = "container health unavailable"
@@ -436,6 +454,10 @@ func (c *Controller) planAdoption(ctx context.Context, req Request) (plan Plan, 
 		if e != nil || selected != p.Image {
 			return Plan{}, nil, errors.New("adoption selector must match the running digest")
 		}
+	}
+	check = "adoption placement"
+	if err := c.checkPlacement(ctx, req.Manifest, []string{req.App}, true); err != nil {
+		return Plan{}, nil, err
 	}
 	return p, bindings, nil
 }
