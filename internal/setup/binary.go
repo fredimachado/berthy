@@ -235,8 +235,6 @@ func (s *Session) prepareBinary(ctx context.Context, f *Facts, arch string) (bin
 // dryRunDigest stands for the digest in the download a dry run shows: a dry run reads nothing from the release site.
 const dryRunDigest = "<SHA-256 from the signed checksums.txt>"
 
-var sumLine = regexp.MustCompile(`^([0-9a-f]{64}) [ *](.+)$`)
-
 // checkRelease makes sure the server can fetch asset, and returns the SHA-256 that the release's signed checksums.txt names
 // for it. The server reads checksums.txt and checksums.txt.sig from the release site, as it will read the release, and this
 // CLI verifies them with its release keys: whoever can replace a release's files cannot make setup install another binary.
@@ -277,26 +275,19 @@ func (s *Session) checkRelease(ctx context.Context, src *binarySource, arch, ass
 	if s.DryRun {
 		return dryRunDigest, nil
 	}
-	sums := got[1]
-	switch err := releasesig.Verify(keys, src.version, sums, got[2]); {
+	digest, err := releasesig.Digest(keys, src.version, got[1], got[2], asset)
+	switch {
+	case err == nil:
+		return digest, nil
 	case errors.Is(err, releasesig.ErrMalformed):
 		return "", fmt.Errorf("checksums.txt.sig of release %s is not a signature", src.version)
-	case err != nil:
+	case errors.Is(err, releasesig.ErrNoEntry):
+		return "", fmt.Errorf("the signed checksums.txt of release %s has no entry for %s", src.version, asset)
+	case errors.Is(err, releasesig.ErrManyEntries):
+		return "", fmt.Errorf("the signed checksums.txt of release %s has more than one entry for %s", src.version, asset)
+	default:
 		return "", fmt.Errorf("checksums.txt of release %s is not signed by a Kedgr release key", src.version)
 	}
-	var digests []string
-	for _, line := range strings.Split(string(sums), "\n") {
-		if m := sumLine.FindStringSubmatch(line); m != nil && m[2] == asset {
-			digests = append(digests, m[1])
-		}
-	}
-	switch len(digests) {
-	case 0:
-		return "", fmt.Errorf("the signed checksums.txt of release %s has no entry for %s", src.version, asset)
-	case 1:
-		return digests[0], nil
-	}
-	return "", fmt.Errorf("the signed checksums.txt of release %s has more than one entry for %s", src.version, asset)
 }
 
 // binaryStep stages the prepared binary for activation.
