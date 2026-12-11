@@ -43,12 +43,12 @@ expect_contains "logs web shows the request's line" "$out" "GET /?$marker HTTP"
 
 out=$(adm server 2>&1); code=$?
 expect_code "server without a subcommand is a usage mistake" 2 "$code" "$out"
-expect_contains "server without a subcommand prints the usage" "$out" "usage: server list"
+expect_contains "server without a subcommand prints the usage" "$out" "usage: kedgr server"
 out=$(adm server list extra 2>&1); code=$?
 expect_code "server list with an extra argument is a usage mistake" 2 "$code" "$out"
-expect_contains "server list with an extra argument prints the usage" "$out" "usage: server list"
+expect_contains "server list with an extra argument prints the usage" "$out" "usage: kedgr server"
 out=$(adm server list -- x 2>&1); code=$?
 expect_code "server list with an argument after -- is a usage mistake" 2 "$code" "$out"
-expect_contains "server list with an argument after -- prints the usage" "$out" "usage: server list"
+expect_contains "server list with an argument after -- prints the usage" "$out" "usage: kedgr server"
 
 finish
