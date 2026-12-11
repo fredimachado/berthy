@@ -322,15 +322,6 @@ node_api1=$(inside "$api1_box" docker info --format '{{.Swarm.NodeID}}' </dev/nu
 node_api2=$(inside "$api2_box" docker info --format '{{.Swarm.NodeID}}' </dev/null) || die "cannot read api2 node ID"
 node_redis=$(inside "$redis_box" docker info --format '{{.Swarm.NodeID}}' </dev/null) || die "cannot read redis node ID"
 
-NODE_TOKENS=()
-for nid in "$node_api1" "$node_api2" "$node_redis"; do
-  ntok=$(as_kedgr /usr/local/bin/fixture-cluster server-token /var/lib/kedgr/cluster/state/state.db "$nid" /var/lib/kedgr/cluster/key) ||
-    die "cannot read node token for $nid"
-  [ -n "$ntok" ] || die "empty node token for $nid"
-  NODE_TOKENS+=("$ntok")
-  unset ntok
-done
-
 gathered="$private/gathered.log"
 : >"$gathered"
 cat "$private"/setup-*.json "$private"/setup-*.stderr "$private"/ps-*.log >>"$gathered" 2>/dev/null || :
@@ -345,6 +336,20 @@ for box in "$pg_box" "$api1_box" "$api2_box" "$redis_box"; do
     fi
   ' </dev/null >>"$gathered" 2>/dev/null || :
 done
+
+# fixture-cluster opens the cluster SQLite store exclusively, so stop kedgr briefly to read the registered node tokens.
+inside "$pg_box" systemctl stop kedgr </dev/null || die "cannot stop agent to read node tokens"
+NODE_TOKENS=()
+for nid in "$node_api1" "$node_api2" "$node_redis"; do
+  ntok=$(as_kedgr /usr/local/bin/fixture-cluster server-token /var/lib/kedgr/cluster/state/state.db "$nid" /var/lib/kedgr/cluster/key) ||
+    die "cannot read node token for $nid"
+  [ -n "$ntok" ] || die "empty node token for $nid"
+  NODE_TOKENS+=("$ntok")
+  unset ntok
+done
+inside "$pg_box" systemctl start kedgr </dev/null || die "cannot restart agent after reading node tokens"
+wait_for "agent after reading node tokens" curl_local -fsS -o /dev/null "http://$ip_pg:7710/healthz" ||
+  die "agent did not answer /healthz after reading node tokens"
 
 if grep -Fq -- "SWMTKN-1-" "$gathered"; then
   fail "no gathered line contains SWMTKN-1-" "found SWMTKN-1- in gathered logs"
@@ -473,8 +478,9 @@ close_forward "$api1_box" || die "could not close forward for api1"
 bash "$fixture" stop "$api1_box" >/dev/null || die "could not stop fakeserver api1"
 pass "stopped api1"
 
-# fakecloudflared serves /ready and does not proxy HTTP traffic, so verify the published route in fakecloudflare,
-# api2's connector readiness, and an HTTP 200 to the exact ingress target URL from api2's connector network namespace.
+# The fakes (fakecloudflare and fakecloudflared) have no HTTP data plane, and building one is not worth it.
+# Instead verify the published route and CNAME in fakecloudflare /_fake/state (above), api2's connector readiness,
+# and an HTTP 200 to the exact ingress target URL from inside api2's connector network namespace while api1 is stopped.
 conn_svc="$PROJECT-$ENVN-ingress-connector"
 conn2_id=$(complete_listing inside "$api2_box" docker ps -q --filter "label=com.docker.swarm.service.name=$conn_svc" --filter "status=running") ||
   die "cannot find running connector container on api2"
