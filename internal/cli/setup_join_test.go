@@ -760,3 +760,58 @@ func TestJoinRotationSurvivesFailedLabel(t *testing.T) {
 		})
 	}
 }
+
+func TestPlacementStepRefusesIncompleteInventory(t *testing.T) {
+	const overlay = `servers:
+  pg:
+    ssh: ops@pg
+    address: 172.31.250.10
+    agent: true
+  api1:
+    ssh: ops@api1
+    address: 172.31.250.11
+`
+	const joinNodeID = "nodeapi100000000000000001"
+	for _, tc := range []struct {
+		name  string
+		reply string
+	}{
+		{"empty object", `{}`},
+		{"null", `null`},
+		{"null apps", `{"apps":null}`},
+		{"empty apps contradicts has-applied-apps", `{"apps":[]}`},
+		{"null app entry", `{"apps":[null]}`},
+		{"missing app name", `{"apps":[{"has_data":false,"pinned":true}]}`},
+		{"missing has_data", `{"apps":[{"app":"db","pinned":true}]}`},
+		{"missing pinned", `{"apps":[{"app":"db","has_data":true}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeClusterManifest(t, overlay)
+			fake := newJoinClusterFake(t, joinNodeID)
+			mgr := &joinFakeHost{base: installedManagerBox(t, "ops@pg", "172.31.250.10"), isManager: true, fake: fake, nodeID: "nodepg0000000000000000001"}
+			mgr.hasApplied = "applied"
+			mgr.appliedPlacements = tc.reply
+			box := &joinFakeHost{base: inactiveFreshBox(t, "ops@api1", "172.31.250.11"), isManager: false, fake: fake, nodeID: joinNodeID}
+			rec := withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+			t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
+
+			code, out, errout := runSetupCmd("-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
+			if code != 1 || errout != "" {
+				t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+			}
+			var report setupReport
+			if err := json.Unmarshal([]byte(out), &report); err != nil {
+				t.Fatalf("decode report: %v\n%s", err, out)
+			}
+			last := report.Steps[len(report.Steps)-1]
+			if last.Step != "placement" || last.Status != setup.StatusFailed || last.Detail != "could not verify applied placements for shop/p5" {
+				t.Fatalf("last step = %+v, want failed placement", last)
+			}
+			for _, sc := range rec["ops@pg"].scripts {
+				if strings.Contains(sc, "join-token") {
+					t.Errorf("requested join token after invalid placement reply: %q", sc)
+				}
+			}
+		})
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"kedgr/internal/keywrap"
 	"kedgr/internal/scope"
 	"kedgr/internal/state"
+	"kedgr/internal/strictjson"
 	"kedgr/internal/swarmjoin"
 )
 
@@ -204,6 +205,9 @@ func nodePlacementStep(ctx context.Context, s *Session) (string, string, error) 
 		if err != nil {
 			return "", "", err
 		}
+		if len(placements.Apps) == 0 {
+			return "", "", fmt.Errorf("could not verify applied placements for %s", id)
+		}
 		for _, app := range placements.Apps {
 			if app.HasData && !app.Pinned {
 				return "", "", fmt.Errorf("app %s/%s/%s has data and names no server; set placement.server before adding a server", env.Project, env.Environment, app.App)
@@ -211,6 +215,41 @@ func nodePlacementStep(ctx context.Context, s *Session) (string, string, error) 
 		}
 	}
 	return StatusOK, "every app with data names its server", nil
+}
+
+func decodeAppliedPlacements(raw []byte) (state.AppliedPlacementsReply, error) {
+	invalid := errors.New("invalid applied placements reply")
+	var top map[string]json.RawMessage
+	if err := strictjson.Unmarshal(raw, &top); err != nil {
+		return state.AppliedPlacementsReply{}, invalid
+	}
+	appsRaw, ok := top["apps"]
+	if !ok || bytes.Equal(bytes.TrimSpace(appsRaw), []byte("null")) {
+		return state.AppliedPlacementsReply{}, invalid
+	}
+	var entries []json.RawMessage
+	if err := json.Unmarshal(appsRaw, &entries); err != nil {
+		return state.AppliedPlacementsReply{}, invalid
+	}
+	for _, entry := range entries {
+		var fields map[string]json.RawMessage
+		if err := strictjson.Unmarshal(entry, &fields); err != nil {
+			return state.AppliedPlacementsReply{}, invalid
+		}
+		var req struct {
+			App     *string `json:"app"`
+			HasData *bool   `json:"has_data"`
+			Pinned  *bool   `json:"pinned"`
+		}
+		if err := json.Unmarshal(entry, &req); err != nil || req.App == nil || *req.App == "" || req.HasData == nil || req.Pinned == nil {
+			return state.AppliedPlacementsReply{}, invalid
+		}
+	}
+	var reply state.AppliedPlacementsReply
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		return state.AppliedPlacementsReply{}, invalid
+	}
+	return reply, nil
 }
 
 func readAppliedPlacements(ctx context.Context, r Runner, id scope.ID, stateDir string) (state.AppliedPlacementsReply, error) {
@@ -222,8 +261,7 @@ func readAppliedPlacements(ctx context.Context, r Runner, id scope.ID, stateDir 
 		return state.AppliedPlacementsReply{}, err
 	}
 	if err == nil && ctx.Err() == nil && res.Code == 0 {
-		var reply state.AppliedPlacementsReply
-		if json.Unmarshal(bytes.TrimSpace(res.Stdout), &reply) == nil {
+		if reply, err := decodeAppliedPlacements(bytes.TrimSpace(res.Stdout)); err == nil {
 			return reply, nil
 		}
 	}
