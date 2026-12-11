@@ -76,16 +76,25 @@ mode=$(stat -c %a "$copy") || die "could not read the installed CLI mode"
 [ "$mode" = 751 ] || die "update changed mode 0751 to $mode"
 pass "$label and preserves version v0.0.1, mode 0751, and only kedgr and kedgr.old"
 
-label="part A a second update leaves both binaries unchanged"
-current_hash=$(file_hash "$copy" command) || die "could not record the updated CLI hash"
-old_hash=$(file_hash "$copy.old" command) || die "could not record the previous CLI hash"
-"$copy" update > "$build_dir/stdout" 2> "$build_dir/stderr" || die "second update failed: $(cat "$build_dir/stderr")"
-printf 'kedgr %s is the latest release\n' "$tag" | cmp -s - "$build_dir/stdout" || die "unexpected stdout: $(cat "$build_dir/stdout")"
-after=$(file_hash "$copy" command) || die "could not hash the current CLI"
-[ "$after" = "$current_hash" ] || die "second update changed the current CLI"
-after=$(file_hash "$copy.old" command) || die "could not hash the previous CLI"
-[ "$after" = "$old_hash" ] || die "second update changed the previous CLI"
-pass "$label"
+# The published release may predate update; exercise the current command stamped at its version.
+current_dir=$(mktemp -d "$build_dir/current.XXXXXXXX")
+current="$current_dir/kedgr"
+build_release "$current" "$tag" "$SRC"
+chmod 0751 "$current"
+current_hash=$(file_hash "$current" command) || die "could not record the current CLI hash"
+for flag in '' --check; do
+  args=(update)
+  if [ -n "$flag" ]; then args+=("$flag"); fi
+  label="part A ${args[*]} at the latest version changes nothing"
+  "$current" "${args[@]}" > "$build_dir/stdout" 2> "$build_dir/stderr" || die "${args[*]} failed: $(cat "$build_dir/stderr")"
+  printf 'kedgr %s is the latest release\n' "$tag" | cmp -s - "$build_dir/stdout" || die "unexpected stdout: $(cat "$build_dir/stdout")"
+  [ ! -s "$build_dir/stderr" ] || die "unexpected stderr: $(cat "$build_dir/stderr")"
+  after=$(file_hash "$current" command) || die "could not hash the current CLI"
+  [ "$after" = "$current_hash" ] || die "${args[*]} changed the current CLI"
+  names=$(LC_ALL=C ls -1A "$current_dir") || die "could not list the current CLI directory"
+  [ "$names" = kedgr ] || die "unexpected files after ${args[*]}: $names"
+  pass "$label"
+done
 
 start_setup_fixture
 project=$PROJECT
