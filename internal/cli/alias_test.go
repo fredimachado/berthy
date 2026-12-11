@@ -479,6 +479,28 @@ func TestAliasRefusesProjectChangedThroughReadGrepValue(t *testing.T) {
 	}
 }
 
+// Alias validation skips "--project" as the value of "--role" (a deployment flag), while the read parser reads "--role" as
+// the value of "--server" and selects project "other". The read-side intent check must refuse that before any request.
+func TestAliasRefusesProjectChangedThroughReadServerFlag(t *testing.T) {
+	demo, demoReqs := aliasAgent(t)
+	other, otherReqs := aliasAgent(t)
+	cfg := filepath.Join(t.TempDir(), "both.json")
+	body := fmt.Sprintf(`{"projects":{"demo":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}},"other":{"environments":{"dev":{"url":%q,"token_env":"KEDGR_TEST_TOKEN"}}}}}`, demo.URL, other.URL)
+	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KEDGR_TEST_TOKEN", "test-token")
+	t.Chdir(writeAliasDir(t, aliasManifest+"  peek: stats --server --role --project other\n"))
+	var out, errs bytes.Buffer
+	code := Run([]string{"peek", "-e", "dev", "--config", cfg}, &out, &errs)
+	if code == 0 || out.Len() != 0 || !strings.Contains(errs.String(), "alias peek targets a different project") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
+	}
+	if len(demoReqs()) != 0 || len(otherReqs()) != 0 {
+		t.Fatalf("requests reached an agent: demo %v other %v", demoReqs(), otherReqs())
+	}
+}
+
 func TestAliasKeepsInvalidExplicitEnvironmentDiagnostic(t *testing.T) {
 	dev, asked := aliasAgent(t)
 	cfg := twoEnvAliasConfig(t, dev.URL, "http://127.0.0.1:1")
