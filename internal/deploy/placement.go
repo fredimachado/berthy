@@ -576,6 +576,15 @@ func snapshotDesiredTasks(snap engine.ServiceSnapshot) (int, error) {
 	}
 }
 
+// startupTaskCount is only a budget input, never a readiness decision. A global service may not have a count yet;
+// its bounded rollout still requires a fresh positive count before completion.
+func startupTaskCount(snap engine.ServiceSnapshot) (int, error) {
+	if isGlobalSpec(snap.Spec) && snap.ServiceStatus == nil {
+		return 0, nil
+	}
+	return snapshotDesiredTasks(snap)
+}
+
 // replicatedDesiredTasks returns Replicas from a replicated service spec that is not yet a live snapshot.
 func replicatedDesiredTasks(spec json.RawMessage) (int, error) {
 	var s serviceModeSpec

@@ -440,3 +440,12 @@
 - Proven: The original code and a mutation retaining update instead of replacement fail both apply directions, rollback coverage, create retry, and removal recovery. The fake rejects mode updates, retains old tasks after deletion, and checks the durable removal journal and cleared binding before create.
 - Existing violations: 1 shared deploy/rollback path fixed, 0 baselined.
 - Follow-up: none.
+
+## 2026-12-11: Observe global completion in one poll
+
+- Rule: In every global rollout and final verification, require a positive fresh desired count, exact healthy candidate coverage by node, and no active older task in the same poll; zero or missing counts remain unready until the rollout deadline.
+- Level: 2. globalComplete is shared by global health observations; bounded waits, restart and final verification use it. Runtime state cannot be established by a type.
+- Enforced by: TestGlobalCompletionUsesOnePoll and TestGlobalRestartWaitsForInitialCount in internal/deploy/global_completion_test.go.
+- Proven: The pre-change tests and mutations that make zero terminal, check health before drain, or restore initial-count refusal fail. The matrix covers create, update and final verification; the entry test covers restart with zero or missing initial counts.
+- Existing violations: separate global health/drain completion in rollout, restart and final verification replaced; replicated waits unchanged, no baseline.
+- Follow-up: none.

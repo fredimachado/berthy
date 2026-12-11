@@ -222,7 +222,7 @@ func (c *Controller) planRoleWork(ctx context.Context, d *deployRun, img engine.
 					}
 				}
 			}
-			priorDesired, err := snapshotDesiredTasks(live)
+			priorDesired, err := startupTaskCount(live)
 			if json.Unmarshal(live.Spec, &previous) != nil || err != nil {
 				d.outcome.Err = "prior service health cannot be verified"
 				return false

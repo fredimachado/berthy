@@ -738,7 +738,7 @@ func rolloutFallback(cause error) string {
 	if errors.As(cause, &gaveUp) {
 		return fmt.Sprintf("role %s: gave up after %d failed starts", printable(gaveUp.Role, 64), gaveUp.Limit)
 	}
-	for _, known := range []error{errServiceInspectBeforeUpdate, errServiceChangedBeforeUpdate, errPreviousUpdateUnsettled, errServiceUpdateUncertain, errNoEligibleGlobalNodes, errServiceStatusUnavailable} {
+	for _, known := range []error{errServiceInspectBeforeUpdate, errServiceChangedBeforeUpdate, errPreviousUpdateUnsettled, errServiceUpdateUncertain, errServiceStatusUnavailable} {
 		if errors.Is(cause, known) {
 			return known.Error()
 		}

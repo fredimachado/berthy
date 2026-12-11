@@ -342,8 +342,7 @@ func globalTask(id, nodeID, generation string) engine.ServiceTask {
 
 // A global service rollout counts healthy Slot==0 tasks per NodeID against Docker's fresh ServiceStatus.DesiredTasks
 // read on every poll: one healthy node waits for the second, two healthy tasks on the same node count once, a newly
-// joined matching node raises DesiredTasks before rollout finishes, zero DesiredTasks fails closed, and a missing
-// ServiceStatus fails with errServiceStatusUnavailable.
+// joined matching node raises DesiredTasks before rollout finishes. The completion matrix covers zero and missing counts.
 func TestRolloutOfAGlobalServiceWaitsForEachNode(t *testing.T) {
 	globalSpec := json.RawMessage(`{"Name":"demo-test-ingress-connector","Mode":{"Global":{}},"TaskTemplate":{"ContainerSpec":{"Image":"cloudflare/cloudflared@sha256:` + strings.Repeat("c", 64) + `"},"Placement":{"Constraints":["node.labels.tier==edge"]}}}`)
 
@@ -409,54 +408,6 @@ func TestRolloutOfAGlobalServiceWaitsForEachNode(t *testing.T) {
 		})
 	})
 
-	t.Run("zero DesiredTasks fails closed", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			f := &globalRolloutFake{
-				eventedHealth: newEventedHealth(),
-				status:        &engine.ServiceStatus{DesiredTasks: 1},
-			}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			done := goWait(t, ctx, func(ctx context.Context) error {
-				_, err := createRole(ctx, &journalFake{}, f, "op", state.Intent{Kind: "create", Role: "connector", Name: "demo-test-ingress-connector", Generation: "op", Desired: globalSpec}, nil, 1, startBudget{limit: 3}, rolloutTiming{})
-				return err
-			})
-			synctest.Wait()
-			select {
-			case err := <-done:
-				t.Fatalf("ended before DesiredTasks dropped to 0: %v", err)
-			default:
-			}
-
-			// Drain the only matching node mid-rollout: DesiredTasks drops to 0 and rollout must fail, never succeed.
-			f.mu.Lock()
-			f.status = &engine.ServiceStatus{DesiredTasks: 0}
-			f.mu.Unlock()
-			f.send(healthStatus("svc-global"))
-			synctest.Wait()
-			select {
-			case err := <-done:
-				if err == nil || !errors.Is(err, errNoEligibleGlobalNodes) {
-					t.Fatalf("zero-node rollout err = %v, want %v", err, errNoEligibleGlobalNodes)
-				}
-			case <-time.After(testWait):
-				t.Fatal("zero-node global rollout did not fail")
-			}
-		})
-	})
-
-	t.Run("missing ServiceStatus fails closed", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			f := &globalRolloutFake{
-				eventedHealth: newEventedHealth(),
-				status:        nil,
-			}
-			_, err := createRole(context.Background(), &journalFake{}, f, "op", state.Intent{Kind: "create", Role: "connector", Name: "demo-test-ingress-connector", Generation: "op", Desired: globalSpec}, nil, 1, startBudget{limit: 3}, rolloutTiming{})
-			if !errors.Is(err, errServiceStatusUnavailable) {
-				t.Fatalf("missing ServiceStatus rollout err = %v, want %v", err, errServiceStatusUnavailable)
-			}
-		})
-	})
 }
 
 type globalStatusEngine struct {

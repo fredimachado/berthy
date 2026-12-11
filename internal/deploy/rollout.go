@@ -106,7 +106,6 @@ var (
 	errServiceUpdateUncertain     = errors.New("service update outcome is uncertain")
 	errPreviousUpdateUnsettled    = errors.New("deploy deadline exceeded before the previous service update settled")
 	errNativeUpdateIncomplete     = errors.New("native update did not complete")
-	errNoEligibleGlobalNodes      = errors.New("no ready, active server matches the global service")
 )
 
 func applyIntent(ctx context.Context, j journal, e serviceMutator, op string, i state.Intent, auth *engine.RegistryAuth) error {
@@ -270,7 +269,7 @@ type serviceInspector interface {
 // rolloutTarget describes the desired task count and readiness keying for a rollout wait or health check.
 // For a replicated service, global is false and replicas is fixed. For a global service, global is true and
 // desired inspects the live service fresh on every poll to read Docker's ServiceStatus.DesiredTasks (plan R-C3);
-// a desired count of 0 fails with errNoEligibleGlobalNodes and never counts as rolled out.
+// zero or missing counts are unready observations until the rollout deadline.
 type rolloutTarget struct {
 	global   bool
 	replicas int
@@ -305,14 +304,7 @@ func (t rolloutTarget) count(ctx context.Context) (int, error) {
 	if !t.global {
 		return t.replicas, nil
 	}
-	n, err := t.desired(ctx)
-	if err != nil {
-		return 0, err
-	}
-	if n <= 0 {
-		return 0, errNoEligibleGlobalNodes
-	}
-	return n, nil
+	return t.desired(ctx)
 }
 
 func healthyOnce(ctx context.Context, e healthReader, id, generation string, replicas int, uptime time.Duration) error {
@@ -331,7 +323,8 @@ func healthyOnceTarget(ctx context.Context, e healthReader, id, generation strin
 	ready, _ := readyTasks(ctx, e, tasks, taskMatch{serviceID: id, generation: generation}, target.global, uptime, time.Now())
 	covered := ready >= want
 	if target.global {
-		covered = ready == want
+		match := taskMatch{serviceID: id, generation: generation}
+		covered = globalComplete(want, ready, tasksDrained(tasks, id, match.matches))
 	}
 	if !covered || ctx.Err() != nil {
 		return errors.New("service generation is not healthy")
@@ -439,8 +432,8 @@ func waitHealthyTasks(ctx context.Context, e healthReader, match taskMatch, repl
 }
 
 // waitHealthyTarget renews startup time on a new high count of healthy tasks (slots for replicated, nodes for global).
-// For a global service the desired count is re-read on every poll (plan R-C3) and 0 eligible matching nodes fails
-// immediately with errNoEligibleGlobalNodes. The hold ends only after a fresh healthy poll begun at or after its
+// Global completion reads the desired count, candidate health and old-task drain in each poll; zero or missing counts
+// remain unready until the deadline. The hold ends only after a fresh complete poll begun at or after its
 // boundary. Losing coverage returns the wait to the last startup cutoff.
 func waitHealthyTarget(ctx context.Context, e healthReader, match taskMatch, target rolloutTarget, budget startBudget, timing rolloutTiming) (time.Time, error) {
 	pace := newPacer(e, serviceEvents(match.serviceID))
@@ -491,7 +484,7 @@ func waitHealthyTarget(ctx context.Context, e healthReader, match taskMatch, tar
 			if readCtx.Err() != nil {
 				return time.Time{}, expired
 			}
-			if errors.Is(derr, errNoEligibleGlobalNodes) || errors.Is(derr, errServiceStatusUnavailable) || errors.Is(derr, errUnsupportedServiceMode) {
+			if errors.Is(derr, errUnsupportedServiceMode) {
 				return time.Time{}, derr
 			}
 			if derr != nil {
@@ -507,7 +500,7 @@ func waitHealthyTarget(ctx context.Context, e healthReader, match taskMatch, tar
 				}
 				covered := ready >= want
 				if target.global {
-					covered = ready == want
+					covered = globalComplete(want, ready, tasksDrained(tasks, match.serviceID, match.matches))
 				}
 				if covered {
 					if healthySince.IsZero() {
@@ -681,8 +674,14 @@ func updateRole(ctx context.Context, j journal, e rolloutEngine, op string, i st
 		return err
 	}
 	stopStartup()
-	if _, err = waitHealthyTarget(ctx, e, taskMatch{serviceID: live.ID, generation: i.Generation}, targetForSpec(e, i.Name, i.Desired, replicas), budget, timing); err != nil {
+	deadline, err := waitHealthyTarget(ctx, e, taskMatch{serviceID: live.ID, generation: i.Generation}, targetForSpec(e, i.Name, i.Desired, replicas), budget, timing)
+	if err != nil {
 		return withRole(err, i.Role)
+	}
+	if isGlobalSpec(i.Desired) {
+		verifyCtx, stop := withRolloutCutoff(ctx, deadline)
+		defer stop()
+		return j.MarkStep(verifyCtx, op, i.Ordinal, "verified", receipt, rolloutMilestone(i.Role, "ready"))
 	}
 	// Add each duration separately so a long configured drain cannot overflow when the grace is added.
 	drainCtx, stopDrain := context.WithDeadline(ctx, time.Now().Add(timing.drain).Add(rolloutVerificationGrace))
@@ -698,6 +697,25 @@ func updateRole(ctx context.Context, j journal, e rolloutEngine, op string, i st
 	return j.MarkStep(drainCtx, op, i.Ordinal, "verified", receipt, rolloutMilestone(i.Role, "ready"))
 }
 
+// globalComplete is the completion predicate for one fresh observation of a global service.
+func globalComplete(desired, healthy int, drained bool) bool {
+	return desired > 0 && healthy == desired && drained
+}
+
+func tasksDrained(tasks []engine.ServiceTask, id string, current func(engine.ServiceTask) bool) bool {
+	for _, t := range tasks {
+		if t.ServiceID != id || current(t) {
+			continue
+		}
+		switch t.State {
+		case "complete", "failed", "rejected", "shutdown", "orphaned", "remove":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func waitDrain(ctx context.Context, e healthReader, id, generation string) error {
 	pace := newPacer(e, serviceEvents(id))
 	defer pace.close()
@@ -709,18 +727,8 @@ func waitDrain(ctx context.Context, e healthReader, id, generation string) error
 		if ctx.Err() != nil {
 			return errors.New("service drain deadline exceeded")
 		}
-		pending := false
-		for _, t := range tasks {
-			if t.ServiceID != id || t.Labels["kedgr.operation"] == generation {
-				continue
-			}
-			switch t.State {
-			case "complete", "failed", "rejected", "shutdown", "orphaned", "remove":
-			default:
-				pending = true
-			}
-		}
-		if !pending {
+		match := taskMatch{serviceID: id, generation: generation}
+		if tasksDrained(tasks, id, match.matches) {
 			return nil
 		}
 		if !pace.wait(ctx) {
@@ -867,7 +875,11 @@ func healthyImageOnceTarget(ctx context.Context, e healthReader, id, image strin
 		}
 		ready = len(slots)
 	}
-	if ready < want {
+	covered := ready >= want
+	if target.global {
+		covered = globalComplete(want, ready, tasksDrained(tasks, id, func(t engine.ServiceTask) bool { return t.Image == image }))
+	}
+	if !covered {
 		return errors.New("predecessor image is not healthy")
 	}
 	return nil
@@ -881,7 +893,7 @@ func waitImageHealthyTarget(ctx context.Context, e healthReader, id, image strin
 		if err == nil {
 			return nil
 		}
-		if errors.Is(err, errNoEligibleGlobalNodes) || errors.Is(err, errServiceStatusUnavailable) || errors.Is(err, errUnsupportedServiceMode) {
+		if errors.Is(err, errUnsupportedServiceMode) {
 			return err
 		}
 		if !pace.wait(ctx) {

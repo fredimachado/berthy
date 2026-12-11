@@ -1048,10 +1048,7 @@ func (c *Controller) verifyRollout(ctx context.Context, intents []state.Intent, 
 			return errors.New("service changed after verification")
 		}
 		desired, err := snapshotDesiredTasks(live)
-		if err != nil {
-			if errors.Is(err, errServiceStatusUnavailable) {
-				return finalRolloutFailure(err.Error())
-			}
+		if err != nil && !isGlobalSpec(live.Spec) {
 			return errors.New("invalid service mode")
 		}
 		role, ok := app.Roles[i.Role]
@@ -1064,12 +1061,19 @@ func (c *Controller) verifyRollout(ctx context.Context, intents []state.Intent, 
 		}
 		target := replicatedTarget(desired)
 		if isGlobalSpec(live.Spec) {
-			target = rolloutTarget{global: true, desired: func(context.Context) (int, error) { return desired, nil }}
+			budget, err := deployStartupBudget(app)
+			if err != nil {
+				return err
+			}
+			verifyCtx, stop := context.WithTimeout(ctx, budget)
+			_, err = waitHealthyTarget(verifyCtx, c.rollout(), taskMatch{serviceID: live.ID, generation: i.Generation}, targetForSpec(c.rollout(), i.Name, live.Spec, 0), startBudget{uptime: uptime}, rolloutTiming{})
+			stop()
+			if err != nil {
+				return finalRolloutFailure("final health verification failed")
+			}
+			continue
 		}
 		if err = healthyOnceTarget(ctx, c.rollout(), live.ID, i.Generation, target, uptime); err != nil {
-			if errors.Is(err, errNoEligibleGlobalNodes) {
-				return finalRolloutFailure(err.Error())
-			}
 			return finalRolloutFailure("final health verification failed")
 		}
 		if err = waitDrain(ctx, c.rollout(), live.ID, i.Generation); err != nil {

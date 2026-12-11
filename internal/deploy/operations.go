@@ -158,12 +158,9 @@ func (c *Controller) inspectOperation(ctx context.Context, req Request, operatio
 		return b, live, nil, 0, err
 	}
 	if isGlobalSpec(live.Spec) {
-		n, err = snapshotDesiredTasks(live)
+		n, err = startupTaskCount(live)
 		if err != nil {
 			return b, live, nil, 0, err
-		}
-		if n == 0 {
-			return b, live, nil, 0, errNoEligibleGlobalNodes
 		}
 	}
 	return b, live, desired, n, nil
@@ -340,11 +337,15 @@ func (c *Controller) runOperation(ctx context.Context, op state.Operation, actor
 		return state.Outcome{State: "failed", Err: "operation preflight failed"}
 	}
 	var replacement replacementSpec
-	fromDesired, err := snapshotDesiredTasks(live)
+	fromDesired, err := startupTaskCount(live)
 	if json.Unmarshal(live.Spec, &replacement) != nil || err != nil {
 		return state.Outcome{State: "failed", Err: "operation preflight failed"}
 	}
-	budget, err := replacementBudget(m.Apps[req.App], fromDesired, n, replacement.parallelism())
+	toBudget := n
+	if isGlobalSpec(live.Spec) {
+		toBudget = max(1, n)
+	}
+	budget, err := replacementBudget(m.Apps[req.App], fromDesired, toBudget, replacement.parallelism())
 	if err != nil {
 		return state.Outcome{State: "failed", Err: "operation preflight failed"}
 	}
@@ -365,8 +366,10 @@ func (c *Controller) runOperation(ctx context.Context, op state.Operation, actor
 	if _, err = waitHealthyTarget(ctx, c.rollout(), taskMatch{serviceID: b.ServiceID, generation: op.ID}, targetForSpec(c.rollout(), b.Name, desired, n), startBudget{uptime: i.Uptime}, rolloutTiming{}); err != nil {
 		return c.runtimeRecovery(ctx, "health", "service health requires recovery", err)
 	}
-	if err = waitDrain(ctx, c.rollout(), b.ServiceID, op.ID); err != nil {
-		return c.runtimeRecovery(ctx, "drain", "service drain requires recovery", err)
+	if !isGlobalSpec(desired) {
+		if err = waitDrain(ctx, c.rollout(), b.ServiceID, op.ID); err != nil {
+			return c.runtimeRecovery(ctx, "drain", "service drain requires recovery", err)
+		}
 	}
 	// Scaling to or from zero leaves Swarm with no tasks to replace and no update status to wait for.
 	// Global updates finish on per-node health and old-task drain, never waiting for UpdateStatus "completed" (F3).
@@ -478,7 +481,7 @@ func (c *Controller) Wait(ctx context.Context, app, role string) error {
 			Name         string
 			TaskTemplate json.RawMessage
 		}
-		desired, err := snapshotDesiredTasks(live)
+		desired, err := startupTaskCount(live)
 		if json.Unmarshal(live.Spec, &v) != nil || v.Name != b.Name || err != nil {
 			return errors.New("invalid bound service")
 		}
