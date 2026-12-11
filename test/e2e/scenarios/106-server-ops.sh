@@ -214,6 +214,35 @@ expect_contains "ready-node refusal carries exact text" "$out" \
   "api2 is ready; drain it and stop it, or use setup --leave"
 
 # Step 7: drain api2, stop its fakeserver, wait for Swarm to mark it down, then remove api2.
+cluster_state_dir=$(inside "$s1" cat /etc/kedgr/agent.json </dev/null | jq -er '.cluster.state_dir') ||
+  die "cannot read cluster.state_dir from /etc/kedgr/agent.json"
+registered_node_ids() {
+  local snap
+  snap=$(mktemp -d "$private/cluster-snap.XXXXXX") || return 1
+  if ! inside "$s1" sh -ec 'cd "$1" && files=state.db; for s in state.db-wal state.db-shm; do [ -e "$s" ] && files="$files $s"; done; exec tar -cf - $files' sh "$cluster_state_dir" </dev/null | tar -xf - -C "$snap"; then
+    rm -rf "$snap"
+    return 1
+  fi
+  local ids rc=0
+  ids=$(python3 -c '
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    rows = db.execute("SELECT node_id FROM servers ORDER BY node_id").fetchall()
+for (nid,) in rows:
+    print(nid)
+' "$snap/state.db") || rc=$?
+  rm -rf "$snap"
+  [ "$rc" -eq 0 ] || return "$rc"
+  printf '%s\n' "$ids"
+}
+
+reg_before=$(registered_node_ids) || die "cannot list registered servers before remove"
+if grep -Fxq -- "$node3" <<<"$reg_before"; then
+  pass "cluster store holds api2 node ID before remove"
+else
+  fail "cluster store holds api2 node ID before remove" "did not find $node3 in: $reg_before"
+fi
+
 out=$("$BIN" server drain api2 -e "$ENVN" --manifest-dir "$mdir" --timeout 2m </dev/null 2>&1); code=$?
 expect_code "drain api2 before stop succeeds" 0 "$code" "$out"
 close_forward "$s3" || die "could not close forward for $s3"
@@ -225,12 +254,23 @@ printf '%s\n' "$out" >"$LOG/server-ops-remove-api2.out"
 expect_code "remove down api2 succeeds" 0 "$code" "$out"
 expect_contains "remove prints removed text" "$out" "removed api2"
 
-# Prove api2 is absent from both docker node ls and kedgr server list using successful listings.
+# Prove api2 is absent from docker node ls, the cluster registration store, and kedgr server list using successful listings.
 nodes_after=$(complete_listing inside "$s1" docker node ls --format '{{.ID}}') || die "cannot list Swarm nodes after remove"
 if grep -Fxq -- "$node3" <<<"$nodes_after"; then
   fail "api2 node left docker node ls" "still found $node3 in: $nodes_after"
 else
   pass "api2 node left docker node ls"
+fi
+reg_after=$(registered_node_ids) || die "cannot list registered servers after remove"
+if grep -Fxq -- "$node3" <<<"$reg_after"; then
+  fail "cluster store no longer holds api2 node ID after remove" "still found $node3 in: $reg_after"
+else
+  pass "cluster store no longer holds api2 node ID after remove"
+fi
+if grep -Fxq -- "$node2" <<<"$reg_after"; then
+  pass "cluster store still holds api1 node ID after remove"
+else
+  fail "cluster store still holds api1 node ID after remove" "missing $node2 in: $reg_after"
 fi
 srv_after=$(cli server list --json </dev/null 2>"$private/srv-after.stderr"); code=$?
 expect_code "server list succeeds after remove" 0 "$code" "$srv_after"
