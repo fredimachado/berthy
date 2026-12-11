@@ -62,10 +62,8 @@ func cliConfigStep(ctx context.Context, s *Session) (string, string, error) {
 	if s.DryRun {
 		return StatusWouldChange, fmt.Sprintf("would write %s to %s", env, filepath.Base(path)), nil
 	}
-	if s.Opts.CLIConfig == "" {
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return "", "", fmt.Errorf("creating the CLI configuration directory: %w", err)
-		}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", "", fmt.Errorf("creating the CLI configuration directory: %w", err)
 	}
 	if err := agentclient.WriteConfig(path, c); err != nil {
 		return "", "", fmt.Errorf("writing the CLI configuration: %w", err)

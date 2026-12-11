@@ -201,11 +201,9 @@ func runContextAdd(args []string, out, errout io.Writer) int {
 	case !changed:
 		fmt.Fprintf(out, "%s/%s is already at %s in %s (token in $%s)\n", opts.project, opts.env, opts.rawURL, path, opts.tokenEnv)
 	default:
-		if opts.config == "" {
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				fmt.Fprintln(errout, err)
-				return 1
-			}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			fmt.Fprintln(errout, err)
+			return 1
 		}
 		if err := agentclient.WriteConfig(path, c); err != nil {
 			fmt.Fprintln(errout, err)
