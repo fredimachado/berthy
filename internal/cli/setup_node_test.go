@@ -864,6 +864,16 @@ func TestNodeVerifyRefusalsAndTokenRedaction(t *testing.T) {
 			wantText: "the agent sees api1 with node behind",
 		},
 		{
+			name: "agent sees server down even when node hello is current",
+			serversFn: func(_ *int) setup.ServersFunc {
+				return func(context.Context, string, string, string, string) ([]api.Server, error) {
+					return []api.Server{{Name: "api1", Role: "worker", State: "down", Availability: "active", Node: "current"}}, nil
+				}
+			},
+			wantStep: "verify",
+			wantText: "the agent sees api1 as down",
+		},
+		{
 			name: "token redacted from verify diagnostic",
 			serversFn: func(calls *int) setup.ServersFunc {
 				return func(context.Context, string, string, string, string) ([]api.Server, error) {

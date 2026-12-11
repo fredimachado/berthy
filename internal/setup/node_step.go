@@ -597,6 +597,9 @@ func nodeVerifyStep(ctx context.Context, s *Session) (string, string, error) {
 	if !ok {
 		return "", "", fmt.Errorf("the agent does not see %s", s.Opts.Server)
 	}
+	if row.State != "ready" {
+		return "", "", fmt.Errorf("the agent sees %s as %s", s.Opts.Server, redactDoctor(orUnknown(clean(row.State)), token))
+	}
 	if row.Node != "current" {
 		return "", "", fmt.Errorf("the agent sees %s with node %s", s.Opts.Server, redactDoctor(clean(row.Node), token))
 	}

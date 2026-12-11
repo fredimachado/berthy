@@ -53,8 +53,8 @@ func TestDoctorServersCheckStates(t *testing.T) {
 				hs.RegisterForTest(engine.Remote{NodeID: "n2", Address: addr, Token: []byte("tok")}, nil)
 			},
 			nodes: []engine.Node{
-				{ID: "n1", Hostname: "pg", Role: "manager", ManagerReachability: "reachable"},
-				{ID: "n2", Hostname: "api1", Role: "worker"},
+				{ID: "n1", Hostname: "pg", Role: "manager", State: "ready", ManagerReachability: "reachable"},
+				{ID: "n2", Hostname: "api1", Role: "worker", State: "ready"},
 			},
 			wantOK:       true,
 			wantCritical: true,
@@ -67,8 +67,8 @@ func TestDoctorServersCheckStates(t *testing.T) {
 				hs.RegisterForTest(engine.Remote{NodeID: "n2", Address: addr, Token: []byte("tok")}, nil)
 			},
 			nodes: []engine.Node{
-				{ID: "n1", Hostname: "pg", Role: "manager", ManagerReachability: "reachable"},
-				{ID: "n2", Hostname: "api1", Role: "worker"},
+				{ID: "n1", Hostname: "pg", Role: "manager", State: "ready", ManagerReachability: "reachable"},
+				{ID: "n2", Hostname: "api1", Role: "worker", State: "ready"},
 			},
 			wantOK:       false,
 			wantCritical: false,
@@ -81,8 +81,8 @@ func TestDoctorServersCheckStates(t *testing.T) {
 				hs.RegisterForTest(engine.Remote{NodeID: "n2", Address: addr, Token: []byte("tok")}, nil)
 			},
 			nodes: []engine.Node{
-				{ID: "n1", Hostname: "pg", Role: "manager", ManagerReachability: "reachable"},
-				{ID: "n2", Hostname: "api1", Role: "worker"},
+				{ID: "n1", Hostname: "pg", Role: "manager", State: "ready", ManagerReachability: "reachable"},
+				{ID: "n2", Hostname: "api1", Role: "worker", State: "ready"},
 			},
 			wantOK:       false,
 			wantCritical: true,
@@ -95,8 +95,8 @@ func TestDoctorServersCheckStates(t *testing.T) {
 				hs.RegisterForTest(engine.Remote{NodeID: "n2", Address: addr, Token: []byte("tok")}, nil)
 			},
 			nodes: []engine.Node{
-				{ID: "n1", Hostname: "pg", Role: "manager", ManagerReachability: "reachable"},
-				{ID: "n2", Hostname: "api1", Role: "worker"},
+				{ID: "n1", Hostname: "pg", Role: "manager", State: "ready", ManagerReachability: "reachable"},
+				{ID: "n2", Hostname: "api1", Role: "worker", State: "ready"},
 			},
 			wantOK:       false,
 			wantCritical: true,
@@ -109,8 +109,8 @@ func TestDoctorServersCheckStates(t *testing.T) {
 				hs.RegisterForTest(engine.Remote{NodeID: "n2", Address: addr, Token: []byte("tok")}, nil)
 			},
 			nodes: []engine.Node{
-				{ID: "n1", Hostname: "pg", Role: "manager", ManagerReachability: "reachable"},
-				{ID: "n2", Hostname: "api1", Role: "worker"},
+				{ID: "n1", Hostname: "pg", Role: "manager", State: "ready", ManagerReachability: "reachable"},
+				{ID: "n2", Hostname: "api1", Role: "worker", State: "ready"},
 			},
 			wantOK:       false,
 			wantCritical: true,
@@ -123,8 +123,8 @@ func TestDoctorServersCheckStates(t *testing.T) {
 				hs.RegisterForTest(engine.Remote{NodeID: "n2", Address: addr, Token: []byte("tok")}, nil)
 			},
 			nodes: []engine.Node{
-				{ID: "n1", Hostname: "pg", Role: "manager", ManagerReachability: "reachable"},
-				{ID: "n2", Hostname: "api1", Role: "worker"},
+				{ID: "n1", Hostname: "pg", Role: "manager", State: "ready", ManagerReachability: "reachable"},
+				{ID: "n2", Hostname: "api1", Role: "worker", State: "ready"},
 			},
 			wantOK:       false,
 			wantCritical: true,
@@ -134,8 +134,8 @@ func TestDoctorServersCheckStates(t *testing.T) {
 			name:     "unregistered is critical",
 			register: func(*testing.T, *engine.Hosts) {},
 			nodes: []engine.Node{
-				{ID: "n1", Hostname: "pg", Role: "manager", ManagerReachability: "reachable"},
-				{ID: "n2", Hostname: "api1", Role: "worker"},
+				{ID: "n1", Hostname: "pg", Role: "manager", State: "ready", ManagerReachability: "reachable"},
+				{ID: "n2", Hostname: "api1", Role: "worker", State: "ready"},
 			},
 			wantOK:       false,
 			wantCritical: true,
@@ -150,13 +150,27 @@ func TestDoctorServersCheckStates(t *testing.T) {
 				hs.RegisterForTest(engine.Remote{NodeID: "n3", Address: a3, Token: []byte("tok")}, nil)
 			},
 			nodes: []engine.Node{
-				{ID: "n1", Hostname: "pg", Role: "manager", ManagerReachability: "reachable"},
-				{ID: "n2", Hostname: "api1", Role: "worker"},
-				{ID: "n3", Hostname: "api2", Role: "worker"},
+				{ID: "n1", Hostname: "pg", Role: "manager", State: "ready", ManagerReachability: "reachable"},
+				{ID: "n2", Hostname: "api1", Role: "worker", State: "ready"},
+				{ID: "n3", Hostname: "api2", Role: "worker", State: "ready"},
 			},
 			wantOK:       false,
 			wantCritical: true,
 			wantParts:    []string{"api1 behind", "api2 unreachable", "pg agent"},
+		},
+		{
+			name: "down member with current hello is critical",
+			register: func(t *testing.T, hs *engine.Hosts) {
+				addr := helloNode(t, http.StatusOK, hello(nodeproto.Protocol, "n2"))
+				hs.RegisterForTest(engine.Remote{NodeID: "n2", Address: addr, Token: []byte("tok")}, nil)
+			},
+			nodes: []engine.Node{
+				{ID: "n1", Hostname: "pg", Role: "manager", State: "ready", ManagerReachability: "reachable"},
+				{ID: "n2", Hostname: "api1", Role: "worker", State: "down"},
+			},
+			wantOK:       false,
+			wantCritical: true,
+			wantParts:    []string{"api1 down (current)", "pg agent"},
 		},
 	}
 

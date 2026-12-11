@@ -155,13 +155,19 @@ func serversDoctorCheck(ctx context.Context, e *engine.Engine) (api.Check, bool)
 		if !ok {
 			continue
 		}
-		rows = append(rows, api.Server{Name: name, Agent: n.ID == agentNode})
+		rows = append(rows, api.Server{Name: name, Agent: n.ID == agentNode, State: n.State})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
 	setNodeStates(ctx, hs, rows)
 	parts := make([]string, 0, len(rows))
 	var hasBehind, hasFault bool
 	for _, r := range rows {
+		state := serverDoctorState(r.State)
+		if state != "ready" {
+			hasFault = true
+			parts = append(parts, r.Name+" "+state+" ("+r.Node+")")
+			continue
+		}
 		parts = append(parts, r.Name+" "+r.Node)
 		switch r.Node {
 		case "agent", "current":
@@ -179,5 +185,14 @@ func serversDoctorCheck(ctx context.Context, e *engine.Engine) (api.Check, bool)
 		return api.Check{Name: "servers", OK: false, Critical: false, Detail: detail}, true
 	default:
 		return api.Check{Name: "servers", OK: true, Critical: true, Detail: detail}, true
+	}
+}
+
+func serverDoctorState(state string) string {
+	switch state {
+	case "ready", "down", "disconnected", "unknown":
+		return state
+	default:
+		return "unknown"
 	}
 }
