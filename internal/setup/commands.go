@@ -142,3 +142,26 @@ func (r recording) runSSHLogin(ctx context.Context, script string) (Result, erro
 	r.log.exited(res, err)
 	return res, err
 }
+
+func (r recording) runLogin(ctx context.Context, script string) (Result, error) {
+	if lr, ok := r.Runner.(loginRunner); ok {
+		r.log.sending(script)
+		res, err := lr.runLogin(ctx, script)
+		r.log.exited(res, err)
+		return res, err
+	}
+	return r.Run(ctx, script, nil)
+}
+
+func (r recording) connectedLogin() (Login, bool) {
+	if lc, ok := r.Runner.(loginCache); ok {
+		return lc.connectedLogin()
+	}
+	return Login{}, false
+}
+
+func (r recording) setConnectedLogin(l Login) {
+	if lc, ok := r.Runner.(loginCache); ok {
+		lc.setConnectedLogin(l)
+	}
+}
