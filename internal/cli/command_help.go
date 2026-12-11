@@ -27,7 +27,7 @@ func hasHelpSubcommand(cmd, sub string) bool {
 	case "skill":
 		return sub == "print" || sub == "install"
 	case "server":
-		return sub == "list"
+		return sub == "list" || isServerMutationAction(sub)
 	case "context":
 		_, ok := contextCommands[sub]
 		return ok

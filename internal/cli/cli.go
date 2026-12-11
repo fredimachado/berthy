@@ -186,6 +186,16 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 	if cmd == "agent" && len(args) > 0 && args[0] == agentTokenSubcommand {
 		return runAgentToken(args[1:], out, errout)
 	}
+	if cmd == "server" {
+		sub, hasDashDash := serverSubcommand(args)
+		if hasDashDash || (sub != "" && sub != "list" && !isServerMutationAction(sub)) {
+			printRefusal(errout, serverUsage, !slices.Contains(args, "--json"))
+			return 2
+		}
+		if isServerMutationAction(sub) {
+			return runServerMutation(args, out, errout)
+		}
+	}
 	var config, env, project string
 	var jsonOutput, watch, projectGiven, configGiven, envGiven bool
 	var since, tail, grep, role, replica, server string
