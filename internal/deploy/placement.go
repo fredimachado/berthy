@@ -13,6 +13,7 @@ import (
 	"kedgr/internal/dockername"
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
+	"kedgr/internal/state"
 )
 
 // nodeLister is the Swarm manager's node list, which the placement check reads. engine.Cluster has it.
@@ -443,6 +444,46 @@ func (c *Controller) retainedDataStays(ctx context.Context, pc placementView, ap
 		if r.Server != to && !allowedServers[r.Server] {
 			return refuseMove(app, r.Server, to)
 		}
+	}
+	return nil
+}
+
+// accountedRetainedData returns the retained_data rows whose server and kind were checked by the deploy's data-move
+// rules for app in m. An image release that mounts no volumes returns nil so Finish preserves any prior retained_data.
+func (c *Controller) accountedRetainedData(m manifest.Manifest, app string) []state.RetainedData {
+	a, ok := m.Apps[app]
+	if !ok {
+		return nil
+	}
+	agentSrv := ""
+	if c.hosts() != nil {
+		agentSrv = c.hosts().AgentServer()
+	}
+	resolve := func(w manifest.Where) string {
+		if s, pinned := w.(manifest.OnServer); pinned {
+			return s.Server
+		}
+		return agentSrv
+	}
+	switch a.Kind {
+	case "compose":
+		if srv := resolve(m.RoleWhere(app, "")); srv != "" {
+			return []state.RetainedData{{App: app, Server: srv, Kind: "compose"}}
+		}
+	case "image":
+		servers := map[string]bool{}
+		for role := range a.Roles {
+			if len(m.RoleVolumes(app, role)) > 0 {
+				if srv := resolve(m.RoleWhere(app, role)); srv != "" {
+					servers[srv] = true
+				}
+			}
+		}
+		out := make([]state.RetainedData, 0, len(servers))
+		for _, srv := range sortedKeys(servers) {
+			out = append(out, state.RetainedData{App: app, Server: srv, Kind: "image"})
+		}
+		return out
 	}
 	return nil
 }

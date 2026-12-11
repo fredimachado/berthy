@@ -239,3 +239,62 @@ func TestRetainedDataRefusesRedeployAfterNodeLeaves(t *testing.T) {
 		}
 	})
 }
+
+func TestRetainedDataSurvivesVolumeFreeRedeployAndRemoval(t *testing.T) {
+	ctx := context.Background()
+	c, _, hs := newRetainedCluster(t)
+	hs.volumes = map[string]map[string]string{"b": {"proj-test_data": "yes"}}
+
+	// 1. Deploy web with data on b, then remove keeping data on b.
+	if st, opErr, planErr := deployPlaced(t, c, "c1-dep-1", placedManifest(onServer("b"), true, "data:/data")); planErr != nil || st != "succeeded" {
+		t.Fatalf("initial deploy: plan=%v state=%s err=%q", planErr, st, opErr)
+	}
+	if op := runRemoveReq(t, c, "c1-rm-keep", "web", false); op.State != "succeeded" {
+		t.Fatalf("remove keeping data: state=%s err=%q", op.State, op.Err)
+	}
+	want := []state.RetainedData{{App: "web", Server: "b", Kind: "image"}}
+	if got, err := c.Store.RetainedData(ctx, "web"); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("RetainedData after keep = %+v, err=%v, want %+v", got, err, want)
+	}
+
+	// 2. Redeploy web on a without the volume mount: data check did not cover b, so the row on b must stay.
+	if st, opErr, planErr := deployPlaced(t, c, "c1-redep-stateless", placedManifest(onServer("a"), true)); planErr != nil || st != "succeeded" {
+		t.Fatalf("volume-free redeploy on a: plan=%v state=%s err=%q", planErr, st, opErr)
+	}
+	if got, err := c.Store.RetainedData(ctx, "web"); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("RetainedData after volume-free redeploy = %+v, err=%v, want %+v", got, err, want)
+	}
+
+	// 3. Remove the volume-free release again: b's retained row must still be there.
+	if op := runRemoveReq(t, c, "c1-rm-stateless", "web", false); op.State != "succeeded" {
+		t.Fatalf("remove volume-free release: state=%s err=%q", op.State, op.Err)
+	}
+	if got, err := c.Store.RetainedData(ctx, "web"); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("RetainedData after removing volume-free release = %+v, err=%v, want %+v", got, err, want)
+	}
+
+	// 4. Redeploy volume-free on a and remove WITH --volumes: no volume on b was checked or removed, so b's row stays.
+	if st, opErr, planErr := deployPlaced(t, c, "c1-redep-stateless-2", placedManifest(onServer("a"), true)); planErr != nil || st != "succeeded" {
+		t.Fatalf("second volume-free redeploy: plan=%v state=%s err=%q", planErr, st, opErr)
+	}
+	if op := runRemoveReq(t, c, "c1-rm-stateless-vols", "web", true); op.State != "succeeded" {
+		t.Fatalf("remove --volumes on volume-free release: state=%s err=%q", op.State, op.Err)
+	}
+	if got, err := c.Store.RetainedData(ctx, "web"); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("RetainedData after remove --volumes on volume-free release = %+v, err=%v, want %+v", got, err, want)
+	}
+
+	// 5. Trying to mount data on a is still refused because b's retained row survived.
+	const wantMoveA = "app web keeps its data on server b; moving it to a is not supported. Back up its volumes, remove the app with its volumes, then deploy it on a and restore"
+	if st, opErr, planErr := deployPlaced(t, c, "c1-redep-move", placedManifest(onServer("a"), true, "data:/data")); planErr == nil || planErr.Error() != wantMoveA || st != "failed" || opErr != wantMoveA {
+		t.Fatalf("deploy with volume on a: plan=%v state=%s err=%q, want %q", planErr, st, opErr, wantMoveA)
+	}
+
+	// 6. Redeploying with the volume back on b accounts for b and clears the row.
+	if st, opErr, planErr := deployPlaced(t, c, "c1-redep-b", placedManifest(onServer("b"), true, "data:/data")); planErr != nil || st != "succeeded" {
+		t.Fatalf("redeploy on b with volume: plan=%v state=%s err=%q", planErr, st, opErr)
+	}
+	if got, err := c.Store.RetainedData(ctx, "web"); err != nil || len(got) != 0 {
+		t.Fatalf("RetainedData after redeploy on b with volume = %+v, err=%v, want empty", got, err)
+	}
+}

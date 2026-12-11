@@ -36,7 +36,7 @@ func TestAppliedPlacementsReadsWhileOwned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ForgetAppRetaining(ctx, rmOp.ID, "old", []RetainedData{{App: "old", Server: "pg", Kind: "compose"}}); err != nil {
+	if err := s.ForgetAppRetaining(ctx, rmOp.ID, "old", []RetainedData{{App: "old", Server: "pg", Kind: "compose"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Finish(ctx, rmOp.ID, Outcome{State: "succeeded"}); err != nil {

@@ -138,6 +138,8 @@ type Release struct {
 	Manifest                               json.RawMessage
 	Created                                time.Time
 	Bindings                               []Binding
+	// ClearedRetained lists the retained_data rows whose data placement this release accounted for.
+	ClearedRetained []RetainedData
 }
 type Actor struct{ ID, Name, Remote string }
 type SecretInfo struct{ Name, Registry string }
@@ -804,8 +806,13 @@ func (s *Store) Finish(ctx context.Context, id string, o Outcome) error {
 		if _, e = tx.ExecContext(ctx, `INSERT INTO applied VALUES(?,?,?) ON CONFLICT(environment,app) DO UPDATE SET release_id=excluded.release_id`, s.env, r.App, rid); e != nil {
 			return e
 		}
-		if _, e = tx.ExecContext(ctx, `DELETE FROM retained_data WHERE environment=? AND app=?`, s.env, r.App); e != nil {
-			return e
+		for _, cr := range r.ClearedRetained {
+			if (cr.App != "" && cr.App != r.App) || cr.Server == "" || (cr.Kind != "compose" && cr.Kind != "image") {
+				return errors.New("invalid cleared retained data")
+			}
+			if _, e = tx.ExecContext(ctx, `DELETE FROM retained_data WHERE environment=? AND app=? AND server=? AND kind=?`, s.env, r.App, cr.Server, cr.Kind); e != nil {
+				return e
+			}
 		}
 		if e = designateTx(ctx, tx, s.env, r.App, r.Manifest); e != nil {
 			return e
@@ -1553,17 +1560,26 @@ func (s *Store) RetainedData(ctx context.Context, app string) ([]RetainedData, e
 // ForgetApp removes an app's bindings, applied release and any retained-data records, and keeps its release history.
 // Removing managed ingress uses it for the connector app. It requires the environment lock to be held by opID.
 func (s *Store) ForgetApp(ctx context.Context, opID, app string) error {
-	return s.ForgetAppRetaining(ctx, opID, app, nil)
+	return s.forgetApp(ctx, opID, app, true, nil, nil)
 }
 
-// ForgetAppRetaining removes an app's bindings and applied release and replaces its retained-data records in the same
-// transaction, keeping its release history. When retained is empty, any prior retained-data records for app are deleted.
+// ForgetAppRetaining removes an app's bindings and applied release, deletes only the retained-data rows in clear, and
+// records the rows in keep in the same transaction, leaving any other retained-data rows for app untouched.
 // It requires the environment lock to be held by opID.
-func (s *Store) ForgetAppRetaining(ctx context.Context, opID, app string, retained []RetainedData) error {
+func (s *Store) ForgetAppRetaining(ctx context.Context, opID, app string, keep, clear []RetainedData) error {
+	return s.forgetApp(ctx, opID, app, false, keep, clear)
+}
+
+func (s *Store) forgetApp(ctx context.Context, opID, app string, clearAll bool, keep, clear []RetainedData) error {
 	if app == "" {
 		return errors.New("app required")
 	}
-	for _, r := range retained {
+	for _, r := range keep {
+		if (r.App != "" && r.App != app) || r.Server == "" || (r.Kind != "compose" && r.Kind != "image") {
+			return errors.New("invalid retained data")
+		}
+	}
+	for _, r := range clear {
 		if (r.App != "" && r.App != app) || r.Server == "" || (r.Kind != "compose" && r.Kind != "image") {
 			return errors.New("invalid retained data")
 		}
@@ -1582,10 +1598,18 @@ func (s *Store) ForgetAppRetaining(ctx context.Context, opID, app string, retain
 	if _, err = tx.ExecContext(ctx, `DELETE FROM bindings WHERE environment=? AND app=?`, s.env, app); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM retained_data WHERE environment=? AND app=?`, s.env, app); err != nil {
-		return err
+	if clearAll {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM retained_data WHERE environment=? AND app=?`, s.env, app); err != nil {
+			return err
+		}
+	} else {
+		for _, r := range clear {
+			if _, err = tx.ExecContext(ctx, `DELETE FROM retained_data WHERE environment=? AND app=? AND server=? AND kind=?`, s.env, app, r.Server, r.Kind); err != nil {
+				return err
+			}
+		}
 	}
-	for _, r := range retained {
+	for _, r := range keep {
 		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO retained_data(environment,app,server,kind) VALUES(?,?,?,?)`, s.env, app, r.Server, r.Kind); err != nil {
 			return err
 		}

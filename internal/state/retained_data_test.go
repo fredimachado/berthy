@@ -86,10 +86,10 @@ func TestForgetAppRetainingWritesAndClearsRetainedData(t *testing.T) {
 		}
 		return op
 	}
-	deploy := func(reqID, app string) {
+	deploy := func(reqID, app string, cleared ...RetainedData) {
 		t.Helper()
 		op := admit(reqID, "deploy", app)
-		if err := s.Finish(ctx, op.ID, Outcome{State: "succeeded", Release: &Release{App: app, Digest: "d", Manifest: []byte(`{}`)}}); err != nil {
+		if err := s.Finish(ctx, op.ID, Outcome{State: "succeeded", Release: &Release{App: app, Digest: "d", Manifest: []byte(`{}`), ClearedRetained: cleared}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -97,10 +97,10 @@ func TestForgetAppRetainingWritesAndClearsRetainedData(t *testing.T) {
 	deploy("d1", "db")
 	rm1 := admit("rm1", "remove", "db")
 	// Wrong lock holder is refused without touching retained_data.
-	if err := s.ForgetAppRetaining(ctx, "other-op", "db", []RetainedData{{App: "db", Server: "pg", Kind: "compose"}}); !errors.Is(err, ErrConflict) {
+	if err := s.ForgetAppRetaining(ctx, "other-op", "db", []RetainedData{{App: "db", Server: "pg", Kind: "compose"}}, nil); !errors.Is(err, ErrConflict) {
 		t.Fatalf("wrong lock holder err = %v, want ErrConflict", err)
 	}
-	if err := s.ForgetAppRetaining(ctx, rm1.ID, "db", []RetainedData{{App: "db", Server: "pg", Kind: "compose"}}); err != nil {
+	if err := s.ForgetAppRetaining(ctx, rm1.ID, "db", []RetainedData{{App: "db", Server: "pg", Kind: "compose"}}, nil); err != nil {
 		t.Fatalf("ForgetAppRetaining: %v", err)
 	}
 	if err := s.Finish(ctx, rm1.ID, Outcome{State: "succeeded"}); err != nil {
@@ -118,21 +118,25 @@ func TestForgetAppRetainingWritesAndClearsRetainedData(t *testing.T) {
 		t.Fatalf("RetainedData(db) = %+v, want %+v", got, want)
 	}
 
-	// Redeploying db clears its retained_data row in the same transaction as writing applied.
-	deploy("d2", "db")
+	// A release without ClearedRetained leaves retained_data untouched; a release that accounts for (db, pg, compose) clears it.
+	deploy("d2-unmatched", "db")
+	if got, err = s.RetainedData(ctx, "db"); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("RetainedData(db) after unmatched redeploy = %+v, err=%v, want %+v", got, err, want)
+	}
+	deploy("d2", "db", RetainedData{App: "db", Server: "pg", Kind: "compose"})
 	got, err = s.RetainedData(ctx, "db")
 	if err != nil || len(got) != 0 {
-		t.Fatalf("RetainedData(db) after redeploy = %+v, err=%v, want empty", got, err)
+		t.Fatalf("RetainedData(db) after accounted redeploy = %+v, err=%v, want empty", got, err)
 	}
 
-	// Image app with volumes on two servers, then ForgetApp clears all rows for that app.
+	// Image app with volumes on two servers: ForgetAppRetaining preserves untouched rows and clears only listed rows; ForgetApp clears all.
 	deploy("d3", "api")
 	rm2 := admit("rm2", "remove", "api")
 	retainedAPI := []RetainedData{
 		{App: "api", Server: "db1", Kind: "image"},
 		{App: "api", Server: "db2", Kind: "image"},
 	}
-	if err := s.ForgetAppRetaining(ctx, rm2.ID, "api", retainedAPI); err != nil {
+	if err := s.ForgetAppRetaining(ctx, rm2.ID, "api", retainedAPI, nil); err != nil {
 		t.Fatalf("ForgetAppRetaining(api): %v", err)
 	}
 	if err := s.Finish(ctx, rm2.ID, Outcome{State: "succeeded"}); err != nil {
@@ -141,6 +145,16 @@ func TestForgetAppRetainingWritesAndClearsRetainedData(t *testing.T) {
 	all, err := s.RetainedData(ctx, "")
 	if err != nil || !reflect.DeepEqual(all, retainedAPI) {
 		t.Fatalf("RetainedData('') = %+v, err=%v, want %+v", all, err, retainedAPI)
+	}
+	rm2b := admit("rm2b", "remove", "api")
+	if err := s.ForgetAppRetaining(ctx, rm2b.ID, "api", nil, []RetainedData{{App: "api", Server: "db1", Kind: "image"}}); err != nil {
+		t.Fatalf("ForgetAppRetaining partial clear: %v", err)
+	}
+	if err := s.Finish(ctx, rm2b.ID, Outcome{State: "succeeded"}); err != nil {
+		t.Fatal(err)
+	}
+	if all, err = s.RetainedData(ctx, ""); err != nil || !reflect.DeepEqual(all, retainedAPI[1:]) {
+		t.Fatalf("RetainedData('') after clearing db1 = %+v, err=%v, want %+v", all, err, retainedAPI[1:])
 	}
 	rm3 := admit("rm3", "remove", "api")
 	if err := s.ForgetApp(ctx, rm3.ID, "api"); err != nil {

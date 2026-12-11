@@ -1172,7 +1172,7 @@ func (c *Controller) runCompose(ctx context.Context, op state.Operation, actor A
 	if err != nil {
 		return failedWith(errComposeJournal)
 	}
-	release := &state.Release{App: req.App, Digest: composeDigest(req.ComposeFile), Commit: req.Commit, Modified: req.Modified, Manifest: manifestJSON}
+	release := &state.Release{App: req.App, Digest: composeDigest(req.ComposeFile), Commit: req.Commit, Modified: req.Modified, Manifest: manifestJSON, ClearedRetained: c.accountedRetainedData(req.Manifest, req.App)}
 	settings, err := releaseSettings(req, rollback)
 	if err != nil {
 		return failedWith(errComposeJournal)
