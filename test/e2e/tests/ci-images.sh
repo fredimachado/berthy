@@ -24,21 +24,21 @@ fi
 DOCKER
 chmod +x "$DOCKER_BIN"
 bash "$DIR/ci-images.sh" > "$tmp/output"
-[ "$(grep -c '^pull mirror.gcr.io/library/.*@sha256:' "$CALLS")" -eq 5 ]
-[ "$(grep '^pull ' "$CALLS" | sort -u | wc -l)" -eq 5 ]
-[ "$(grep -c '^tag ' "$CALLS")" -eq 6 ]
-for tag in nginx:alpine debian:12 registry:2 registry:2.8.3 postgres:17-alpine alpine:3.20; do
+[ "$(grep -c '^pull mirror.gcr.io/library/.*@sha256:' "$CALLS")" -eq 6 ]
+[ "$(grep '^pull ' "$CALLS" | sort -u | wc -l)" -eq 6 ]
+[ "$(grep -c '^tag ' "$CALLS")" -eq 7 ]
+for tag in nginx:alpine debian:12 registry:2 registry:2.8.3 postgres:17-alpine redis:7-alpine alpine:3.20; do
   grep -q "^tag mirror.gcr.io/library/.*@sha256:.* $tag$" "$CALLS"
 done
-grep -c '^pulled ' "$tmp/output" | grep -qx 5
+grep -c '^pulled ' "$tmp/output" | grep -qx 6
 
 : > "$CALLS"
 rm -f "$CALLS.pull-count"
 FAIL_PULLS=1 bash "$DIR/ci-images.sh" > "$tmp/output"
-[ "$(grep -c '^pull mirror.gcr.io/library/.*@sha256:' "$CALLS")" -eq 6 ]
-[ "$(grep -c '^tag ' "$CALLS")" -eq 6 ]
-[ "$(grep -c '^pulled ' "$tmp/output")" -eq 5 ]
-for tag in nginx:alpine debian:12 registry:2 registry:2.8.3 postgres:17-alpine alpine:3.20; do
+[ "$(grep -c '^pull mirror.gcr.io/library/.*@sha256:' "$CALLS")" -eq 7 ]
+[ "$(grep -c '^tag ' "$CALLS")" -eq 7 ]
+[ "$(grep -c '^pulled ' "$tmp/output")" -eq 6 ]
+for tag in nginx:alpine debian:12 registry:2 registry:2.8.3 postgres:17-alpine redis:7-alpine alpine:3.20; do
   grep -q "^tag mirror.gcr.io/library/.*@sha256:.* $tag$" "$CALLS"
 done
 

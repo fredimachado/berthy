@@ -64,7 +64,7 @@ jobs:
             sleep 30
           done
 
-  # The local reusable workflow checks out github.sha and runs all six full shards.
+  # The local reusable workflow checks out github.sha and runs all seven full shards.
   # Publishing waits for it, independently of the earlier CI run's scope. It runs for a tag push only: a dry run checks the
   # build and signing, and the tag run tests the same commit again before Publish.
   full-e2e:
