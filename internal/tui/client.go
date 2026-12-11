@@ -63,8 +63,15 @@ type (
 		app  string
 		rows []historyRow
 	}
-	dfMsg        dfInfo
-	statsSeedMsg struct{ samples []metrics.Sample }
+	dfMsg struct {
+		dfInfo
+		gen int
+	}
+	statsSeedMsg struct {
+		gen     int
+		samples []metrics.Sample
+	}
+	serversMsg struct{ rows []api.Server }
 	// errMsg is a failed fetch. network is true when the agent could not be reached at all.
 	errMsg struct {
 		src     string
@@ -227,18 +234,44 @@ func (c *client) fetchHistory(app string) tea.Cmd {
 	})
 }
 
+func serverQuery(base, server string) string {
+	if server == "" {
+		return base
+	}
+	part := "server=" + url.QueryEscape(server)
+	if base == "" {
+		return part
+	}
+	return base + "&" + part
+}
+
+func (c *client) fetchServers() tea.Cmd {
+	return c.fetch("servers", "servers", "", func(b []byte) (tea.Msg, error) {
+		v, err := decodeJSON[[]api.Server](b)
+		return serversMsg{rows: v}, err
+	})
+}
+
 func (c *client) fetchDF() tea.Cmd {
-	return c.fetch("df", "df", "", func(b []byte) (tea.Msg, error) {
+	return c.fetchDFFor("", 0)
+}
+
+func (c *client) fetchDFFor(server string, gen int) tea.Cmd {
+	return c.fetch("df", "df", serverQuery("", server), func(b []byte) (tea.Msg, error) {
 		v, err := decodeJSON[dfInfo](b)
-		return dfMsg(v), err
+		return dfMsg{dfInfo: v, gen: gen}, err
 	})
 }
 
 // fetchStatsSeed reads the last ten minutes of samples, which seed the CPU sparkline.
 func (c *client) fetchStatsSeed() tea.Cmd {
-	return c.fetch("stats", "stats", "since=10m", func(b []byte) (tea.Msg, error) {
+	return c.fetchStatsSeedFor("", 0)
+}
+
+func (c *client) fetchStatsSeedFor(server string, gen int) tea.Cmd {
+	return c.fetch("stats", "stats", serverQuery("since=10m", server), func(b []byte) (tea.Msg, error) {
 		v, err := decodeJSON[[]metrics.Sample](b)
-		return statsSeedMsg{samples: v}, err
+		return statsSeedMsg{gen: gen, samples: v}, err
 	})
 }
 
@@ -364,7 +397,11 @@ func (c *client) streamLogs(ctx context.Context, app string, gen int, send func(
 
 // streamStats follows the host and container samples the agent takes.
 func (c *client) streamStats(ctx context.Context, gen int, send func(tea.Msg)) {
-	c.follow(ctx, "stats", gen, "stats", func() string { return "watch=1" }, func(event, data string) error {
+	c.streamStatsFor(ctx, "", gen, send)
+}
+
+func (c *client) streamStatsFor(ctx context.Context, server string, gen int, send func(tea.Msg)) {
+	c.follow(ctx, "stats", gen, "stats", func() string { return serverQuery("watch=1", server) }, func(event, data string) error {
 		switch event {
 		case "stats":
 			var s metrics.Sample

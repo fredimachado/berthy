@@ -1,0 +1,213 @@
+package tui
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"kedgr/internal/api"
+	"kedgr/internal/metrics"
+
+	"charm.land/bubbles/v2/spinner"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+)
+
+func fixtureServersTwo() []api.Server {
+	return []api.Server{
+		{
+			Name:         "api1",
+			Role:         "worker",
+			Agent:        false,
+			Address:      "10.0.0.12",
+			State:        "ready",
+			Availability: "active",
+			Tasks:        2,
+			Node:         "current",
+		},
+		{
+			Name:         "pg",
+			Role:         "manager",
+			Agent:        true,
+			Address:      "10.0.0.11",
+			State:        "ready",
+			Availability: "active",
+			Tasks:        1,
+			Node:         "agent",
+		},
+	}
+}
+
+func checkExactSize(t *testing.T, view string, w, h int) {
+	t.Helper()
+	lines := strings.Split(view, "\n")
+	if len(lines) != h {
+		t.Errorf("got %d lines, want %d", len(lines), h)
+	}
+	for i, line := range lines {
+		if got := lipgloss.Width(line); got != w {
+			t.Errorf("line %d is %d cells wide, want %d: %q", i, got, w, line)
+		}
+	}
+}
+
+func TestServersTwoGolden(t *testing.T) {
+	m := loadedModel(t, 120, 40)
+	t.Cleanup(m.shutdown)
+	keys(m, "3")
+	send(m, serversMsg{rows: fixtureServersTwo()})
+	gen := m.server.gen
+	var samples []metrics.Sample
+	for i := range 30 {
+		samples = append(samples, fixtureSample(testNow.Add(time.Duration(i-30)*10*time.Second), float64(10+(i*7)%80)))
+	}
+	send(m,
+		statsSeedMsg{gen: gen, samples: samples},
+		dfMsg{dfInfo: fixtureDF(), gen: gen},
+		batchMsg{kind: "stats", gen: gen, closed: true, msgs: []tea.Msg{
+			streamStateMsg{gen: gen, kind: "stats", state: streamLive},
+			statsMsg{gen: gen, sample: fixtureSample(testNow, 64)},
+		}},
+	)
+	out := plain(m)
+	checkExactSize(t, out, 120, 40)
+	if strings.Contains(strings.ToLower(out), "drain") {
+		t.Fatalf("server tab must not expose a drain action:\n%s", out)
+	}
+	golden(t, "servers-two", out)
+
+	for _, sz := range []struct{ w, h int }{{80, 24}, {60, 14}} {
+		checkExactSize(t, plain(resized(m, sz.w, sz.h)), sz.w, sz.h)
+	}
+}
+
+func TestServerTabSelectSwitchesStatsQuery(t *testing.T) {
+	var mu sync.Mutex
+	var queries []string
+	record := func(path, rawQuery string) {
+		mu.Lock()
+		queries = append(queries, path+"?"+rawQuery)
+		mu.Unlock()
+	}
+	snapshot := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), queries...)
+	}
+
+	sampleFor := func(server string) metrics.Sample {
+		cpu := 64.0
+		if server == "api1" {
+			cpu = 25.0
+		}
+		return fixtureSample(testNow, cpu)
+	}
+
+	serversJSON, err := json.Marshal(fixtureServersTwo())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dfJSON, err := json.Marshal(fixtureDF())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c, _ := agentServer(t, map[string]http.HandlerFunc{
+		"/v1/projects/demo/environments/prod/servers": func(w http.ResponseWriter, r *http.Request) {
+			record("servers", r.URL.RawQuery)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(serversJSON)
+		},
+		"/v1/projects/demo/environments/prod/df": func(w http.ResponseWriter, r *http.Request) {
+			record("df", r.URL.RawQuery)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(dfJSON)
+		},
+		"/v1/projects/demo/environments/prod/stats": func(w http.ResponseWriter, r *http.Request) {
+			record("stats", r.URL.RawQuery)
+			srv := r.URL.Query().Get("server")
+			sm := sampleFor(srv)
+			if r.URL.Query().Get("watch") == "1" {
+				b, mErr := json.Marshal(sm)
+				if mErr != nil {
+					http.Error(w, "marshal", http.StatusInternalServerError)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintf(w, "event: stats\ndata: %s\n\n", b)
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+				return
+			}
+			b, mErr := json.Marshal([]metrics.Sample{sm})
+			if mErr != nil {
+				http.Error(w, "marshal", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(b)
+		},
+	})
+
+	m := NewModel(c, "prod", func() time.Time { return testNow })
+	t.Cleanup(m.shutdown)
+	m.noAnim = true
+	send(m, tea.WindowSizeMsg{Width: 120, Height: 40}, appsMsg{apps: fixtureApps()})
+
+	driveUntil := func(cmd tea.Cmd, done func(string) bool, desc string) {
+		t.Helper()
+		watchdog := time.NewTimer(5 * time.Second)
+		defer watchdog.Stop()
+		pending := []tea.Cmd{cmd}
+		for !done(plain(m)) {
+			if len(pending) == 0 {
+				t.Fatalf("did not reach %s:\n%s", desc, plain(m))
+			}
+			var next []tea.Cmd
+			for _, p := range pending {
+				for _, msg := range expand(t, p, watchdog.C) {
+					if _, tick := msg.(spinner.TickMsg); tick {
+						continue
+					}
+					if _, nc := m.Update(msg); nc != nil {
+						next = append(next, nc)
+					}
+				}
+			}
+			pending = next
+		}
+	}
+
+	_, cmd := m.Update(keypress("3"))
+	driveUntil(cmd, func(out string) bool {
+		return strings.Contains(out, "api1") && strings.Contains(out, "pg") && strings.Contains(out, "64%")
+	}, "initial two-server view for pg")
+
+	if strings.Contains(strings.ToLower(plain(m)), "drain") {
+		t.Fatalf("server tab must not expose a drain action:\n%s", plain(m))
+	}
+
+	// Move cursor up from pg (row 1) to api1 (row 0) and confirm stats?server=api1 and df?server=api1 are used.
+	_, cmd = m.Update(keypress("up"))
+	driveUntil(cmd, func(out string) bool {
+		return strings.Contains(out, "Host · api1") && strings.Contains(out, "25%")
+	}, "selected api1 meters")
+
+	got := snapshot()
+	for _, want := range []string{
+		"servers?",
+		"stats?since=10m&server=api1",
+		"stats?watch=1&server=api1",
+		"df?server=api1",
+	} {
+		if !slices.Contains(got, want) {
+			t.Errorf("missing request %q in %v", want, got)
+		}
+	}
+	checkExactSize(t, plain(m), 120, 40)
+}

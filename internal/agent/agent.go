@@ -586,6 +586,7 @@ func (rt *routeRuntime) handleDoctor(call routeCall) {
 	mounts, _ := hostDisk() //nolint:errcheck // rootDiskCheck reports a missing root mount as unavailable.
 	checks = append(checks, rootDiskCheck(mounts))
 	var dockerVersion engine.DaemonVersion
+	var swarmControl bool
 	var h engine.Host
 	if h, err = agentHost(e); err == nil {
 		dockerVersion, err = h.Version(ctx)
@@ -602,6 +603,7 @@ func (rt *routeRuntime) handleDoctor(call routeCall) {
 			if info, infoErr := h.Info(ctx); infoErr != nil {
 				checks = append(checks, api.Check{Name: "swarm_manager", Critical: true, Detail: "unavailable"})
 			} else {
+				swarmControl = info.Swarm.ControlAvailable
 				checks = append(checks, api.Check{Name: "swarm_manager", OK: info.Swarm.ControlAvailable, Critical: true, Detail: info.Swarm.LocalNodeState})
 				if check, ok := memoryLimitCheck(info.MemoryLimit); ok {
 					checks = append(checks, check)
@@ -662,6 +664,11 @@ func (rt *routeRuntime) handleDoctor(call routeCall) {
 		}
 	}
 	checks = append(checks, hostDoctorChecks(r.Context(), e, c.Listen)...)
+	if swarmControl {
+		if check, ok := serversDoctorCheck(ctx, e); ok {
+			checks = append(checks, check)
+		}
+	}
 	if c.clusterChecks != nil {
 		checks = append(checks, c.clusterChecks(r.Context())...)
 	}

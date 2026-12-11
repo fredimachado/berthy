@@ -35,9 +35,9 @@ mcp_check() {
 }
 
 only_read_tools() {
-  mcp_check "$1" "lists exactly the ten read tools" '
+  mcp_check "$1" "lists exactly the eleven read tools" '
     (.tools | sort) == ["describe_resource", "doctor", "get_deploy_diagnostics", "get_stats",
-      "list_approvals", "list_backups", "list_console_logs", "list_deploys", "list_resources", "wait_for_resources"]'
+      "list_approvals", "list_backups", "list_console_logs", "list_deploys", "list_resources", "list_servers", "wait_for_resources"]'
 }
 
 mcp_stderr() {

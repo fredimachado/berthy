@@ -501,7 +501,7 @@ func TestServerGolden(t *testing.T) {
 		for i := 0; i < 30; i++ {
 			samples = append(samples, fixtureSample(testNow.Add(time.Duration(i-30)*10*time.Second), float64(10+(i*7)%80)))
 		}
-		send(m, statsSeedMsg{samples: samples}, dfMsg(fixtureDF()),
+		send(m, serversMsg{}, statsSeedMsg{samples: samples}, dfMsg{dfInfo: fixtureDF()},
 			batchMsg{kind: "stats", gen: gen, closed: true, msgs: []tea.Msg{streamStateMsg{gen: gen, kind: "stats", state: streamLive}, statsMsg{gen: gen, sample: fixtureSample(testNow, 64)}}})
 		golden(t, "server-"+s.name, plain(m))
 		m.shutdown()

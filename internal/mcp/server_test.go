@@ -230,7 +230,7 @@ func TestToolsListIsExactlyTheToolSet(t *testing.T) {
 		}
 	}
 	sort.Strings(names)
-	want := []string{"describe_resource", "doctor", "execute_resource_command", "get_deploy_diagnostics", "get_stats", "list_approvals", "list_backups", "list_console_logs", "list_deploys", "list_resources", "wait_for_resources"}
+	want := []string{"describe_resource", "doctor", "execute_resource_command", "get_deploy_diagnostics", "get_stats", "list_approvals", "list_backups", "list_console_logs", "list_deploys", "list_resources", "list_servers", "wait_for_resources"}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Fatalf("tools %v", names)
 	}
@@ -261,7 +261,7 @@ func TestTheZeroConfigOffersOnlyReadTools(t *testing.T) {
 		names = append(names, tool.Name)
 	}
 	slices.Sort(names)
-	want := []string{"describe_resource", "doctor", "get_deploy_diagnostics", "get_stats", "list_approvals", "list_backups", "list_console_logs", "list_deploys", "list_resources", "wait_for_resources"}
+	want := []string{"describe_resource", "doctor", "get_deploy_diagnostics", "get_stats", "list_approvals", "list_backups", "list_console_logs", "list_deploys", "list_resources", "list_servers", "wait_for_resources"}
 	if !slices.Equal(names, want) {
 		t.Errorf("tools %v, want %v", names, want)
 	}
@@ -289,6 +289,7 @@ func TestReadToolsMapToTheAgentRoutes(t *testing.T) {
 		key   string // the key the agent's array is wrapped in; empty when the agent's object is passed on
 	}{
 		{"ps", "list_resources", nil, "apps", "", `[{"ref":{"kind":"image","name":"api"}}]`, "resources"},
+		{"servers", "list_servers", nil, "servers", "", `[{"name":"pg","role":"manager","state":"ready","availability":"active","node":"agent","tasks":1}]`, "servers"},
 		{"describe", "describe_resource", map[string]any{"resource_name": "api"}, "apps/api", "", `{"name":"api","roles":[]}`, ""},
 		{"describe qualified", "describe_resource", map[string]any{"resource_name": "compose:db"}, "apps/compose:db", "", `{"name":"db"}`, ""},
 		{"history", "list_deploys", map[string]any{"resource_name": "api"}, "history/api", "", `[{"operation_id":"op1","state":"failed","reason":"task failed"}]`, "deploys"},
@@ -1123,5 +1124,57 @@ func TestListConsoleLogsReadsProducerTimestamp(t *testing.T) {
 	res := okResult(t, call(t, connect(t, testConfig(u, t.TempDir())), "list_console_logs", map[string]any{"resource_name": "api"}))
 	if got := text(t, res); !strings.Contains(got, at.Format(time.RFC3339Nano)) || !strings.Contains(got, "producer row") {
 		t.Fatalf("console log %q", got)
+	}
+}
+
+func TestListServersTool(t *testing.T) {
+	agent, u := newFakeAgent(t)
+	body := `[{"name":"pg","role":"manager","agent":true,"address":"10.0.0.1","state":"ready","availability":"active","tasks":1,"labels":{"tier":"db"},"node":"agent"},{"name":"api1","role":"worker","address":"10.0.0.2","state":"ready","availability":"active","tasks":2,"labels":{"tier":"api"},"node":"current"}]`
+	agent.on("GET", "servers", http.StatusOK, body)
+	cfg := testConfig(u, t.TempDir())
+	cfg.Writes = false
+	cs := connect(t, cfg)
+
+	list, err := cs.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDesc := "List the servers of the agent's cluster: name, role, state, availability, node, this environment's running tasks and labels. Read-only. Same as kedgr server list."
+	var found bool
+	for _, tool := range list.Tools {
+		if tool.Name == "list_servers" {
+			found = true
+			if tool.Description != wantDesc {
+				t.Errorf("description = %q, want %q", tool.Description, wantDesc)
+			}
+			if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+				t.Errorf("list_servers ReadOnlyHint = %+v", tool.Annotations)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("list_servers tool not registered")
+	}
+
+	res := okResult(t, call(t, cs, "list_servers", nil))
+	req := agent.only(t)
+	if req.Method != "GET" || req.Path != base+"servers" || req.Query != "" || req.Auth != "Bearer "+testToken {
+		t.Fatalf("agent request %+v", req)
+	}
+	if !strings.Contains(text(t, res), "2 servers: pg, api1") {
+		t.Errorf("summary = %q, want '2 servers: pg, api1'", text(t, res))
+	}
+	raw, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shaped struct {
+		Servers []api.Server `json:"servers"`
+	}
+	if err := json.Unmarshal(raw, &shaped); err != nil {
+		t.Fatalf("decode structured content: %v (%s)", err, raw)
+	}
+	if len(shaped.Servers) != 2 || shaped.Servers[0].Name != "pg" || shaped.Servers[1].Name != "api1" || shaped.Servers[1].Node != "current" || shaped.Servers[1].Tasks != 2 {
+		t.Fatalf("servers = %+v", shaped.Servers)
 	}
 }
