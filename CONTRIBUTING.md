@@ -39,13 +39,21 @@ Setting it up once:
    environment, so it never reads the secret. Then push the tag. That release is the first signed one. Earlier releases have
    no `checksums.txt.sig`, and only CLIs of their own versions download them.
 
+Rotating the release key: `kedgr update` on a released CLI accepts a release only when one of the keys that CLI embeds
+signed it. The publish job checks each release against the previous stable release's keys. To change the key, first ship
+a release that embeds both the old and the new public key and is still signed with the old one. Switch
+`RELEASE_SIGNING_KEY` to the new seed only for the release after it. A CLI older than that bridging release updates to it
+first with `kedgr update --version <the bridging release>`.
+
+A leaked seed cannot be bridged, because a signature made with it proves nothing. The release that replaces it embeds
+only the new public key and is signed with the new seed. The previous release's CLIs cannot verify it, so `kedgr update`
+refuses it and operators install that release by hand, as its release notes must say. The publish step that checks the
+previous release's keys fails for that release by design. The commit that replaces the key also removes that step for
+that one release, in the same reviewed change. The next release restores it.
+
 A key pair whose seed was ever pasted into a file, a commit, an issue or a log is discarded: generate a new pair and replace
-both the secret and the embedded key. Never move a leaked or swapped seed back into the secret.
+both the secret and the embedded key using the procedure above. Never move a leaked or swapped seed back into the secret.
 
 Before every release tag: the tag points only at a reviewed commit on `main` that contains the signing workflow and the
 embedded public key. GitHub runs the workflow file of the tagged commit, so a tag on an older commit would publish through
 that commit's unsigned workflow. The tag ruleset decides who can create the tag; the person creating it checks the commit.
-
-Replacing the key: add the new `pub:` line to `parseKeys` and replace the environment secret before the next tag. A CLI
-checks only the release of its own version, so removing the old public key affects only CLIs built after the removal.
-Remove it at once if the old seed may have leaked.

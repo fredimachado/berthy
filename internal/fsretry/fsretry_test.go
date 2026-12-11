@@ -3,6 +3,8 @@ package fsretry
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -55,4 +57,34 @@ func checkRetry(t *testing.T, refusals int, result error, isRefused func(error) 
 				got, calls, elapsed, lastErr, wantCalls, wantElapsed)
 		}
 	})
+}
+
+func TestRemove(t *testing.T) {
+	dir := t.TempDir()
+
+	file := filepath.Join(dir, "file.txt")
+	if err := os.WriteFile(file, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Remove(file); err != nil {
+		t.Fatalf("Remove(file) = %v", err)
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("file still exists after Remove: %v", err)
+	}
+
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(sub, "keep.txt")
+	if err := os.WriteFile(nested, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Remove(sub); err == nil {
+		t.Fatal("Remove(non-empty dir) succeeded, want error")
+	}
+	if got, err := os.ReadFile(nested); err != nil || string(got) != "keep" {
+		t.Fatalf("nested file after failed Remove(dir) = (%q, %v), want (\"keep\", nil)", got, err)
+	}
 }

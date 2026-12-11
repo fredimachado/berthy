@@ -49,6 +49,8 @@ chmod +x kedgr-$OS-$ARCH && sudo mv kedgr-$OS-$ARCH /usr/local/bin/kedgr
 kedgr version
 ```
 
+A CLI newer than v2.1.0 can install later releases with `kedgr update`.
+
 With the GitHub CLI: `gh release download v2.1.0 -R fredimachado/kedgr -p 'kedgr-linux-amd64' -p checksums.txt`.
 
 See [Verifying a release](docs/user-guide.md#verifying-a-release) for how setup checks the signature and how to verify a download yourself.

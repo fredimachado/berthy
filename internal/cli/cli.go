@@ -85,6 +85,9 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		}
 		return runIn(expanded, out, errout, aliasDir, aliasSel)
 	}
+	if cmd == "update" {
+		return runUpdate(args, out, errout)
+	}
 	if cmd == "version" {
 		// Local: it prints this build's version and needs no agent or config.
 		return runVersion(args, out, errout)

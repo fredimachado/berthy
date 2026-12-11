@@ -256,6 +256,7 @@ func TestLocalHelpListsDeclaredFlags(t *testing.T) {
 		options localFlags
 	}{
 		{[]string{"version"}, versionFlags(new(bool))},
+		{[]string{"update"}, updateFlags(&updateOptions{})},
 		{[]string{"config", configSchemaSubcommand}, configSchemaFlags(new(bool))},
 		{[]string{"agent", agentTokenSubcommand}, agentTokenFlags(&agentTokenOptions{})},
 	} {

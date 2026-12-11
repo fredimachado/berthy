@@ -382,7 +382,38 @@ Every signed release publishes, next to the five `kedgr-<os>-<arch>` files:
 - `checksums.txt.sig`, a signature over the line `kedgr release <version>` followed by `checksums.txt`. The release workflow makes it with the project's release key. Setup checks it for you when it downloads the agent.
 - A build provenance attestation for each binary. It ties the file's digest to this repository, the release workflow and the tag. To check a file you downloaded yourself, use the GitHub CLI. For example, `gh attestation verify kedgr-linux-amd64 --repo fredimachado/kedgr` checks that the attestation for that file came from a workflow of this repository. Add `--signer-workflow fredimachado/kedgr/.github/workflows/release.yml` and `--source-ref refs/tags/<version>` to require the release workflow and the tag you expect.
 
-Releases published before signing began have no `checksums.txt.sig` and no attestation. A CLI of one of those versions still downloads its own release and checks only `checksums.txt`. A newer CLI downloads only its own version, which is signed. To install an unsigned release with a newer CLI, download and check the file yourself and pass it with `--binary`.
+Releases published before signing began have no `checksums.txt.sig` and no attestation. A CLI of one of those versions still downloads its own release and checks only `checksums.txt`. When setup downloads a release, it downloads only the CLI's own version, which is signed. To install an unsigned release with a newer CLI, download and check the file yourself and pass it with `--binary`.
+
+#### Updating the CLI
+
+Run `kedgr update` on the machine where you use the CLI. It needs no agent, manifest or token. It finds the latest stable release and, when it is newer than this CLI:
+
+1. Fetches `checksums.txt` and `checksums.txt.sig` and checks the signature for that release with the release keys built into this CLI.
+2. Downloads the file for this CLI's platform and checks its SHA-256 against the signed checksum.
+3. Runs the new file with `version --json` to check that it reports the expected version and a release build.
+4. Swaps the checked file into place, keeping the previous binary beside it.
+
+For example, updating a CLI installed at `/home/me/bin/kedgr` prints:
+
+```text
+updated kedgr v2.1.0 to v2.2.0
+the previous binary is at /home/me/bin/kedgr.old
+agents keep their version: run kedgr setup to upgrade one
+```
+
+If this CLI is already the latest release, or is newer than it, nothing is installed. An agent keeps its version: use the newer CLI to run `kedgr setup` again to upgrade an agent.
+
+- `--check` reports whether a release is available and changes no file. It also verifies the release's signed checksums and checks that it has a file for this platform, without downloading the binary. For example, `kedgr update --check` can print `kedgr v2.2.0 is available; this CLI is v2.1.0`.
+- `--version VERSION` chooses that release instead of the latest. Give the full version with its leading `v`, such as `v2.1.0`. It can choose an older release or a prerelease. If that exact version is already installed, nothing changes.
+- `--json` prints one indented object on stdout. On success it has `ok: true`, `status` (`updated`, `current`, `newer` or `available`), `current` and `version`. An update also includes `path` and `previous`. On failure it has `ok: false` and `error`; the message is also printed on stderr. Usage errors exit `2` with the message on stderr and nothing on stdout, so they print no JSON object.
+
+The usage line is `usage: kedgr update [--check] [--version VERSION] [--json]`. A missing `--version` value, a positional argument or `--` prints that line and exits `2`. An undeclared flag, such as `--nope`, prints `unknown flag --nope` and exits `2`. An invalid version prints `--version must be a release version such as v2.1.0` and exits `2`. A successful update, check or run with nothing to do exits `0`; a refusal or failure exits `1`.
+
+The command refuses a development build and a Linux machine where a Kedgr agent is installed, or where it cannot check for one. `kedgr setup` upgrades an agent. It also refuses a release without a signature or one signed by a key this CLI does not know. If a signing key has changed, update first to an earlier signed release that this CLI can verify with `--version`, or verify and install the release by hand. If the binary's folder is not writable, the update fails and tells you to use the rights needed to change that folder. It does not ask for elevated rights or run `sudo` itself.
+
+With `KEDGR_RELEASE_URL` set, the mirror has no latest release: `--version` is required, even with `--check`. The download base accepts `https`, or `http` on a loopback or private address, as setup does.
+
+The previous binary stays beside the new one as `kedgr.old`, or `kedgr.exe.old` on Windows. Each successful update replaces this one previous copy. To go back, stop any running Kedgr CLI processes, move the current binary aside and rename the previous file to `kedgr` or `kedgr.exe`. On Windows, an interruption between the two renames can leave the current binary missing; rename `kedgr.exe.old` back in that case too.
 
 #### The `verify` step
 
@@ -550,9 +581,9 @@ kedgr.todo.prod.91c0aa11bb22cc33.key: already saved
 
 A second run against a working install repairs what is missing. It preserves the existing encryption key, tokens, and data. Any key copy on your machine stays in place, and apps keep running. Run one `kedgr setup` at a time against a server: two runs that add different environments can read the same `agent.json` and lose one entry. (A setup lock is planned: #53.)
 
-Running it with a **newer CLI**, or with `--binary`, **upgrades the agent**. An older release CLI refuses to replace a newer agent. Upgrade the CLI or pass `--binary` to install another build. Only the agent restarts. Apps keep running. Setup uses a retained Kedgr probe on the server to wait for the agent to answer. It allows one minute per hosted environment in the new configuration, plus 30 seconds per start. An agent hosting one environment gets 90 seconds and an agent hosting two gets 150 seconds. A failed or inactive service ends the wait early.
+Running it with a **newer CLI**, or with `--binary`, **upgrades the agent**. An older release CLI refuses to replace a newer agent. Upgrade the CLI with `kedgr update` or pass `--binary` to install another build. Only the agent restarts. Apps keep running. Setup uses a retained Kedgr probe on the server to wait for the agent to answer. It allows one minute per hosted environment in the new configuration, plus 30 seconds per start. An agent hosting one environment gets 90 seconds and an agent hosting two gets 150 seconds. A failed or inactive service ends the wait early.
 
-During an upgrade from the previous release to the next, either CLI can use `kedgr ps` and preview a deploy against either agent with a manifest both releases support. If `min_version` requires a newer release, upgrade the CLI or run `kedgr setup` with the newer CLI to upgrade the agent, as indicated by the refusal. `kedgr doctor` advises upgrading whichever side is older.
+During an upgrade from the previous release to the next, either CLI can use `kedgr ps` and preview a deploy against either agent with a manifest both releases support. If `min_version` requires a newer release, run `kedgr update` to upgrade the CLI, or run `kedgr setup` with the newer CLI to upgrade the agent, as indicated by the refusal. `kedgr doctor` advises upgrading whichever side is older.
 
 Before swapping the binary on an upgrade, setup stops the agent and saves its cluster and hosted databases, including their WAL files. Setup keeps one generation of the previous binary, configuration, and saved state. **If the new agent does not answer, setup restores the saved state and previous files** before restarting the previous agent. The error includes the agent's last log lines when available. If state restoration fails, the service stays stopped. On a first install setup stops the service and leaves it stopped. If the SSH connection is lost after the swap, setup reports the connection failure and leaves recovery to the server. A transient server-side timer checks the agent and performs the same recovery if it does not answer. Setup and the timer coordinate their recovery on the server, so setup can report the timer’s result if it finishes first. The timer does not survive a reboot.
 
@@ -718,7 +749,7 @@ kedgr agent-info -e prod
 
 `kedgr version` needs no agent. It prints the CLI's version and platform (`kedgr dev linux/amd64` for a development build). `--json` prints an object with `version`, `release`, `os` and `arch`.
 
-`kedgr doctor` asks the agent to check itself, and prints the CLI's and the agent's versions first. If the agent is an older release, it adds a note that `kedgr setup` upgrades the agent; if the agent is newer, it says to upgrade this CLI. It exits `1` when a critical check fails.
+`kedgr doctor` asks the agent to check itself, and prints the CLI's and the agent's versions first. If the agent is an older release, it adds a note that `kedgr setup` upgrades the agent; if the agent is newer, it says to upgrade this CLI. It exits `1` when a critical check fails. Run `kedgr update` to upgrade the CLI.
 
 When this machine has no regular file at the current state key's expected setup filename under `~/.kedgr/keys`, doctor also prints, for example:
 
@@ -842,7 +873,7 @@ aliases:
 
 - The words are separated by spaces. Quotes are not interpreted, so a value with a quote is refused.
 - `-e` and `--config` cannot be in an alias. You give the environment on the command line or with `$KEDGR_ENV`.
-- An alias cannot take the name of a built-in command, such as `deploy` or `ps`. Its first word must be a command that talks to the agent, not another alias, `mcp`, `ui` or `setup`.
+- An alias cannot take the name of a built-in command, such as `deploy`, `ps` or `update`. Its first word must be a command that talks to the agent, not another alias, `mcp`, `ui` or `setup`. If a manifest already has an alias named `update`, `kedgr update` runs the built-in command instead, and every alias in that manifest is refused with `alias update shadows the built-in command update` until that alias is renamed.
 - `kedgr config validate` checks the aliases and names the one that is wrong. A manifest holds at most 64.
 - An overlay's alias replaces the base alias of the same name.
 
@@ -3585,7 +3616,7 @@ Run the same command against the new server to remove the stopped copy a move le
 usage: kedgr <command> [arguments]
   help           List commands and their summaries
   version        Print the CLI version and platform
-  docs           Print the manifest reference
+  update         Replace this CLI with the latest release
 ```
 
 Use `kedgr help <command> [subcommand]` to see its usage and flags without running it. `-h` and `--help` request help only in a Kedgr flag position before `--`. For example, `kedgr help run` shows help for `run`.
@@ -3697,6 +3728,7 @@ Flags that belong to one command only: `--detailed-exitcode` (`deploy`), `--reve
 | `context list` | `--config`, `--check`, `--json` | With `--check`, ask each agent to confirm its project and environment; exit 1 if any check fails. One row per context: project, environment, URL, token variable, `yes` or `no` for whether the variable is set, and `stored`, `not stored`, or `unknown` for the stored token. Never a token. With no entries, or a missing file, prints `no contexts configured`; with `--json`, `[]`. |
 | `context remove` | `--project`, `-e`, `--config`, `--delete-token` | Remove one context from the CLI configuration. `--delete-token` deletes its stored token first. |
 | `version` | `--json` | The CLI's version and platform. |
+| `update` | `--check`, `--version`, `--json` | Replace this CLI with the latest release, or the one `--version` names. Exit 0 when updated or nothing to do, 1 on a refusal or failure, 2 for usage. |
 | `config validate` | `-e`, `--manifest-dir` | Check the merged manifest. Prints `manifest valid`. |
 | `config show` | `-e`, `--manifest-dir`, `--json`, `--origin` | Print the merged manifest. With `--origin`, one line per value with the file and line that set it, or `default`. |
 | `config schema` | `--overlay` | Print a JSON Schema (draft-07) of the manifest, or with `--overlay` of an overlay, for an editor. Needs no `-e`. |
@@ -4082,7 +4114,7 @@ Besides these, Kedgr creates Docker objects: Swarm services named `<project>-<en
 - **No proxy and no certificates.** Kedgr ships no reverse proxy. Public traffic enters through Cloudflare Tunnel (managed) or an app you run yourself.
 - **Limited secret interpolation.** A template (`env.template`) joins secrets into one value with `${NAME}` only: no defaults, no nesting, no URL encoding and no references to variables. Kedgr can make a random secret on the server with `kedgr secret generate`. See step 2 and [generating a random secret](#generate-a-random-secret).
 - **Secrets live in the agent's store.** There is no external secret manager. Remote `kedgr setup` saves a copy of the encryption key under `~/.kedgr/keys`; store another in a password manager or vault.
-- **No `kedgr update`.** Upgrade the agent by running `kedgr setup` again with a newer CLI.
+- **`kedgr update` updates only the CLI.** Upgrade the agent by running `kedgr setup` again with the newer CLI.
 - **No starter manifest.** There is no command that writes one. Start from `examples/todo` and check it with `kedgr config validate`.
 - **No web UI, and no long-term logs or metrics.** Kedgr keeps the last hour of metrics in memory and stores no logs. Export metrics over OpenTelemetry and send logs to a backend of your choice.
 - **Telegram and one HTTP webhook are the only alert channels.** Email, Slack and the others are reached through the webhook.

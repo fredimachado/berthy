@@ -105,3 +105,4 @@
 102-server-list 25
 101-migrate 540
 103-remote-host 240
+104-cli-update 90

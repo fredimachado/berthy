@@ -24,6 +24,10 @@ const (
 	dataDir        = "/var/lib/kedgr"
 )
 
+// AgentMarkers are the paths whose presence shows a Kedgr agent is installed on a Linux machine: the systemd unit, the
+// configuration directory and the data directory.
+func AgentMarkers() []string { return []string{unitPath, agentConfigDir, dataDir} }
+
 // guardUnit names the transient rollback unit.
 const guardUnit = "kedgr-activation-guard"
 

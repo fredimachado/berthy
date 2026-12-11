@@ -258,6 +258,28 @@ jobs:
         run: |
           "$RUNNER_TEMP/releasesign" verify "$VERSION" checksums.txt checksums.txt.sig
 
+      # Released CLIs run kedgr update, which trusts only the keys they embed.
+      - name: Verify the signature with the previous stable release's keys
+        working-directory: dist
+        env:
+          RELEASESIGN: ${{ runner.temp }}/releasesign
+        run: |
+          tag=$(bash "$GITHUB_WORKSPACE/scripts/release/previous-release-keys.sh" tag)
+          keys=$(bash "$GITHUB_WORKSPACE/scripts/release/previous-release-keys.sh" keys)
+          if [ -z "$keys" ]; then
+            echo "There is no earlier signed stable release to check."
+            exit 0
+          fi
+          while IFS= read -r key; do
+            key_file=$(mktemp "$RUNNER_TEMP/previous-release.XXXXXX.pub")
+            printf '%s\n' "$key" > "$key_file"
+            if "$RUNNER_TEMP/releasesign" verify --public-key-file "$key_file" "$VERSION" checksums.txt checksums.txt.sig; then
+              exit 0
+            fi
+          done <<< "$keys"
+          echo "::error::The previous release $tag does not embed the key that signed $VERSION: its CLIs could not update to it. See CONTRIBUTING.md, rotating the release key."
+          exit 1
+
       - name: Check the release assets
         run: |
           want=$(printf '%s\n' kedgr-darwin-amd64 kedgr-darwin-arm64 kedgr-linux-amd64 kedgr-linux-arm64 kedgr-windows-amd64.exe checksums.txt checksums.txt.sig | sort)
@@ -300,6 +322,7 @@ jobs:
       - name: Check out the commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Go
@@ -336,3 +359,24 @@ jobs:
             echo "::error::The keys embedded in internal/releasesig accept the dry run's ephemeral key."
             exit 1
           fi
+
+      # Exercise the previous-release lookup without exposing the release signing seed to a dry run.
+      - name: Check the previous stable release refuses the dry run's key
+        working-directory: dist
+        env:
+          RELEASESIGN: ${{ runner.temp }}/releasesign
+        run: |
+          tag=$(bash "$GITHUB_WORKSPACE/scripts/release/previous-release-keys.sh" tag)
+          keys=$(bash "$GITHUB_WORKSPACE/scripts/release/previous-release-keys.sh" keys)
+          if [ -z "$keys" ]; then
+            echo "There is no earlier signed stable release to check."
+            exit 0
+          fi
+          while IFS= read -r key; do
+            key_file=$(mktemp "$RUNNER_TEMP/previous-release.XXXXXX.pub")
+            printf '%s\n' "$key" > "$key_file"
+            if "$RUNNER_TEMP/releasesign" verify --public-key-file "$key_file" "$VERSION" checksums.txt checksums.txt.sig; then
+              echo "::error::The previous release $tag accepts the dry run's ephemeral key."
+              exit 1
+            fi
+          done <<< "$keys"
