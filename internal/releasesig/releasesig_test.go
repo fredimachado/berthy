@@ -130,3 +130,40 @@ func TestEncodedKeysParseBack(t *testing.T) {
 		t.Fatalf("round trip: %v %v", err1, err2)
 	}
 }
+
+func TestDigest(t *testing.T) {
+	seed, pub := testKey(t, 1)
+	keys := []ed25519.PublicKey{pub}
+	digest1 := strings.Repeat("1", 64)
+	digest2 := strings.Repeat("2", 64)
+	binarySums := []byte(digest2 + " *kedgr-linux-amd64\n")
+	dupSums := []byte(digest1 + "  kedgr-linux-amd64\n" + digest2 + "  kedgr-linux-amd64\n")
+	prefixSums := []byte(digest1 + "  kedgr-linux-amd64x\n")
+
+	for _, tc := range []struct {
+		name       string
+		keys       []ed25519.PublicKey
+		version    string
+		checksums  []byte
+		sig        []byte
+		asset      string
+		wantDigest string
+		wantErr    error
+	}{
+		{"one line for the asset", keys, "v1.0.0", testSums, Sign(seed, "v1.0.0", testSums), "kedgr-linux-amd64", digest1, nil},
+		{"binary-mode line", keys, "v1.0.0", binarySums, Sign(seed, "v1.0.0", binarySums), "kedgr-linux-amd64", digest2, nil},
+		{"no line for the asset", keys, "v1.0.0", testSums, Sign(seed, "v1.0.0", testSums), "kedgr-linux-arm64", "", ErrNoEntry},
+		{"two lines for the asset", keys, "v1.0.0", dupSums, Sign(seed, "v1.0.0", dupSums), "kedgr-linux-amd64", "", ErrManyEntries},
+		{"another version", keys, "v1.0.1", testSums, Sign(seed, "v1.0.0", testSums), "kedgr-linux-amd64", "", ErrSignature},
+		{"malformed signature", keys, "v1.0.0", testSums, []byte("not base64!\n"), "kedgr-linux-amd64", "", ErrMalformed},
+		{"no keys", nil, "v1.0.0", testSums, Sign(seed, "v1.0.0", testSums), "kedgr-linux-amd64", "", ErrNoKeys},
+		{"exact name", keys, "v1.0.0", prefixSums, Sign(seed, "v1.0.0", prefixSums), "kedgr-linux-amd64", "", ErrNoEntry},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Digest(tc.keys, tc.version, tc.checksums, tc.sig, tc.asset)
+			if !errors.Is(err, tc.wantErr) || got != tc.wantDigest {
+				t.Fatalf("Digest = (%q, %v), want (%q, %v)", got, err, tc.wantDigest, tc.wantErr)
+			}
+		})
+	}
+}

@@ -10,13 +10,16 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
 var (
-	ErrNoKeys    = errors.New("no release signing key")
-	ErrMalformed = errors.New("not a release signature")
-	ErrSignature = errors.New("the signature does not match")
+	ErrNoKeys      = errors.New("no release signing key")
+	ErrMalformed   = errors.New("not a release signature")
+	ErrSignature   = errors.New("the signature does not match")
+	ErrNoEntry     = errors.New("no checksum entry for the file")
+	ErrManyEntries = errors.New("more than one checksum entry for the file")
 )
 
 // Keys are the public keys of Kedgr's release signing keys. The repository owner adds each one, as the pub:<base64> line
@@ -128,4 +131,29 @@ func Verify(pubs []ed25519.PublicKey, version string, checksums, sig []byte) err
 		}
 	}
 	return ErrSignature
+}
+
+var sumLine = regexp.MustCompile(`^([0-9a-f]{64}) [ *](.+)$`)
+
+// Digest verifies that sig signs checksums for version with one of pubs, and returns the SHA-256 (64 lowercase hex
+// digits) that checksums names for asset. It returns ErrNoKeys, ErrMalformed or ErrSignature from Verify, ErrNoEntry
+// when no line names asset, and ErrManyEntries when more than one does.
+func Digest(pubs []ed25519.PublicKey, version string, checksums, sig []byte, asset string) (string, error) {
+	if err := Verify(pubs, version, checksums, sig); err != nil {
+		return "", err
+	}
+	var digests []string
+	for _, line := range strings.Split(string(checksums), "\n") {
+		if m := sumLine.FindStringSubmatch(line); m != nil && m[2] == asset {
+			digests = append(digests, m[1])
+		}
+	}
+	switch len(digests) {
+	case 0:
+		return "", ErrNoEntry
+	case 1:
+		return digests[0], nil
+	default:
+		return "", ErrManyEntries
+	}
 }
