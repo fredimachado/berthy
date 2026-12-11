@@ -5,10 +5,14 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -182,6 +187,123 @@ func TestLatestRedirect(t *testing.T) {
 			t.Fatalf("Requests() = %v, want [/latest]", gotReqs)
 		}
 	})
+
+	t.Run("client timeout applies", func(t *testing.T) {
+		var hasDeadline bool
+		client := &http.Client{
+			Timeout: 5 * time.Second,
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				_, hasDeadline = req.Context().Deadline()
+				return &http.Response{
+					StatusCode: http.StatusFound,
+					Header:     http.Header{"Location": []string{"/releases/tag/v2.1.0"}},
+					Body:       io.NopCloser(strings.NewReader("")),
+				}, nil
+			}),
+		}
+		got, err := latest(context.Background(), client, "https://example.com/latest")
+		if err != nil || got != "v2.1.0" {
+			t.Fatalf("latest = (%q, %v), want (\"v2.1.0\", nil)", got, err)
+		}
+		if !hasDeadline {
+			t.Fatal("Client.Timeout did not set a request context deadline")
+		}
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+type timeoutNetError struct{}
+
+func (timeoutNetError) Error() string   { return "i/o timeout" }
+func (timeoutNetError) Timeout() bool   { return true }
+func (timeoutNetError) Temporary() bool { return true }
+
+func TestHTTPErrorCause(t *testing.T) {
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	expiredCtx, expire := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer expire()
+
+	t.Run("context canceled", func(t *testing.T) {
+		cause, unusable := httpErrorCause(canceledCtx, &url.Error{Op: "Get", URL: "https://secret.example/?k=1", Err: context.Canceled})
+		if unusable || !errors.Is(cause, context.Canceled) {
+			t.Fatalf("httpErrorCause = (%v, %v), want (context.Canceled, false)", cause, unusable)
+		}
+		cause, unusable = httpErrorCause(context.Background(), &url.Error{Op: "Get", URL: "https://secret.example/?k=1", Err: context.Canceled})
+		if unusable || !errors.Is(cause, context.Canceled) {
+			t.Fatalf("httpErrorCause = (%v, %v), want (context.Canceled, false)", cause, unusable)
+		}
+	})
+
+	t.Run("context deadline exceeded", func(t *testing.T) {
+		cause, unusable := httpErrorCause(expiredCtx, &url.Error{Op: "Get", URL: "https://secret.example/?k=1", Err: context.DeadlineExceeded})
+		if unusable || !errors.Is(cause, context.DeadlineExceeded) {
+			t.Fatalf("httpErrorCause = (%v, %v), want (context.DeadlineExceeded, false)", cause, unusable)
+		}
+		cause, unusable = httpErrorCause(context.Background(), &url.Error{Op: "Get", URL: "https://secret.example/?k=1", Err: context.DeadlineExceeded})
+		if unusable || !errors.Is(cause, context.DeadlineExceeded) {
+			t.Fatalf("httpErrorCause = (%v, %v), want (context.DeadlineExceeded, false)", cause, unusable)
+		}
+	})
+
+	for _, tc := range []struct {
+		name         string
+		err          error
+		want         string
+		wantUnusable bool
+	}{
+		{
+			name: "DNS error",
+			err:  &url.Error{Op: "Get", URL: "https://secret.example/?k=1", Err: &net.OpError{Op: "dial", Err: &net.DNSError{Name: "secret.example", Err: "no such host"}}},
+			want: "the host name could not be resolved",
+		},
+		{
+			name: "timeout error",
+			err:  &url.Error{Op: "Get", URL: "https://secret.example/?k=1", Err: timeoutNetError{}},
+			want: "the request timed out",
+		},
+		{
+			name: "unknown authority",
+			err:  &url.Error{Op: "Get", URL: "https://secret.example/?k=1", Err: x509.UnknownAuthorityError{}},
+			want: "the server's certificate could not be verified",
+		},
+		{
+			name: "certificate invalid",
+			err:  &url.Error{Op: "Get", URL: "https://secret.example/?k=1", Err: x509.CertificateInvalidError{}},
+			want: "the server's certificate could not be verified",
+		},
+		{
+			name: "hostname error",
+			err:  &url.Error{Op: "Get", URL: "https://secret.example/?k=1", Err: x509.HostnameError{Host: "secret.example"}},
+			want: "the server's certificate could not be verified",
+		},
+		{
+			name: "tls certificate verification error",
+			err:  &url.Error{Op: "Get", URL: "https://secret.example/?k=1", Err: &tls.CertificateVerificationError{Err: errors.New("secret")}},
+			want: "the server's certificate could not be verified",
+		},
+		{
+			name: "connection error",
+			err:  &url.Error{Op: "Get", URL: "https://secret.example/?k=1", Err: &net.OpError{Op: "dial", Err: errors.New("connection refused")}},
+			want: "the connection failed",
+		},
+		{
+			name:         "unparseable redirect",
+			err:          &url.Error{Op: "Get", URL: "https://secret.example/?k=1", Err: errors.New(`failed to parse Location header "/%?sig=SENTINEL"`)},
+			want:         "the response could not be used",
+			wantUnusable: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cause, unusable := httpErrorCause(context.Background(), tc.err)
+			if cause == nil || cause.Error() != tc.want || unusable != tc.wantUnusable {
+				t.Fatalf("httpErrorCause = (%v, %v), want (%q, %v)", cause, unusable, tc.want, tc.wantUnusable)
+			}
+		})
+	}
 }
 
 func testBinaryBytes(t *testing.T) []byte {
@@ -953,10 +1075,13 @@ func TestDownloadErrorOmitsRedirectURL(t *testing.T) {
 	prev := []byte("previous kedgr binary")
 	asset := AssetName(runtime.GOOS, runtime.GOARCH)
 
-	t.Run("redirected asset connection failure", func(t *testing.T) {
-		dead := httptest.NewServer(http.NotFoundHandler())
-		deadURL := dead.URL
-		dead.Close()
+	t.Run("redirected asset aborted connection", func(t *testing.T) {
+		var reached atomic.Bool
+		dest := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			reached.Store(true)
+			panic(http.ErrAbortHandler)
+		}))
+		defer dest.Close()
 
 		site := selfupdatetest.NewSite(t)
 		site.Publish("v2.1.0", asset, served)
@@ -973,7 +1098,7 @@ func TestDownloadErrorOmitsRedirectURL(t *testing.T) {
 			case "/dl/v2.1.0/checksums.txt.sig":
 				_, _ = w.Write(sig)
 			case "/dl/v2.1.0/" + asset:
-				w.Header().Set("Location", deadURL+"/blob?sig=SENTINEL")
+				w.Header().Set("Location", dest.URL+"/blob?sig=SENTINEL")
 				w.WriteHeader(http.StatusFound)
 			default:
 				http.NotFound(w, r)
@@ -997,8 +1122,11 @@ func TestDownloadErrorOmitsRedirectURL(t *testing.T) {
 		}
 
 		_, err := Run(context.Background(), cfg, Request{})
+		if !reached.Load() {
+			t.Fatal("request never reached destination server")
+		}
 		if err == nil {
-			t.Fatal("Run succeeded despite closed redirect target")
+			t.Fatal("Run succeeded despite aborted redirect target")
 		}
 		if strings.Contains(err.Error(), "SENTINEL") || strings.Contains(err.Error(), "?") {
 			t.Fatalf("error leaked redirect URL/query: %q", err.Error())
@@ -1011,6 +1139,72 @@ func TestDownloadErrorOmitsRedirectURL(t *testing.T) {
 		}
 		assertNoUpdateLeftovers(t, dir, target)
 	})
+
+	for _, tc := range []struct {
+		name     string
+		badPath  string
+		wantFile string
+	}{
+		{"unparseable redirect for checksums.txt", "/dl/v2.1.0/checksums.txt", "checksums.txt"},
+		{"unparseable redirect for asset", "/dl/v2.1.0/" + asset, asset},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			site := selfupdatetest.NewSite(t)
+			site.Publish("v2.1.0", asset, served)
+			sums := bytes.Clone(site.Files["v2.1.0"]["checksums.txt"])
+			sig := bytes.Clone(site.Files["v2.1.0"]["checksums.txt.sig"])
+
+			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == tc.badPath {
+					w.Header().Set("Location", "/%?sig=SENTINEL")
+					w.WriteHeader(http.StatusFound)
+					return
+				}
+				switch r.URL.Path {
+				case "/latest":
+					w.Header().Set("Location", "/releases/tag/v2.1.0")
+					w.WriteHeader(http.StatusFound)
+				case "/dl/v2.1.0/checksums.txt":
+					_, _ = w.Write(sums)
+				case "/dl/v2.1.0/checksums.txt.sig":
+					_, _ = w.Write(sig)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer front.Close()
+
+			dir := t.TempDir()
+			target := installTestTarget(t, dir, targetName(), prev, 0o755)
+			beforeHash := fileSHA256(t, target)
+
+			cfg := Config{
+				Current:    "v2.0.0",
+				OS:         runtime.GOOS,
+				Arch:       runtime.GOARCH,
+				Executable: target,
+				Base:       front.URL + "/dl",
+				LatestURL:  front.URL + "/latest",
+				Keys:       selfupdatetest.Keys(),
+				Client:     front.Client(),
+			}
+
+			_, err := Run(context.Background(), cfg, Request{})
+			if err == nil {
+				t.Fatal("Run succeeded despite unparseable redirect")
+			}
+			if strings.Contains(err.Error(), "SENTINEL") || strings.Contains(err.Error(), "?") {
+				t.Fatalf("error leaked Location header: %q", err.Error())
+			}
+			if !strings.Contains(err.Error(), tc.wantFile) || !strings.Contains(err.Error(), "v2.1.0") {
+				t.Fatalf("error missing file or version: %q", err.Error())
+			}
+			if got := fileSHA256(t, target); got != beforeHash {
+				t.Fatalf("target hash changed")
+			}
+			assertNoUpdateLeftovers(t, dir, target)
+		})
+	}
 
 	t.Run("context canceled propagates", func(t *testing.T) {
 		dir := t.TempDir()

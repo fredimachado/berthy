@@ -5,12 +5,15 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -291,24 +294,60 @@ func verifiedAssetDigest(ctx context.Context, client *http.Client, cfg Config, v
 	}
 }
 
-func unwrapURLError(err error) error {
-	for {
-		var ue *url.Error
-		if !errors.As(err, &ue) || ue.Err == nil {
-			return err
-		}
-		err = ue.Err
+var (
+	errDNSFailed       = errors.New("the host name could not be resolved")
+	errRequestTimedOut = errors.New("the request timed out")
+	errCertVerify      = errors.New("the server's certificate could not be verified")
+	errConnFailed      = errors.New("the connection failed")
+	errUnusableResp    = errors.New("the response could not be used")
+)
+
+// httpErrorCause turns a failed HTTP request or body read into a fixed cause so nothing the site sent
+// and no URL ever reaches an error message. unusable is true for the catch-all response cause.
+func httpErrorCause(ctx context.Context, err error) (cause error, unusable bool) {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err(), false
 	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled, false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded, false
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return errDNSFailed, false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return errRequestTimedOut, false
+	}
+	var (
+		unknownAuth x509.UnknownAuthorityError
+		certInvalid x509.CertificateInvalidError
+		hostErr     x509.HostnameError
+		tlsVerify   *tls.CertificateVerificationError
+	)
+	if errors.As(err, &unknownAuth) || errors.As(err, &certInvalid) || errors.As(err, &hostErr) || errors.As(err, &tlsVerify) {
+		return errCertVerify, false
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		return errConnFailed, false
+	}
+	return errUnusableResp, true
 }
 
 func fetchLimited(ctx context.Context, client *http.Client, rawURL, file, ver string, limit int64, isSig bool) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("downloading %s of release %s: %w", file, ver, unwrapURLError(err))
+		cause, _ := httpErrorCause(ctx, err)
+		return nil, fmt.Errorf("downloading %s of release %s: %w", file, ver, cause)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("downloading %s of release %s: %w", file, ver, unwrapURLError(err))
+		cause, _ := httpErrorCause(ctx, err)
+		return nil, fmt.Errorf("downloading %s of release %s: %w", file, ver, cause)
 	}
 	defer resp.Body.Close()
 
@@ -320,7 +359,8 @@ func fetchLimited(ctx context.Context, client *http.Client, rawURL, file, ver st
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("downloading %s of release %s: %w", file, ver, unwrapURLError(err))
+		cause, _ := httpErrorCause(ctx, err)
+		return nil, fmt.Errorf("downloading %s of release %s: %w", file, ver, cause)
 	}
 	if int64(len(data)) > limit {
 		if isSig {
@@ -350,11 +390,13 @@ func downloadAsset(ctx context.Context, client *http.Client, base, ver, asset, w
 	rawURL := strings.TrimRight(base, "/") + "/" + ver + "/" + asset
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return fmt.Errorf("downloading %s of release %s: %w", asset, ver, unwrapURLError(err))
+		cause, _ := httpErrorCause(ctx, err)
+		return fmt.Errorf("downloading %s of release %s: %w", asset, ver, cause)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("downloading %s of release %s: %w", asset, ver, unwrapURLError(err))
+		cause, _ := httpErrorCause(ctx, err)
+		return fmt.Errorf("downloading %s of release %s: %w", asset, ver, cause)
 	}
 	defer resp.Body.Close()
 
@@ -364,7 +406,8 @@ func downloadAsset(ctx context.Context, client *http.Client, base, ver, asset, w
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(resp.Body, maxDownloadBytes+1))
 	if err != nil {
-		return fmt.Errorf("downloading %s of release %s: %w", asset, ver, unwrapURLError(err))
+		cause, _ := httpErrorCause(ctx, err)
+		return fmt.Errorf("downloading %s of release %s: %w", asset, ver, cause)
 	}
 	if n > maxDownloadBytes || hex.EncodeToString(h.Sum(nil)) != wantDigest {
 		return &Refusal{Text: fmt.Sprintf("the downloaded %s does not match the signed checksum of release %s", asset, ver)}
@@ -415,18 +458,20 @@ func latest(ctx context.Context, client *http.Client, rawURL string) (string, er
 	if client == nil {
 		client = NewClient()
 	}
-	tr := client.Transport
-	if tr == nil {
-		tr = http.DefaultTransport
-	}
+	noRedirect := *client
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return "", r13
 	}
-	resp, err := tr.RoundTrip(req)
+	resp, err := noRedirect.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("reading the latest release from %s: %w", host, unwrapURLError(err))
+		cause, unusable := httpErrorCause(ctx, err)
+		if unusable {
+			return "", r13
+		}
+		return "", fmt.Errorf("reading the latest release from %s: %w", host, cause)
 	}
 	defer resp.Body.Close()
 
