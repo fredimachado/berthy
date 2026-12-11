@@ -494,7 +494,7 @@ func TestComposePlanRefusesUndeclaredExistingProjectBindVolume(t *testing.T) {
 			want: []string{want},
 		},
 		{
-			name:     "existing bind inside root when file drops volumes",
+			name: "existing bind inside root when file drops volumes",
 			existing: map[string]engine.VolumeInfo{
 				"shop-test-db_data": {Driver: "local", Options: map[string]string{"type": "none", "o": "rbind", "device": root + "/shop-test-db/data"}},
 			},

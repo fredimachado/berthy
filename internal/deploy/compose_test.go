@@ -905,11 +905,11 @@ func TestBuildComposePlanBlockers(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "compose")
 	hostPath := filepath.Join(t.TempDir(), "srv", "data")
 	cfg := composeConfigFile{Services: map[string]composeConfigService{
-		"open":    svc(composeConfigPort{Published: "8080"}),
-		"wild":    svc(composeConfigPort{HostIP: "0.0.0.0", Published: "9090"}),
-		"v6":      svc(composeConfigPort{HostIP: "::", Published: "7070"}),
-		"private": svc(composeConfigPort{HostIP: "127.0.0.1", Published: "6060"}),
-		"unused":  svc(composeConfigPort{}),
+		"open":       svc(composeConfigPort{Published: "8080"}),
+		"wild":       svc(composeConfigPort{HostIP: "0.0.0.0", Published: "9090"}),
+		"v6":         svc(composeConfigPort{HostIP: "::", Published: "7070"}),
+		"private":    svc(composeConfigPort{HostIP: "127.0.0.1", Published: "6060"}),
+		"unused":     svc(composeConfigPort{}),
 		"builder":    {Build: json.RawMessage(`{"context":"."}`)},
 		"binder":     {Volumes: []composeConfigMount{{Type: "bind", Source: filepath.Join(root, "shop-test-db", "data")}}},
 		"rootbinder": {Volumes: []composeConfigMount{{Type: "bind", Source: root}}},

@@ -733,8 +733,8 @@ func TestRemoteComposeExistingBindVolumeBlocksSwitchToNewVolume(t *testing.T) {
 	hs := c.Hosts.(networkHosts)
 	b := hs.by["b"].(networkHost)
 	b.composeDocker = newComposeDocker()
-	b.composeDocker.projectVolumes = []string{"shop-test-db_data"}
-	b.composeDocker.volumeInfo = map[string]engine.VolumeInfo{
+	b.projectVolumes = []string{"shop-test-db_data"}
+	b.volumeInfo = map[string]engine.VolumeInfo{
 		"shop-test-db_data": {
 			Driver:  "local",
 			Options: map[string]string{"type": "none", "o": "bind", "device": nodeproto.ComposeDir(project) + "/data"},

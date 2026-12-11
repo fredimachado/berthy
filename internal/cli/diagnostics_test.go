@@ -48,6 +48,10 @@ func (composeDiagnosticEngine) ComposeContainers(context.Context, string) ([]eng
 
 func (composeDiagnosticEngine) VolumeExists(context.Context, string) (bool, error) { return false, nil }
 
+func (composeDiagnosticEngine) ProjectVolumes(context.Context, string) ([]string, error) {
+	return nil, nil
+}
+
 type failedDiagnosticCompose struct{ stderr string }
 
 func (f failedDiagnosticCompose) Run(_ context.Context, r engine.ComposeRun) ([]byte, []byte, error) {

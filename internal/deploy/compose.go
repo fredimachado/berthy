@@ -432,21 +432,21 @@ func composeHashes(out []byte) (map[string]string, error) {
 
 // composeInputs is everything buildComposePlan needs, so the plan can be tested without Docker or the Compose CLI.
 type composeInputs struct {
-	Project, App  string
-	Root          string // the Compose root; a bind mount inside it would be replaced by the next deploy
-	Stateful      bool
-	AllowRecreate bool // the request carries --allow-recreate and an administrator token
-	Adopt         bool
-	Admin         bool // the request carries an administrator token; settings that reach the host need one
-	Config        composeConfigFile
-	Hashes        map[string]string
-	Containers    []engine.ComposeContainer
+	Project, App   string
+	Root           string // the Compose root; a bind mount inside it would be replaced by the next deploy
+	Stateful       bool
+	AllowRecreate  bool // the request carries --allow-recreate and an administrator token
+	Adopt          bool
+	Admin          bool // the request carries an administrator token; settings that reach the host need one
+	Config         composeConfigFile
+	Hashes         map[string]string
+	Containers     []engine.ComposeContainer
 	VolumeExists   map[string]bool                // by resolved volume name, for every non-external volume
 	Volumes        map[string]engine.VolumeInfo   // by resolved volume name, what Docker reports for each existing non-external volume
 	ProjectVolumes map[string]engine.VolumeInfo   // by Docker volume name, existing volumes labelled with this project
 	HostVolumes    map[string]bool                // by Compose volume key
-	Sources       map[string]composeVolumeSource // by Compose volume key, which values the source file interpolates
-	Expected      map[string]composeExpected     // by service; nil unless the app is stateful (then only the hash is compared)
+	Sources        map[string]composeVolumeSource // by Compose volume key, which values the source file interpolates
+	Expected       map[string]composeExpected     // by service; nil unless the app is stateful (then only the hash is compared)
 	// Unresolved are the services Compose hashes with their references resolved (resolvedHash) whose resolved hash could
 	// not be read. Their plain hash proves nothing, so an existing container of one is recreated.
 	Unresolved map[string]bool
