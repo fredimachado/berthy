@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"net"
 	"net/http"
@@ -29,6 +30,7 @@ type retainedHost struct {
 	downs          []engine.ComposeRun
 	compose        ComposeRunner
 	keepVolsOnDown bool
+	removeVolErr   error
 	postDownVolErr error
 	postDownVolFn  func(ctx context.Context, project string) ([]string, error)
 	downRan        bool
@@ -94,8 +96,24 @@ func (h *retainedHost) InspectContainer(_ context.Context, id string) (engine.Co
 func (h *retainedHost) RemoveVolume(_ context.Context, name string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.removeVolErr != nil {
+		return h.removeVolErr
+	}
 	if h.volumes != nil {
 		delete(h.volumes, name)
+	}
+	for proj, vols := range h.projectVolumes {
+		filtered := vols[:0]
+		for _, v := range vols {
+			if v != name {
+				filtered = append(filtered, v)
+			}
+		}
+		if len(filtered) == 0 {
+			delete(h.projectVolumes, proj)
+		} else {
+			h.projectVolumes[proj] = filtered
+		}
 	}
 	h.removed = append(h.removed, name)
 	return nil
@@ -130,6 +148,11 @@ func (h *retainedHost) RunCompose(ctx context.Context, r engine.ComposeRun) ([]b
 	if down, ok := r.Command.(engine.ComposeDown); ok {
 		h.downRan = true
 		if down.Volumes && !h.keepVolsOnDown && h.projectVolumes != nil {
+			for _, v := range h.projectVolumes[r.Project] {
+				if h.volumes != nil {
+					delete(h.volumes, v)
+				}
+			}
 			delete(h.projectVolumes, r.Project)
 		}
 		h.mu.Unlock()
@@ -514,7 +537,7 @@ func TestComposeDownVolumesConfirmsVolumeAbsence(t *testing.T) {
 			t.Fatal(err)
 		}
 		rh := h.(*retainedHost)
-		rh.keepVolsOnDown = true
+		rh.removeVolErr = errors.New("volume could not be removed")
 
 		op := runRemoveReq(t, c, "c3-ret-survive", "db", true)
 		if op.State != "failed" {
@@ -527,8 +550,8 @@ func TestComposeDownVolumesConfirmsVolumeAbsence(t *testing.T) {
 			t.Fatalf("RetainedData after surviving volume = %+v, err=%v, want %+v", got, err, want)
 		}
 
-		// Once volume actually disappears, retry succeeds and clears retained_data.
-		rh.keepVolsOnDown = false
+		// Once volume removal succeeds, retry clears retained_data.
+		rh.removeVolErr = nil
 		if op := runRemoveReq(t, c, "c3-ret-clear", "db", true); op.State != "succeeded" {
 			t.Fatalf("retry retained remove --volumes: state=%s err=%q", op.State, op.Err)
 		}
@@ -550,7 +573,7 @@ func TestComposeDownVolumesConfirmsVolumeAbsence(t *testing.T) {
 			t.Fatal(err)
 		}
 		rh := h.(*retainedHost)
-		rh.downRan = false
+		rh.downRan = true
 		rh.postDownVolErr = &engine.ServerError{Server: "b", Fault: engine.ServerUnreachable}
 
 		op := runRemoveReq(t, c, "c3-err-vols", "db", true)
@@ -765,7 +788,7 @@ func TestComposeRemoveRefusesEmptyObjectVolumeInventory(t *testing.T) {
 			t.Fatal(err)
 		}
 		rh := h.(*retainedHost)
-		rh.downRan = false
+		rh.downRan = true
 		rh.postDownVolFn = func(ctx context.Context, project string) ([]string, error) {
 			return realHost.ProjectVolumes(ctx, project)
 		}
@@ -854,7 +877,7 @@ func TestComposeRemoveRefusesIncompleteVolumeEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 			rh := h.(*retainedHost)
-			rh.downRan = false
+			rh.downRan = true
 			rh.postDownVolFn = func(ctx context.Context, project string) ([]string, error) {
 				return realHost.ProjectVolumes(ctx, project)
 			}
@@ -1353,5 +1376,68 @@ func TestRetainedComposePlanAndRunAgreeOnOwnership(t *testing.T) {
 		if !hasStep(gotSteps, keptLine) {
 			t.Fatalf("run steps %q missing planned kept line %q", gotSteps, keptLine)
 		}
+	}
+}
+
+func TestRetainedComposeCleanupDeletesOnlyPlannedVolumesNotExtraProjectVolume(t *testing.T) {
+	ctx := context.Background()
+	c, _, hs := newRetainedCluster(t)
+	hs.projectVolumes = map[string]map[string][]string{"b": {"shop-test-db": {"shop-test-db_a"}}}
+	hs.volumes = map[string]map[string]string{"b": {"shop-test-db_a": "yes"}}
+	hs.volumeLabels = map[string]map[string]map[string]string{"b": {
+		"shop-test-db_a": {"com.docker.compose.project": "shop-test-db"},
+	}}
+	seedComposeRelease(t, c.Store, placedCompose(onServer("b")))
+
+	// 1. Remove db without --volumes so retained_data records only shop-test-db_a (no external rows).
+	if rm := runRemoveReq(t, c, "t41-keep", "db", false); rm.State != "succeeded" {
+		t.Fatalf("keep-remove db: state=%s err=%q", rm.State, rm.Err)
+	}
+
+	// 2. Before planning remove --volumes, another volume carrying the same Compose project label appears on b.
+	hb, err := hs.Host(ctx, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rhb := hb.(*retainedHost)
+	rhb.projectVolumes["shop-test-db"] = append(rhb.projectVolumes["shop-test-db"], "shop-test-db_extra")
+	hs.volumes["b"]["shop-test-db_extra"] = "yes"
+	hs.volumeLabels["b"]["shop-test-db_extra"] = map[string]string{"com.docker.compose.project": "shop-test-db"}
+	rhb.downs = nil
+	rhb.removed = nil
+
+	// 3. Plan lists only shop-test-db_a; shop-test-db_extra is NOT in the plan.
+	plan, err := c.Plan(ctx, Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{
+		Kind:    "remove",
+		App:     "db",
+		Volumes: true,
+		DryRun:  true,
+	}})
+	if err != nil {
+		t.Fatalf("Plan(remove --volumes): %v", err)
+	}
+	if plan.Remove == nil || !slices.Equal(plan.Remove.Volumes, []string{"shop-test-db_a"}) {
+		t.Fatalf("plan.Remove = %+v, want Volumes [shop-test-db_a]", plan.Remove)
+	}
+
+	// 4. Run deletes ONLY shop-test-db_a by name (no whole-project down --volumes), and shop-test-db_extra survives.
+	op := runRemoveReq(t, c, "t41-rm-vols", "db", true)
+	if op.State != "succeeded" {
+		t.Fatalf("Run(remove --volumes): state=%s err=%q", op.State, op.Err)
+	}
+	if len(rhb.downs) != 0 {
+		t.Fatalf("retained cleanup ran whole-project ComposeDown: %+v", rhb.downs)
+	}
+	if !slices.Equal(rhb.removed, []string{"shop-test-db_a"}) {
+		t.Fatalf("RemoveVolume called for %v, want only [shop-test-db_a]", rhb.removed)
+	}
+	if hs.volumes["b"]["shop-test-db_a"] != "" {
+		t.Fatal("planned volume shop-test-db_a was not deleted")
+	}
+	if hs.volumes["b"]["shop-test-db_extra"] == "" || !slices.Contains(rhb.projectVolumes["shop-test-db"], "shop-test-db_extra") {
+		t.Fatalf("unplanned volume shop-test-db_extra did not survive: volumes=%v projectVolumes=%v", hs.volumes["b"], rhb.projectVolumes["shop-test-db"])
+	}
+	if got, err := c.Store.RetainedData(ctx, "db"); err != nil || len(got) != 0 {
+		t.Fatalf("RetainedData after cleanup = %+v, err=%v, want empty", got, err)
 	}
 }

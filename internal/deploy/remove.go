@@ -217,13 +217,11 @@ func projectNetworks(ctx context.Context, host Host, project string) ([]state.Cl
 }
 
 type retainedComposeTarget struct {
-	site         composeSite
-	project      string
-	hasExternal  bool
-	composeOwned []state.RetainedData
-	imageOwned   []state.RetainedData
-	absentRows   []state.RetainedData
-	unownedRows  []state.RetainedData
+	site        composeSite
+	project     string
+	deleteRows  []state.RetainedData
+	absentRows  []state.RetainedData
+	unownedRows []state.RetainedData
 }
 
 // removal is everything a removal needs to know, read once: the plan, and what the run acts on.
@@ -590,9 +588,6 @@ func (c *Controller) planRetainedCleanup(ctx context.Context, r *removal, retain
 		}
 		target := retainedComposeTarget{site: site, project: k.project}
 		for _, row := range rows {
-			if row.External {
-				target.hasExternal = true
-			}
 			cls, err := c.classifyRetainedComposeRow(ctx, host, row, appProject)
 			if err != nil {
 				return err
@@ -600,11 +595,8 @@ func (c *Controller) planRetainedCleanup(ctx context.Context, r *removal, retain
 			switch cls {
 			case retainedVolAbsent:
 				target.absentRows = append(target.absentRows, row)
-			case retainedVolComposeOwned:
-				target.composeOwned = append(target.composeOwned, row)
-				r.plan.Volumes = append(r.plan.Volumes, row.Volume)
-			case retainedVolImageOwned:
-				target.imageOwned = append(target.imageOwned, row)
+			case retainedVolComposeOwned, retainedVolImageOwned:
+				target.deleteRows = append(target.deleteRows, row)
 				r.plan.Volumes = append(r.plan.Volumes, row.Volume)
 			case retainedVolUnowned:
 				target.unownedRows = append(target.unownedRows, row)
@@ -730,8 +722,7 @@ func (c *Controller) runRemove(ctx context.Context, op state.Operation, actor Ac
 	}
 	if r.gone {
 		if r.retainedOnly {
-			journal := 0
-			return c.removeRetainedVolumes(ctx, op.ID, req, r, step, &journal)
+			return c.removeRetainedVolumes(ctx, op.ID, req, r, step)
 		}
 		var claims []state.Claim
 		switch r.app.Kind {
@@ -1002,7 +993,7 @@ func (c *Controller) removeApp(ctx context.Context, opID string, req Request, r 
 
 // removeRetainedVolumes deletes the kept volumes built directly from retained_data for an already-removed app, and
 // clears each row only once that volume's removal is confirmed on its recorded server.
-func (c *Controller) removeRetainedVolumes(ctx context.Context, opID string, req Request, r *removal, step func(string), journal *int) state.Outcome {
+func (c *Controller) removeRetainedVolumes(ctx context.Context, opID string, req Request, r *removal, step func(string)) state.Outcome {
 	var kept, cleared []state.RetainedData
 	cleared = append(cleared, r.absentVolumes...)
 	var imageClaims []state.Claim
@@ -1032,24 +1023,7 @@ func (c *Controller) removeRetainedVolumes(ctx context.Context, opID string, req
 	}
 	for _, target := range r.retainedCompose {
 		cleared = append(cleared, target.absentRows...)
-		directDelete := target.imageOwned
-		if len(target.composeOwned) > 0 && !target.hasExternal {
-			if err := c.removeProject(ctx, opID, target.site, target.project, true, journal); err != nil {
-				return removeFailure(err, errRemoveCompose)
-			}
-			prior, err := c.composeRemovalTargets(ctx, target.project, true)
-			if err != nil {
-				return state.Outcome{State: "failed", Err: string(errRemoveState)}
-			}
-			c.settle(ctx, prior)
-			for _, row := range target.composeOwned {
-				step("removed volume " + row.Volume)
-			}
-			cleared = append(cleared, target.composeOwned...)
-		} else {
-			directDelete = append(append([]state.RetainedData(nil), target.composeOwned...), target.imageOwned...)
-		}
-		for _, row := range directDelete {
+		for _, row := range target.deleteRows {
 			removed, err := c.removeVolumeOn(ctx, target.site.host, row.Volume, step)
 			if err != nil {
 				return removeFailure(err, errRemoveVolume)
