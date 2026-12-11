@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"kedgr/internal/nodeproto"
 	"kedgr/internal/strictjson"
@@ -214,4 +216,67 @@ func TestInProcessRunComposeRunsTheConfiguredCompose(t *testing.T) {
 	if json.Unmarshal(stdout, &got) != nil || !slices.Contains(got.Args, "ps") || !slices.Contains(got.Args, filepath.Join(dir, "compose.yaml")) {
 		t.Fatalf("helper ran %s", stdout)
 	}
+}
+
+// A remote Compose command waits past remoteHeaderTimeout (30 s) as long as its context is valid, and fails when its
+// context ends (council L4 / B2).
+func TestRemoteComposeWaitsPastTheStreamHeaderTimeout(t *testing.T) {
+	t.Run("outlasts header timeout while context is valid", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const wait = remoteHeaderTimeout + 15*time.Second
+			l := newPipeListener()
+			serveOn(t, l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				select {
+				case <-time.After(wait):
+				case <-r.Context().Done():
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(nodeproto.ComposeResult{Exit: 0, Stdout: []byte("done")})
+			}))
+			h := newRemoteHost(Remote{NodeID: "n2", Token: nodeToken}, l.connect)
+			t.Cleanup(h.http.CloseIdleConnections)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*remoteHeaderTimeout)
+			defer cancel()
+			start := time.Now()
+			stdout, stderr, err := h.RunCompose(ctx, ComposeRun{Project: "shop-test-db", Command: ComposeDown{}, NoFiles: true})
+			elapsed := time.Since(start)
+			if err != nil || string(stdout) != "done" || len(stderr) != 0 {
+				t.Fatalf("RunCompose after %v: stdout=%q stderr=%q err=%v", elapsed, stdout, stderr, err)
+			}
+			if elapsed != wait {
+				t.Errorf("elapsed = %v, want %v", elapsed, wait)
+			}
+		})
+	})
+
+	t.Run("fails when context ends", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const deadline = remoteHeaderTimeout + 10*time.Second
+			l := newPipeListener()
+			release := make(chan struct{})
+			t.Cleanup(func() { close(release) })
+			serveOn(t, l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+			}))
+			h := newRemoteHost(Remote{NodeID: "n2", Token: nodeToken}, l.connect)
+			t.Cleanup(h.http.CloseIdleConnections)
+			ctx, cancel := context.WithTimeout(t.Context(), deadline)
+			defer cancel()
+			start := time.Now()
+			_, _, err := h.RunCompose(ctx, ComposeRun{Project: "shop-test-db", Command: ComposeDown{}, NoFiles: true})
+			elapsed := time.Since(start)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("err = %v (after %v), want DeadlineExceeded", err, elapsed)
+			}
+			if elapsed != deadline {
+				t.Errorf("elapsed = %v, want %v", elapsed, deadline)
+			}
+		})
+	})
 }

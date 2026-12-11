@@ -48,8 +48,9 @@ func (d *daemon) RunCompose(ctx context.Context, r ComposeRun) ([]byte, []byte, 
 		return nil, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	// The streams client has no total timeout: an up runs as long as its context lets it.
-	resp, err := d.streams.Do(req)
+	// The untimed client has neither a total timeout nor ResponseHeaderTimeout: the node writes headers only after
+	// Compose exits, so an up or down runs as long as its context lets it while the dial timeout still bounds connect.
+	resp, err := d.untimed().Do(req)
 	if err != nil {
 		return nil, nil, d.transportError(ctx, err)
 	}
