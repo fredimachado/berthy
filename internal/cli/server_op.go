@@ -19,6 +19,7 @@ import (
 	"kedgr/internal/agent"
 	"kedgr/internal/deploy"
 	"kedgr/internal/engine"
+	"kedgr/internal/manifest"
 	"kedgr/internal/scope"
 	"kedgr/internal/setup"
 	"kedgr/internal/state"
@@ -458,9 +459,27 @@ type movedService struct {
 	env           string
 	app           string
 	role          string
+	validIdentity bool
 	global        bool
 	uptime        time.Duration
 	lastServerErr *engine.ServerError
+}
+
+func isKedgrLabelledService(labels map[string]string) bool {
+	for _, key := range []string{scope.LabelProject, scope.LabelEnvironment, "kedgr.app", "kedgr.role"} {
+		if _, ok := labels[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func validMovedServiceIdentity(project, env, app, role string) bool {
+	return scope.ValidProject(project) &&
+		scope.ValidEnvironment(env) &&
+		(scope.ID{Project: project, Environment: env}).CheckLength() == nil &&
+		manifest.ValidAppName(app) &&
+		manifest.ValidAppName(role)
 }
 
 func collectMovedServices(ctx context.Context, cluster serverOpCluster, nodeID string, alreadyDrained bool, roleUptimes map[string]time.Duration) ([]movedService, int, error) {
@@ -480,13 +499,14 @@ func collectMovedServices(ctx context.Context, cluster serverOpCluster, nodeID s
 		if json.Unmarshal(svc.Spec, &parsed) != nil {
 			continue
 		}
+		if !isKedgrLabelledService(parsed.Labels) {
+			continue
+		}
 		project := parsed.Labels[scope.LabelProject]
 		env := parsed.Labels[scope.LabelEnvironment]
 		app := parsed.Labels["kedgr.app"]
 		role := parsed.Labels["kedgr.role"]
-		if project == "" || env == "" || app == "" || role == "" {
-			continue
-		}
+		validIdentity := validMovedServiceIdentity(project, env, app, role)
 		kedgrServices++
 		tasks, err := cluster.ServiceTasks(ctx, svc.ID)
 		if err != nil {
@@ -502,21 +522,20 @@ func collectMovedServices(ctx context.Context, cluster serverOpCluster, nodeID s
 		if !matchedHere {
 			continue
 		}
-		uptime := time.Duration(0)
-		if configured := roleUptimes[project+"/"+env+"/"+app+"/"+role]; configured > 0 {
-			if retained, err := deploy.RetainedUptime(configured, svc.Spec); err == nil {
-				uptime = retained
+		ms := movedService{
+			serviceID:     svc.ID,
+			validIdentity: validIdentity,
+			global:        parsed.Mode.Global != nil,
+		}
+		if validIdentity {
+			ms.project, ms.env, ms.app, ms.role = project, env, app, role
+			if configured := roleUptimes[project+"/"+env+"/"+app+"/"+role]; configured > 0 {
+				if retained, err := deploy.RetainedUptime(configured, svc.Spec); err == nil {
+					ms.uptime = retained
+				}
 			}
 		}
-		moved = append(moved, movedService{
-			serviceID: svc.ID,
-			project:   project,
-			env:       env,
-			app:       app,
-			role:      role,
-			global:    parsed.Mode.Global != nil,
-			uptime:    uptime,
-		})
+		moved = append(moved, ms)
 	}
 	slices.SortFunc(moved, func(a, b movedService) int {
 		if c := cmp.Compare(a.project, b.project); c != 0 {
@@ -566,7 +585,12 @@ func waitMovedServicesReady(ctx context.Context, opts serverOpOptions, deps serv
 	waitCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	timeoutErr := func(ms movedService) error {
-		msg := fmt.Sprintf("drained %s, but %s/%s/%s role %s is not confirmed ready elsewhere after %s", opts.name, ms.project, ms.env, ms.app, ms.role, opts.timeout)
+		var msg string
+		if ms.validIdentity {
+			msg = fmt.Sprintf("drained %s, but %s/%s/%s role %s is not confirmed ready elsewhere after %s", opts.name, ms.project, ms.env, ms.app, ms.role, opts.timeout)
+		} else {
+			msg = fmt.Sprintf("drained %s, but a moved service is not confirmed ready elsewhere after %s", opts.name, opts.timeout)
+		}
 		if ms.lastServerErr != nil {
 			msg += "; " + ms.lastServerErr.Error()
 		}

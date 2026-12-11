@@ -938,3 +938,70 @@ func TestServerOpFailsClosedOnMissingHostedStateDB(t *testing.T) {
 		})
 	}
 }
+
+func TestServerDrainValidatesMovedServiceIdentityLabels(t *testing.T) {
+	cases := []struct {
+		name   string
+		labels map[string]string
+	}{
+		{
+			name:   "newline in role",
+			labels: map[string]string{"kedgr.project": "shop", "kedgr.environment": "prod", "kedgr.app": "web", "kedgr.role": "web\nINJECTED"},
+		},
+		{
+			name:   "invalid project",
+			labels: map[string]string{"kedgr.project": "Shop/Bad", "kedgr.environment": "prod", "kedgr.app": "web", "kedgr.role": "web"},
+		},
+		{
+			name:   "invalid environment",
+			labels: map[string]string{"kedgr.project": "shop", "kedgr.environment": "prod;evil", "kedgr.app": "web", "kedgr.role": "web"},
+		},
+		{
+			name:   "invalid app",
+			labels: map[string]string{"kedgr.project": "shop", "kedgr.environment": "prod", "kedgr.app": "web app", "kedgr.role": "web"},
+		},
+		{
+			name:   "partial kedgr labels",
+			labels: map[string]string{"kedgr.project": "shop", "kedgr.environment": "prod", "kedgr.app": "web"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cluster := newFakeServerOpCluster()
+				hosts := newFakeServerOpHosts()
+				rawLabels, err := json.Marshal(tc.labels)
+				if err != nil {
+					t.Fatal(err)
+				}
+				spec := json.RawMessage(`{"Labels":` + string(rawLabels) + `,"Mode":{"Replicated":{"Replicas":2}},"TaskTemplate":{"ContainerSpec":{"Healthcheck":{"Test":["CMD","true"]}}}}`)
+				cluster.services = []engine.InventoryService{{ID: "svc1", Spec: spec}}
+				cluster.snaps["svc1"] = engine.ServiceSnapshot{ID: "svc1", Spec: spec}
+				cluster.tasks["svc1"] = []engine.ServiceTask{
+					{ID: "t1", ServiceID: "svc1", NodeID: opAPI1NodeID, ContainerID: "c1", Slot: 1, DesiredState: "running", State: "running"},
+					{ID: "t2", ServiceID: "svc1", NodeID: opAPI2NodeID, ContainerID: "c2", Slot: 2, DesiredState: "running", State: "running"},
+				}
+				hosts.hosts["api1"].health["c1"] = "healthy"
+				hosts.hosts["api1"].health["c3"] = "starting"
+				cluster.onDrain = func() {
+					cluster.mu.Lock()
+					cluster.tasks["svc1"] = []engine.ServiceTask{
+						{ID: "t1", ServiceID: "svc1", NodeID: opAPI1NodeID, ContainerID: "c1", Slot: 1, DesiredState: "running", State: "running"},
+						{ID: "t3", ServiceID: "svc1", NodeID: opAPI1NodeID, ContainerID: "c3", Slot: 2, DesiredState: "running", State: "running"},
+					}
+					cluster.mu.Unlock()
+				}
+
+				var journals []string
+				deps := newTestServerOpDeps(cluster, hosts, nil, nil, &journals)
+				var out, errs bytes.Buffer
+				code := execServerOp(context.Background(), serverOpOptions{action: "drain", name: "api2", login: "ops", timeout: 10 * time.Second}, deps, &out, &errs)
+				want := "drained api2, but a moved service is not confirmed ready elsewhere after 10s\n"
+				if code != 1 || out.Len() != 0 || errs.String() != want {
+					t.Fatalf("code=%d out=%q err=%q, want exit 1 %q", code, out.String(), errs.String(), want)
+				}
+			})
+		})
+	}
+}
