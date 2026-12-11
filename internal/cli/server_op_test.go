@@ -910,3 +910,31 @@ func TestServerActivateAndDryRun(t *testing.T) {
 		}
 	})
 }
+
+func TestServerOpFailsClosedOnMissingHostedStateDB(t *testing.T) {
+	missingDir := t.TempDir()
+	id := scope.ID{Project: "shop", Environment: "prod"}
+	if _, err := readHostedAppliedPlacements(context.Background(), missingDir, id); err == nil {
+		t.Fatal("readHostedAppliedPlacements returned nil error for a missing state.db, want fail-closed error")
+	}
+
+	envs := []agent.Hosted{{Project: "shop", Environment: "prod", StateDir: missingDir}}
+	for _, action := range []string{"remove", "drain"} {
+		t.Run(action, func(t *testing.T) {
+			cluster := newFakeServerOpCluster()
+			if action == "remove" {
+				cluster.nodes[2].State = "down"
+			}
+			hosts := newFakeServerOpHosts()
+			var journals []string
+			deps := newTestServerOpDeps(cluster, hosts, envs, nil, &journals)
+			deps.appliedPlacements = readHostedAppliedPlacements
+			var out, errs bytes.Buffer
+			code := execServerOp(context.Background(), serverOpOptions{action: action, name: "api2", login: "ops", timeout: time.Minute}, deps, &out, &errs)
+			want := "server-op: cannot read applied placements for shop/prod\n"
+			if code != 1 || out.Len() != 0 || errs.String() != want || len(cluster.removed) != 0 || len(cluster.updates) != 0 {
+				t.Fatalf("%s with missing state.db: code=%d out=%q err=%q removed=%v updates=%v, want exit 1 %q", action, code, out.String(), errs.String(), cluster.removed, cluster.updates, want)
+			}
+		})
+	}
+}

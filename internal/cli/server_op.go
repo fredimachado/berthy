@@ -7,11 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -168,11 +166,8 @@ func runServerOp(args []string, out, errout io.Writer) (code int) {
 }
 
 func readHostedAppliedPlacements(ctx context.Context, stateDir string, id scope.ID) (state.AppliedPlacementsReply, error) {
-	if _, err := os.Stat(filepath.Join(stateDir, "state.db")); errors.Is(err, fs.ErrNotExist) {
-		return state.AppliedPlacementsReply{}, nil
-	} else if err != nil {
-		return state.AppliedPlacementsReply{}, err
-	}
+	// Every configured hosted environment initializes state.db when kedgr.service starts; a missing or unreadable
+	// state.db cannot be distinguished from an unmounted volume and must fail closed.
 	return state.AppliedPlacements(ctx, stateDir, id)
 }
 
