@@ -99,7 +99,7 @@
 96-rebuild-rehearsal 300
 95-compose-volume-config 60
 97-variable-names 36
-98-pre-rename-data 80
+98-pre-rename-data 90
 99-host-facts 12
 100-deploy-before-ingress 50
 102-server-list 25
