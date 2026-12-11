@@ -75,9 +75,10 @@ type joinClusterFake struct {
 		RemoteAddrs   []string
 		JoinToken     string
 	}
-	failJoin   bool
-	failLabel  bool
-	failRotate bool
+	failJoin    bool
+	failLabel   bool
+	failRotate  bool
+	handleLeave func(http.ResponseWriter, *http.Request)
 	keyPath    string
 	mgrClient  *swarmjoin.Client
 	joinClient *swarmjoin.Client
@@ -211,6 +212,14 @@ func (f *joinClusterFake) handleJoiner(w http.ResponseWriter, r *http.Request) {
 		if _, ok := f.managerNodes[f.joinNodeID]; !ok {
 			f.managerNodes[f.joinNodeID] = map[string]string{}
 			f.nodeVersions[f.joinNodeID] = 1
+		}
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method == http.MethodPost && r.URL.Path == "/swarm/leave" {
+		if f.handleLeave != nil {
+			f.handleLeave(w, r)
+			return
 		}
 		w.WriteHeader(http.StatusOK)
 		return

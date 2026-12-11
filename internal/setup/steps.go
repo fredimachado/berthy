@@ -199,11 +199,13 @@ type Session struct {
 	listenFromManifest bool
 
 	agentR               Runner      // second Runner to the agent's server, opened by nodeCheckStep or nodeClusterStep
+	agentLogin           Login       // SSH login established on the agent's server
 	agentFacts           *Facts      // cached Probe facts of the agent's server
 	agentCfg             *agent.File // decoded /etc/kedgr/agent.json on the agent's server
 	serversAccessChecked bool        // true once GET servers succeeded before mutating a non-agent server
-	joinedNodeID         string      // this server's Swarm node ID, recorded by nodeSwarmStep
+	joinedNodeID         string      // this server's Swarm node ID, recorded by nodeSwarmStep or leaveClusterStep
 	joinedSwarm          bool        // true when nodeSwarmStep joined the Swarm in this run
+	leaveWorkerActive    bool        // true when the leaving server is still active in this Swarm
 }
 
 // StepResult is what a step reported.

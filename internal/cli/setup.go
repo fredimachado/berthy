@@ -35,7 +35,9 @@ const setupUsage = "usage: kedgr setup -e ENV [--host USER@SERVER | --server NAM
 	"       kedgr setup --cluster-secret NAME -e ENV [--host USER@SERVER | --server NAME | --local]\n" +
 	"                    [--project NAME] [--manifest-dir DIR] [--dry-run] [--json] [--verbose]\n" +
 	"       kedgr setup --remove -e ENV [--host USER@SERVER | --server NAME | --local] [--project NAME]\n" +
-	"                    [--manifest-dir DIR] [--config PATH] [--purge] [--dry-run] [--json] [--verbose]"
+	"                    [--manifest-dir DIR] [--config PATH] [--purge] [--dry-run] [--json] [--verbose]\n" +
+	"       kedgr setup --leave -e ENV --server NAME [--project NAME] [--manifest-dir DIR]\n" +
+	"                    [--dry-run] [--json] [--verbose]"
 
 // newSetupRunner makes the runner that reaches the server: ssh to host, or this server for local. Tests replace it.
 var newSetupRunner = func(host string, local bool) (setup.Runner, error) {
@@ -73,6 +75,7 @@ type setupReport struct {
 	Target      string             `json:"target"`
 	DryRun      bool               `json:"dry_run"`
 	Remove      bool               `json:"remove,omitempty"`
+	Leave       bool               `json:"leave,omitempty"`
 	Steps       []setup.StepResult `json:"steps"`
 	OK          bool               `json:"ok"`
 	// Token is the admin token this run made when the output rule requires it.
@@ -270,6 +273,16 @@ func runSetupTarget(ctx context.Context, f setupFlags, from setupFrom, target se
 	switch {
 	case f.remove:
 		steps = setup.RemovalSteps(f.purge)
+	case f.leave:
+		steps = setup.LeaveSteps()
+		opts.Network = from.network
+		opts.Server = target.server
+		opts.AgentServer = target.agentServer
+		opts.AgentAddress = target.agentAddress
+		opts.NewAgentRunner = func() (setup.Runner, error) {
+			return newSetupRunner(target.agentHost, false)
+		}
+		opts.DefaultListenIP = target.defaultListenIP
 	case target.isNode:
 		steps = setup.NodeSteps()
 		opts.Network = from.network
@@ -313,7 +326,7 @@ func runSetupTarget(ctx context.Context, f setupFlags, from setupFrom, target se
 		opts.Tokens = agentclient.Tokens(ctx)
 	}
 
-	report := setupReport{Project: from.project, Environment: f.env, Server: target.server, Target: target.host, DryRun: f.dry, Remove: f.remove, Steps: []setup.StepResult{}}
+	report := setupReport{Project: from.project, Environment: f.env, Server: target.server, Target: target.host, DryRun: f.dry, Remove: f.remove, Leave: f.leave, Steps: []setup.StepResult{}}
 	if target.local {
 		report.Target = "this server"
 	}
@@ -455,7 +468,7 @@ func writeSetupReport(ctx context.Context, f setupFlags, from setupFrom, report 
 type setupFlags struct {
 	env, host, dir, binary, keyFile, config                     string
 	local, newToken, showToken, noInstall, dry, asJSON, verbose bool
-	remove, purge                                               bool
+	remove, purge, leave                                        bool
 	envFromVariable, keyFileGiven, dirGiven                     bool
 	hostGiven, serverGiven                                      bool
 	listenIP, defaultListenIP                                   net.IP
@@ -479,6 +492,7 @@ func setupFlagSet(opts *setupCLIFlags, errout io.Writer) *flag.FlagSet {
 	fset.StringVar(&opts.env, "e", "", "")
 	fset.BoolVar(&opts.remove, "remove", false, "")
 	fset.BoolVar(&opts.purge, "purge", false, "")
+	fset.BoolVar(&opts.leave, "leave", false, "")
 	fset.StringVar(&opts.project, "project", "", "")
 	fset.StringVar(&opts.host, "host", "", "")
 	fset.StringVar(&opts.server, "server", "", "")
@@ -571,6 +585,12 @@ func parseSetupFlags(args []string, errout io.Writer, fset *flag.FlagSet, opts *
 		return usage("--cluster-secret cannot be used with --remove, --cluster-alerts or --config")
 	case f.clusterSecretGiven && installOnly != "":
 		return usage("--%s cannot be used with --cluster-secret", installOnly)
+	case f.leave && (f.remove || f.clusterSecretGiven || f.clusterAlertsGiven || configGiven):
+		return usage("--leave cannot be used with --remove, --cluster-secret, --cluster-alerts or --config")
+	case f.leave && installOnly != "":
+		return usage("--%s cannot be used with --leave", installOnly)
+	case f.leave && !serverGiven:
+		return usage("--leave requires --server NAME")
 	case f.env == "":
 		return usage("setup needs -e ENV: lowercase letters, digits and dashes")
 	case !scope.ValidEnvironment(f.env):
@@ -632,7 +652,13 @@ func parseSetupFlags(args []string, errout io.Writer, fset *flag.FlagSet, opts *
 			f.defaultListenIP = net.ParseIP(dest.Address)
 		}
 	}
-	if serverGiven && !f.remove && !f.clusterSecretGiven && agentOnly != "" {
+	if f.leave {
+		agentName := clusterAgentServer(from.manifest)
+		if agentName == "" || f.agentServer == agentName {
+			return usage("--leave cannot be used on the agent's server")
+		}
+	}
+	if serverGiven && !f.remove && !f.clusterSecretGiven && !f.leave && agentOnly != "" {
 		if agentName := clusterAgentServer(from.manifest); agentName != "" && f.agentServer != agentName {
 			return usage("--%s applies only to the agent's server", agentOnly)
 		}
@@ -864,6 +890,8 @@ func setupSummary(r setupReport, s cliStyle) string {
 	action := "setup"
 	if r.Remove {
 		action = "removal"
+	} else if r.Leave {
+		action = "leave"
 	}
 	prefix := fmt.Sprintf("%s of %s on %s: ", action, terminalSafe(r.Project+"/"+r.Environment), terminalSafe(r.Target))
 	if r.clusterSecret {

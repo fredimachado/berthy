@@ -39,6 +39,7 @@ var flagHelp = map[string]string{
 	"--into":              "Restore the backup into this new volume",
 	"--json":              "Print output as JSON",
 	"--key-file":          "Install a saved 32-byte encryption key when rebuilding",
+	"--leave":             "Drain, leave the Swarm, stop kedgr-node, unregister and remove a non-agent server",
 	"--listen":            "Private address and port for the agent API",
 	"--local":             "Set up the server this command runs on",
 	"--lock-wait":         "Time to wait for a deploy lock held by an operation or run",

@@ -57,7 +57,8 @@ func (s *Session) ensureAgentProbe(ctx context.Context) (Runner, *Facts, error) 
 	if s.Log != nil {
 		ar = Recording(ar, s.Log)
 	}
-	if _, err := Connect(ctx, ar); err != nil {
+	login, err := Connect(ctx, ar)
+	if err != nil {
 		return nil, nil, err
 	}
 	af, err := Probe(ctx, ar, s.Opts.Network)
@@ -65,6 +66,7 @@ func (s *Session) ensureAgentProbe(ctx context.Context) (Runner, *Facts, error) 
 		return nil, nil, err
 	}
 	s.agentR = ar
+	s.agentLogin = login
 	s.agentFacts = af
 	return ar, af, nil
 }
