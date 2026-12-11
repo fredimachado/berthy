@@ -2,11 +2,13 @@ package deploy
 
 import (
 	"context"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"kedgr/internal/api"
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
 	"kedgr/internal/state"
 )
 
@@ -21,6 +24,7 @@ import (
 // flows run end-to-end against a multi-server placementCluster.
 type retainedHost struct {
 	composeVolumeHost
+	volLabels      map[string]map[string]string
 	removed        []string
 	downs          []engine.ComposeRun
 	compose        ComposeRunner
@@ -30,13 +34,49 @@ type retainedHost struct {
 	downRan        bool
 }
 
+func (h *retainedHost) CreateVolume(ctx context.Context, name string, labels map[string]string) error {
+	if err := h.volumeHost.CreateVolume(ctx, name, labels); err != nil {
+		return err
+	}
+	h.mu.Lock()
+	if h.volLabels == nil {
+		h.volLabels = map[string]map[string]string{}
+	}
+	h.volLabels[name] = maps.Clone(labels)
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *retainedHost) VolumeLabels(_ context.Context, name string) (map[string]string, bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.volumes[name] == "unlabelled" {
+		return nil, false, &engine.StatusError{Code: http.StatusForbidden, NotKedgrs: true}
+	}
+	if lbls, ok := h.volLabels[name]; ok && h.volumes[name] != "" {
+		return maps.Clone(lbls), true, nil
+	}
+	for proj, vols := range h.projectVolumes {
+		if slices.Contains(vols, name) {
+			return map[string]string{"com.docker.compose.project": proj}, true, nil
+		}
+	}
+	if h.volumes[name] == "" {
+		return nil, false, nil
+	}
+	return nil, true, nil
+}
+
 func (h *retainedHost) InspectVolume(_ context.Context, name string) (engine.VolumeInfo, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.volumes != nil && h.volumes[name] != "" {
-		return engine.VolumeInfo{Driver: "local"}, nil
+	switch h.volumes[name] {
+	case "":
+		return engine.VolumeInfo{}, &engine.StatusError{Code: http.StatusNotFound}
+	case "unlabelled":
+		return engine.VolumeInfo{}, &engine.StatusError{Code: http.StatusForbidden, NotKedgrs: true}
 	}
-	return engine.VolumeInfo{}, &engine.StatusError{Code: http.StatusNotFound}
+	return engine.VolumeInfo{Driver: "local", Labels: maps.Clone(h.volLabels[name])}, nil
 }
 
 func (h *retainedHost) LocalNetwork(ctx context.Context, name string) (engine.Network, error) {
@@ -105,13 +145,14 @@ func (h *retainedHost) RunCompose(ctx context.Context, r engine.ComposeRun) ([]b
 
 type retainedHosts struct {
 	*placementHosts
-	byServer map[string]*retainedHost
+	byServer     map[string]*retainedHost
+	volumeLabels map[string]map[string]map[string]string
 }
 
 func newRetainedCluster(t *testing.T) (*Controller, *placementEngine, *retainedHosts) {
 	t.Helper()
 	c, e, hs := placementCluster(t)
-	rh := &retainedHosts{placementHosts: hs, byServer: map[string]*retainedHost{}}
+	rh := &retainedHosts{placementHosts: hs, byServer: map[string]*retainedHost{}, volumeLabels: map[string]map[string]map[string]string{}}
 	c.Hosts = rh
 	c.Compose = &fakeCompose{config: configOne, hashes: hashOne}
 	c.StateDir = t.TempDir()
@@ -137,10 +178,19 @@ func (h *retainedHosts) Host(_ context.Context, server string) (Host, error) {
 	if h.projectVolumes[server] == nil {
 		h.projectVolumes[server] = map[string][]string{}
 	}
-	rh := &retainedHost{composeVolumeHost: composeVolumeHost{
-		volumeHost:     volumeHost{h.e, server, h.volumes[server]},
-		projectVolumes: h.projectVolumes[server],
-	}}
+	if h.volumeLabels == nil {
+		h.volumeLabels = map[string]map[string]map[string]string{}
+	}
+	if h.volumeLabels[server] == nil {
+		h.volumeLabels[server] = map[string]map[string]string{}
+	}
+	rh := &retainedHost{
+		composeVolumeHost: composeVolumeHost{
+			volumeHost:     volumeHost{h.e, server, h.volumes[server]},
+			projectVolumes: h.projectVolumes[server],
+		},
+		volLabels: h.volumeLabels[server],
+	}
 	h.byServer[server] = rh
 	return rh, nil
 }
@@ -985,11 +1035,10 @@ func TestRetainedDataImageToComposeSameServerThenRemoveRefusesMove(t *testing.T)
 	paceWith(t, 5*time.Millisecond, 5*time.Millisecond, 0)
 	ctx := context.Background()
 	c, _, hs := newRetainedCluster(t)
-	// proj-test_data exists on b as an image-app volume (no com.docker.compose.project label, so ProjectVolumes returns []).
-	// ghost-vol is declared in Compose but absent on b, so removal must not record it.
-	hs.volumes = map[string]map[string]string{"b": {"proj-test_data": "yes"}}
+	c.Project = "proj"
 
-	// 1. Deploy image app "db" on b mounting data:/data (Docker name proj-test_data), then remove without --volumes.
+	// 1. Deploy image app "db" on b mounting data:/data (ensureVolumes creates proj-test_data with Kedgr labels,
+	// no com.docker.compose.project label), then remove without --volumes.
 	mImg := placedManifest(onServer("b"), true, "data:/data")
 	mImg.Apps["db"] = mImg.Apps["web"]
 	delete(mImg.Apps, "web")
@@ -1008,10 +1057,12 @@ func TestRetainedDataImageToComposeSameServerThenRemoveRefusesMove(t *testing.T)
 		t.Fatal(err)
 	}
 	hb.(*retainedHost).compose = &fakeCompose{config: cfgJSON, hashes: hashOne}
+	mCmpB := composeManifestWithApp("db", onServer("b"))
+	mCmpB.Project = "proj"
 	reqCmpB := Request{DeployRequest: api.DeployRequest{
 		RequestID:   "t21-cmp-b",
 		App:         "db",
-		Manifest:    composeManifestWithApp("db", onServer("b")),
+		Manifest:    mCmpB,
 		ComposeFile: composeFileOne,
 	}}
 	if got := runBound(t, c.Store, c, reqCmpB); got.State != "succeeded" {
@@ -1026,7 +1077,7 @@ func TestRetainedDataImageToComposeSameServerThenRemoveRefusesMove(t *testing.T)
 	if rm := runRemoveReq(t, c, "t21-cmp-rm", "db", false); rm.State != "succeeded" {
 		t.Fatalf("remove Compose db without --volumes: state=%s err=%q", rm.State, rm.Err)
 	}
-	wantRetained := []state.RetainedData{{App: "db", Volume: "proj-test_data", Server: "b", Kind: "compose", Project: "shop-test-db"}}
+	wantRetained := []state.RetainedData{{App: "db", Volume: "proj-test_data", Server: "b", Kind: "compose", Project: "proj-test-db"}}
 	if got, err := c.Store.RetainedData(ctx, "db"); err != nil || !reflect.DeepEqual(got, wantRetained) {
 		t.Fatalf("RetainedData after Compose remove without --volumes = %+v, err=%v, want %+v", got, err, wantRetained)
 	}
@@ -1035,10 +1086,12 @@ func TestRetainedDataImageToComposeSameServerThenRemoveRefusesMove(t *testing.T)
 	composeA := &fakeCompose{config: cfgJSON, hashes: hashOne}
 	c.Compose = composeA
 	const wantMoveA = "app db keeps its data on server b; moving it to a is not supported. Back up its volumes, remove the app with its volumes, then deploy it on a and restore"
+	mCmpA := composeManifestWithApp("db", onServer("a"))
+	mCmpA.Project = "proj"
 	reqCmpA := Request{DeployRequest: api.DeployRequest{
 		RequestID:   "t21-cmp-a",
 		App:         "db",
-		Manifest:    composeManifestWithApp("db", onServer("a")),
+		Manifest:    mCmpA,
 		ComposeFile: composeFileOne,
 	}}
 	if _, err := c.Plan(ctx, Actor{ID: "admin", Admin: true}, reqCmpA); err == nil || err.Error() != wantMoveA {
@@ -1062,5 +1115,117 @@ func TestRetainedDataImageToComposeSameServerThenRemoveRefusesMove(t *testing.T)
 	}
 	if got, err := c.Store.RetainedData(ctx, "db"); err != nil || len(got) != 0 {
 		t.Fatalf("RetainedData after remove --volumes = %+v, err=%v, want empty", got, err)
+	}
+}
+
+func TestRetainedComposeVolumeOwnershipGatedDeletion(t *testing.T) {
+	paceWith(t, 5*time.Millisecond, 5*time.Millisecond, 0)
+	ctx := context.Background()
+	c, _, hs := newRetainedCluster(t)
+	c.Project = "proj"
+
+	// 1. Deploy image app "db" on b so ensureVolumes creates proj-test_data with Kedgr labels, then keep-remove it.
+	mImg := placedManifest(onServer("b"), true, "data:/data")
+	mImg.Apps["db"] = mImg.Apps["web"]
+	delete(mImg.Apps, "web")
+	reqImg := Request{DeployRequest: api.DeployRequest{RequestID: "t31-img-dep", App: "db", Version: "sha256:" + strings.Repeat("b", 64), Manifest: mImg}}
+	if got := runBound(t, c.Store, c, reqImg); got.State != "succeeded" {
+		t.Fatalf("image deploy db on b: state=%s err=%q", got.State, got.Err)
+	}
+	if rm := runRemoveReq(t, c, "t31-img-rm", "db", false); rm.State != "succeeded" {
+		t.Fatalf("image keep-remove db: state=%s err=%q", rm.State, rm.Err)
+	}
+
+	// Pre-populate on b:
+	// - ext-data: declared external:true (even carrying Kedgr labels, external:true must NEVER be deleted).
+	// - other-unlabelled: another project's unlabelled volume (exists, no labels).
+	// - other-app-vol: another Kedgr app's image volume (kedgr.app=other).
+	// - gone-vol: present during keep-remove, deleted out-of-band before remove --volumes (confirmed absent).
+	hs.volumes["b"]["ext-data"] = "yes"
+	hs.volumeLabels["b"]["ext-data"] = map[string]string{scope.LabelProject: "proj", scope.LabelEnvironment: "test", "kedgr.app": "db"}
+	hs.volumes["b"]["other-unlabelled"] = "yes"
+	hs.volumes["b"]["other-app-vol"] = "yes"
+	hs.volumeLabels["b"]["other-app-vol"] = map[string]string{scope.LabelProject: "proj", scope.LabelEnvironment: "test", "kedgr.app": "other"}
+	hs.volumes["b"]["gone-vol"] = "yes"
+
+	// 2. Convert db to Compose on b declaring all five volumes, then keep-remove without --volumes.
+	cfgJSON := `{"services":{"database":{"image":"postgres:16","volumes":[` +
+		`{"type":"volume","source":"data","target":"/data"},` +
+		`{"type":"volume","source":"ext","target":"/ext"},` +
+		`{"type":"volume","source":"unlabelled","target":"/unlabelled"},` +
+		`{"type":"volume","source":"otherapp","target":"/otherapp"},` +
+		`{"type":"volume","source":"gone","target":"/gone"}]}},` +
+		`"volumes":{` +
+		`"data":{"name":"proj-test_data"},` +
+		`"ext":{"name":"ext-data","external":true},` +
+		`"unlabelled":{"name":"other-unlabelled"},` +
+		`"otherapp":{"name":"other-app-vol"},` +
+		`"gone":{"name":"gone-vol"}}}`
+	hb, err := hs.Host(ctx, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rhb := hb.(*retainedHost)
+	rhb.compose = &fakeCompose{config: cfgJSON, hashes: hashOne}
+	mCmp := composeManifestWithApp("db", onServer("b"))
+	mCmp.Project = "proj"
+	reqCmpB := Request{DeployRequest: api.DeployRequest{
+		RequestID:   "t31-cmp-b",
+		App:         "db",
+		Manifest:    mCmp,
+		ComposeFile: composeFileOne,
+	}}
+	if got := runBound(t, c.Store, c, reqCmpB); got.State != "succeeded" {
+		t.Fatalf("compose deploy db on b: state=%s err=%q", got.State, got.Err)
+	}
+	if rm := runRemoveReq(t, c, "t31-cmp-keep", "db", false); rm.State != "succeeded" {
+		t.Fatalf("compose keep-remove db: state=%s err=%q", rm.State, rm.Err)
+	}
+
+	// Delete gone-vol out-of-band so it is confirmed absent during remove --volumes.
+	delete(hs.volumes["b"], "gone-vol")
+	rhb.removed = nil
+
+	// 3. remove --volumes:
+	// - deletes ONLY proj-test_data (converted image volume of db);
+	// - clears gone-vol (confirmed absent) without calling RemoveVolume;
+	// - keeps ext-data, other-unlabelled, and other-app-vol intact in Docker AND in retained_data,
+	//   reporting the fixed kept text for each;
+	// - succeeds overall.
+	op := runRemoveReq(t, c, "t31-rm-vols", "db", true)
+	if op.State != "succeeded" {
+		t.Fatalf("remove --volumes: state=%s err=%q, want succeeded", op.State, op.Err)
+	}
+	if !slices.Equal(rhb.removed, []string{"proj-test_data"}) {
+		t.Fatalf("RemoveVolume called for %v, want only [proj-test_data]", rhb.removed)
+	}
+	for _, keptVol := range []string{"ext-data", "other-unlabelled", "other-app-vol"} {
+		if hs.volumes["b"][keptVol] == "" {
+			t.Fatalf("unowned/external volume %s was deleted on b", keptVol)
+		}
+	}
+	if hs.volumes["b"]["proj-test_data"] != "" {
+		t.Fatal("converted image volume proj-test_data was not deleted on b")
+	}
+
+	gotRetained, err := c.Store.RetainedData(ctx, "db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotNames []string
+	for _, r := range gotRetained {
+		gotNames = append(gotNames, r.Volume)
+	}
+	wantKeptNames := []string{"ext-data", "other-app-vol", "other-unlabelled"}
+	if !slices.Equal(gotNames, wantKeptNames) {
+		t.Fatalf("surviving RetainedData volumes = %v, want %v (rows=%+v)", gotNames, wantKeptNames, gotRetained)
+	}
+
+	gotSteps := steps(t, c.Store, op.ID)
+	for _, vol := range wantKeptNames {
+		wantStep := "volume " + vol + " on b is kept: Kedgr does not own it; remove it by hand if it is no longer needed"
+		if !hasStep(gotSteps, wantStep) {
+			t.Fatalf("steps %q missing %q", gotSteps, wantStep)
+		}
 	}
 }

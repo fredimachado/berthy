@@ -118,13 +118,14 @@ const acquiredImagesTable = `(environment TEXT NOT NULL, node_id TEXT NOT NULL, 
 // retainedDataTable records each Docker volume kept on a server when an app is removed without --volumes, so data-move
 // checks (by Docker volume name or Compose project across all apps) and server drain/remove refuse to strand or drop
 // that data even after the server leaves Swarm.
-const retainedDataTable = `(environment TEXT NOT NULL, volume TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, app TEXT NOT NULL, project TEXT NOT NULL DEFAULT '', PRIMARY KEY(environment, volume, server),` +
+const retainedDataTable = `(environment TEXT NOT NULL, volume TEXT NOT NULL, server TEXT NOT NULL, kind TEXT NOT NULL, app TEXT NOT NULL, project TEXT NOT NULL DEFAULT '', external INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(environment, volume, server),` +
 	` CHECK (typeof(environment)='text' AND environment<>''),` +
 	` CHECK (typeof(volume)='text' AND volume<>''),` +
 	` CHECK (typeof(server)='text' AND server<>''),` +
 	` CHECK (kind IN ('compose','image')),` +
 	` CHECK (typeof(app)='text' AND app<>''),` +
-	` CHECK (kind='image' AND project='' OR kind='compose' AND project<>''))`
+	` CHECK (external IN (0,1)),` +
+	` CHECK (kind='image' AND project='' AND external=0 OR kind='compose' AND project<>''))`
 
 type schemaStep struct {
 	apply        func(*sql.Tx) error

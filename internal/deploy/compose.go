@@ -1788,20 +1788,28 @@ func composeTargetServer(siteServer string, hs Hosts) string {
 	return ""
 }
 
-// composeResolvedVolumes returns every resolved Docker volume name declared in cfg.Volumes or mounted as a volume by
-// cfg.Services, sorted and deduplicated.
-func composeResolvedVolumes(cfg composeConfigFile) []string {
+type composeResolvedVolume struct {
+	Name     string
+	External bool
+}
+
+// composeResolvedVolumeEntries returns every resolved Docker volume declared in cfg.Volumes or mounted as a volume by
+// cfg.Services, sorted and deduplicated, preserving whether any declaration marked the volume external: true.
+func composeResolvedVolumeEntries(cfg composeConfigFile) []composeResolvedVolume {
+	ext := map[string]bool{}
 	seen := map[string]bool{}
-	var names []string
-	add := func(name string) {
-		if name == "" || seen[name] {
+	add := func(name string, isExternal bool) {
+		if name == "" {
 			return
 		}
 		seen[name] = true
-		names = append(names, name)
+		if isExternal {
+			ext[name] = true
+		}
 	}
 	for _, key := range sortedKeys(cfg.Volumes) {
-		add(cfg.Volumes[key].Name)
+		v := cfg.Volumes[key]
+		add(v.Name, v.external())
 	}
 	for _, svcName := range sortedKeys(cfg.Services) {
 		for _, mount := range cfg.Services[svcName].Volumes {
@@ -1809,13 +1817,28 @@ func composeResolvedVolumes(cfg composeConfigFile) []string {
 				continue
 			}
 			if v, ok := cfg.Volumes[mount.Source]; ok && v.Name != "" {
-				add(v.Name)
+				add(v.Name, v.external())
 			} else if mount.Source != "" {
-				add(mount.Source)
+				add(mount.Source, false)
 			}
 		}
 	}
-	slices.Sort(names)
+	names := sortedKeys(seen)
+	out := make([]composeResolvedVolume, 0, len(names))
+	for _, name := range names {
+		out = append(out, composeResolvedVolume{Name: name, External: ext[name]})
+	}
+	return out
+}
+
+// composeResolvedVolumes returns every resolved Docker volume name declared in cfg.Volumes or mounted as a volume by
+// cfg.Services, sorted and deduplicated.
+func composeResolvedVolumes(cfg composeConfigFile) []string {
+	entries := composeResolvedVolumeEntries(cfg)
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.Name
+	}
 	return names
 }
 

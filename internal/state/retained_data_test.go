@@ -56,20 +56,22 @@ func TestSchema30AddsRetainedDataToAV29State(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	wantCols := []string{"environment,TEXT,1,1", "volume,TEXT,1,2", "server,TEXT,1,3", "kind,TEXT,1,0", "app,TEXT,1,0", "project,TEXT,1,0"}
+	wantCols := []string{"environment,TEXT,1,1", "volume,TEXT,1,2", "server,TEXT,1,3", "kind,TEXT,1,0", "app,TEXT,1,0", "project,TEXT,1,0", "external,INTEGER,1,0"}
 	if !slices.Equal(columns, wantCols) {
 		t.Fatalf("retained_data columns %q, want %q", columns, wantCols)
 	}
 
-	// CHECK constraints refuse empty fields, unknown kinds, compose without project, and image with project.
+	// CHECK constraints refuse empty fields, unknown kinds, compose without project, image with project, and invalid external values.
 	for _, stmt := range []string{
-		`INSERT INTO retained_data VALUES('','v1','pg','compose','db','shop-test-db')`,
-		`INSERT INTO retained_data VALUES('test','','pg','compose','db','shop-test-db')`,
-		`INSERT INTO retained_data VALUES('test','v1','','compose','db','shop-test-db')`,
-		`INSERT INTO retained_data VALUES('test','v1','pg','other','db','')`,
-		`INSERT INTO retained_data VALUES('test','v1','pg','image','','')`,
-		`INSERT INTO retained_data VALUES('test','v1','pg','compose','db','')`,
-		`INSERT INTO retained_data VALUES('test','v1','pg','image','api','shop-test-api')`,
+		`INSERT INTO retained_data VALUES('','v1','pg','compose','db','shop-test-db',0)`,
+		`INSERT INTO retained_data VALUES('test','','pg','compose','db','shop-test-db',0)`,
+		`INSERT INTO retained_data VALUES('test','v1','','compose','db','shop-test-db',0)`,
+		`INSERT INTO retained_data VALUES('test','v1','pg','other','db','',0)`,
+		`INSERT INTO retained_data VALUES('test','v1','pg','image','','',0)`,
+		`INSERT INTO retained_data VALUES('test','v1','pg','compose','db','',0)`,
+		`INSERT INTO retained_data VALUES('test','v1','pg','image','api','shop-test-api',0)`,
+		`INSERT INTO retained_data VALUES('test','v1','pg','image','api','',1)`,
+		`INSERT INTO retained_data VALUES('test','v1','pg','compose','db','shop-test-db',2)`,
 	} {
 		if _, err := s.db.ExecContext(ctx, stmt); err == nil || !strings.Contains(err.Error(), "constraint") {
 			t.Errorf("%s: err = %v, want constraint error", stmt, err)

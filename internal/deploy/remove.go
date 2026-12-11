@@ -16,6 +16,7 @@ import (
 	"kedgr/internal/dockername"
 	"kedgr/internal/engine"
 	"kedgr/internal/manifest"
+	"kedgr/internal/scope"
 	"kedgr/internal/state"
 )
 
@@ -27,6 +28,120 @@ func refuseRetainedVolume(volume, server string) error {
 		return errRemoveVolume
 	}
 	return Refusal("retained volume " + volume + " remains on server " + server + " and could not be reached")
+}
+
+func keptUnownedVolumeText(name, server string) string {
+	return fmt.Sprintf("volume %s on %s is kept: Kedgr does not own it; remove it by hand if it is no longer needed", name, server)
+}
+
+type volumeLabelEngine interface {
+	VolumeLabels(ctx context.Context, name string) (map[string]string, bool, error)
+}
+
+type retainedVolumeClass int
+
+const (
+	retainedVolAbsent retainedVolumeClass = iota
+	retainedVolComposeOwned
+	retainedVolImageOwned
+	retainedVolUnowned
+)
+
+// classifyRetainedComposeRow inspects row.Volume on host to decide whether Kedgr owns it for row.App.
+// A volume declared external: true in Compose is never deletable; an absent volume is cleared; any present
+// volume that neither carries row.Project's Compose label nor is row.App's Kedgr image volume is kept untouched.
+func (c *Controller) classifyRetainedComposeRow(ctx context.Context, host Host, row state.RetainedData, appProject string) (retainedVolumeClass, error) {
+	vl, ok := host.(volumeLabelEngine)
+	if !ok {
+		return retainedVolUnowned, refuseRetainedVolume(row.Volume, row.Server)
+	}
+	labels, found, err := vl.VolumeLabels(ctx, row.Volume)
+	if err != nil {
+		var status *engine.StatusError
+		if errors.As(err, &status) && status.NotKedgrs {
+			return retainedVolUnowned, nil
+		}
+		return retainedVolUnowned, refuseRetainedVolume(row.Volume, row.Server)
+	}
+	if !found {
+		return retainedVolAbsent, nil
+	}
+	if row.External {
+		return retainedVolUnowned, nil
+	}
+	if labels["com.docker.compose.project"] == row.Project {
+		return retainedVolComposeOwned, nil
+	}
+	if c.ownsConvertedImageVolume(ctx, row.App, row.Volume, labels, appProject) {
+		return retainedVolImageOwned, nil
+	}
+	return retainedVolUnowned, nil
+}
+
+// ownsConvertedImageVolume reports whether labels identify volName as a Kedgr image volume owned by app in this
+// environment (the converted image-to-Compose case). Volumes belonging to any Compose project, another environment,
+// or another app return false.
+func (c *Controller) ownsConvertedImageVolume(ctx context.Context, app, volName string, labels map[string]string, appProject string) bool {
+	if labels["com.docker.compose.project"] != "" {
+		return false
+	}
+	proj := c.Project
+	if proj == "" {
+		proj = appProject
+	}
+	if proj == "" || labels[scope.LabelProject] != proj || labels[scope.LabelEnvironment] != c.Environment {
+		return false
+	}
+	if ownerApp := labels["kedgr.app"]; ownerApp != "" {
+		return ownerApp == app
+	}
+	return c.appDeclaredImageVolume(ctx, app, volName)
+}
+
+// appDeclaredImageVolume reports whether any prior image release in app's history declared Docker volume volName.
+func (c *Controller) appDeclaredImageVolume(ctx context.Context, app, volName string) bool {
+	if c.Store == nil {
+		return false
+	}
+	history, err := c.Store.History(ctx, app)
+	if err != nil {
+		return false
+	}
+	for _, rel := range history {
+		var m manifest.Manifest
+		if json.Unmarshal(rel.Manifest, &m) != nil {
+			continue
+		}
+		a, ok := m.Apps[app]
+		if !ok || a.Kind != "image" {
+			continue
+		}
+		if slices.Contains(declaredVolumes(a, func(v string) string { return m.VolumeName(c.Environment, v) }), volName) {
+			return true
+		}
+	}
+	return false
+}
+
+// appManifestProject returns the project name from the most recent release manifest of app, or c.Project.
+func (c *Controller) appManifestProject(ctx context.Context, app string) string {
+	if c.Project != "" {
+		return c.Project
+	}
+	if c.Store == nil {
+		return ""
+	}
+	history, err := c.Store.History(ctx, app)
+	if err != nil {
+		return ""
+	}
+	for _, rel := range history {
+		var m manifest.Manifest
+		if json.Unmarshal(rel.Manifest, &m) == nil && m.Project != "" {
+			return m.Project
+		}
+	}
+	return ""
 }
 
 type RemovePlan = api.RemovePlan
@@ -751,13 +866,25 @@ func (c *Controller) removeApp(ctx context.Context, opID string, req Request, r 
 			}
 		} else {
 			seen := map[string]bool{}
+			extByVol := map[string]bool{}
 			var retainedVols []string
-			addRetained := func(vol string) {
-				if vol == "" || seen[vol] {
+			addRetained := func(vol string, isExternal bool) {
+				if vol == "" {
+					return
+				}
+				if isExternal {
+					extByVol[vol] = true
+				}
+				if seen[vol] {
 					return
 				}
 				seen[vol] = true
 				retainedVols = append(retainedVols, vol)
+			}
+			for _, rv := range resolvedVols {
+				if rv.External {
+					extByVol[rv.Name] = true
+				}
 			}
 			if pe, ok := r.site.host.(projectVolumeEngine); ok {
 				remaining, err := pe.ProjectVolumes(ctx, r.plan.Project)
@@ -765,7 +892,7 @@ func (c *Controller) removeApp(ctx context.Context, opID string, req Request, r 
 					return removeFailure(r.site.failure(err, errRemoveCompose), errRemoveCompose)
 				}
 				for _, vol := range remaining {
-					addRetained(vol)
+					addRetained(vol, extByVol[vol])
 				}
 			}
 			if len(resolvedVols) > 0 {
@@ -773,28 +900,28 @@ func (c *Controller) removeApp(ctx context.Context, opID string, req Request, r 
 				if !ok {
 					return removeFailure(errComposeUnavailable, errRemoveCompose)
 				}
-				for _, vol := range resolvedVols {
-					if seen[vol] {
+				for _, rv := range resolvedVols {
+					if seen[rv.Name] {
 						continue
 					}
-					found, err := ce.VolumeExists(ctx, vol)
+					found, err := ce.VolumeExists(ctx, rv.Name)
 					if err != nil {
 						var status *engine.StatusError
 						if errors.As(err, &status) && status.NotKedgrs {
-							addRetained(vol)
+							addRetained(rv.Name, rv.External)
 							continue
 						}
 						return removeFailure(r.site.failure(err, errRemoveCompose), errRemoveCompose)
 					}
 					if found {
-						addRetained(vol)
+						addRetained(rv.Name, rv.External)
 					}
 				}
 			}
 			slices.Sort(retainedVols)
 			if srv != "" {
 				for _, vol := range retainedVols {
-					kept = append(kept, state.RetainedData{App: req.App, Volume: vol, Server: srv, Kind: "compose", Project: r.plan.Project})
+					kept = append(kept, state.RetainedData{App: req.App, Volume: vol, Server: srv, Kind: "compose", Project: r.plan.Project, External: extByVol[vol]})
 				}
 			}
 		}
@@ -880,35 +1007,47 @@ func (c *Controller) removeRetainedVolumes(ctx context.Context, opID string, req
 	if len(imageClaims) > 0 {
 		c.settle(ctx, imageClaims)
 	}
+	appProject := c.appManifestProject(ctx, req.App)
 	for _, target := range r.retainedCompose {
-		if err := c.removeProject(ctx, opID, target.site, target.project, true, journal); err != nil {
-			return removeFailure(err, errRemoveCompose)
-		}
-		prior, err := c.composeRemovalTargets(ctx, target.project, true)
-		if err != nil {
-			return state.Outcome{State: "failed", Err: string(errRemoveState)}
-		}
-		c.settle(ctx, prior)
-		for _, name := range target.volumes {
-			step("removed volume " + name)
-		}
-		ce, _ := target.site.host.(composeEngine)
+		var composeOwned, imageOwned, absentRows, unownedRows []state.RetainedData
+		hasExternal := false
 		for _, row := range target.rows {
-			if slices.Contains(target.volumes, row.Volume) {
-				cleared = append(cleared, row)
-				continue
+			if row.External {
+				hasExternal = true
 			}
-			if ce == nil {
-				return removeFailure(errComposeUnavailable, errRemoveCompose)
-			}
-			found, err := ce.VolumeExists(ctx, row.Volume)
+			cls, err := c.classifyRetainedComposeRow(ctx, target.site.host, row, appProject)
 			if err != nil {
-				return removeFailure(target.site.failure(err, errRemoveVolume), errRemoveVolume)
+				return removeFailure(err, errRemoveVolume)
 			}
-			if !found {
-				cleared = append(cleared, row)
-				continue
+			switch cls {
+			case retainedVolAbsent:
+				absentRows = append(absentRows, row)
+			case retainedVolComposeOwned:
+				composeOwned = append(composeOwned, row)
+			case retainedVolImageOwned:
+				imageOwned = append(imageOwned, row)
+			case retainedVolUnowned:
+				unownedRows = append(unownedRows, row)
 			}
+		}
+		cleared = append(cleared, absentRows...)
+		if len(composeOwned) > 0 && !hasExternal {
+			if err := c.removeProject(ctx, opID, target.site, target.project, true, journal); err != nil {
+				return removeFailure(err, errRemoveCompose)
+			}
+			prior, err := c.composeRemovalTargets(ctx, target.project, true)
+			if err != nil {
+				return state.Outcome{State: "failed", Err: string(errRemoveState)}
+			}
+			c.settle(ctx, prior)
+			for _, row := range composeOwned {
+				step("removed volume " + row.Volume)
+			}
+			cleared = append(cleared, composeOwned...)
+		} else {
+			imageOwned = append(composeOwned, imageOwned...)
+		}
+		for _, row := range imageOwned {
 			removed, err := c.removeVolumeOn(ctx, target.site.host, row.Volume, step)
 			if err != nil {
 				return removeFailure(err, errRemoveVolume)
@@ -919,6 +1058,10 @@ func (c *Controller) removeRetainedVolumes(ctx context.Context, opID string, req
 			} else {
 				kept = append(kept, row)
 			}
+		}
+		for _, row := range unownedRows {
+			step(keptUnownedVolumeText(row.Volume, row.Server))
+			kept = append(kept, row)
 		}
 	}
 	if err := c.Store.ForgetAppRetaining(ctx, opID, req.App, kept, cleared); err != nil {
@@ -1084,9 +1227,9 @@ func (c *Controller) removeProject(ctx context.Context, opID string, site compos
 	return err
 }
 
-// removeProjectVolumes is removeProject, also returning every resolved Docker volume name declared or mounted by the
+// removeProjectVolumes is removeProject, also returning every resolved Docker volume declared or mounted by the
 // stored Compose configuration before the working directory is removed.
-func (c *Controller) removeProjectVolumes(ctx context.Context, opID string, site composeSite, project string, volumes bool, journal *int) ([]string, error) {
+func (c *Controller) removeProjectVolumes(ctx context.Context, opID string, site composeSite, project string, volumes bool, journal *int) ([]composeResolvedVolume, error) {
 	*journal++
 	ordinal := *journal
 	desired, err := json.Marshal(struct {
@@ -1143,7 +1286,7 @@ func (c *Controller) composeDown(ctx context.Context, project string, volumes bo
 // forget is set when the app is removed: the server then deletes its copy of the project's files, .env included, once
 // down exits 0, as the agent deletes its own. It returns the resolved Docker volume names read from the stored Compose
 // configuration, if any, before the working directory is deleted.
-func (c *Controller) composeDownWithTargets(ctx context.Context, site composeSite, project string, volumes, forget bool, record func([]state.Claim) error) ([]string, error) {
+func (c *Controller) composeDownWithTargets(ctx context.Context, site composeSite, project string, volumes, forget bool, record func([]state.Claim) error) ([]composeResolvedVolume, error) {
 	if err := c.composeReady(); err != nil {
 		return nil, err
 	}
@@ -1166,7 +1309,7 @@ func (c *Controller) composeDownWithTargets(ctx context.Context, site composeSit
 			return nil, errRemoveCompose
 		}
 	}
-	var resolvedVolumes []string
+	var resolvedVolumes []composeResolvedVolume
 	if _, err := os.Stat(c.composeDir(project)); err == nil {
 		cfg, err := c.composeConfigOn(ctx, site, c.composeDir(project), project)
 		if f := site.fault(err); f != nil {
@@ -1176,7 +1319,7 @@ func (c *Controller) composeDownWithTargets(ctx context.Context, site composeSit
 			return nil, err
 		}
 		if err == nil {
-			resolvedVolumes = composeResolvedVolumes(cfg)
+			resolvedVolumes = composeResolvedVolumeEntries(cfg)
 			names, nerr := composeConfigNames(project, cfg, true)
 			if nerr != nil && volumes && c.Foreign != nil {
 				return nil, nerr

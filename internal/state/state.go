@@ -1551,21 +1551,25 @@ func (s *Store) ClearIngress(ctx context.Context, opID string) error {
 }
 
 // RetainedData records one Docker volume kept on server when an app was removed without --volumes.
+// External is true when a Compose file declared the volume external: true, so cleanup never deletes it.
 type RetainedData struct {
-	App     string `json:"app"`
-	Volume  string `json:"volume"`
-	Server  string `json:"server"`
-	Kind    string `json:"kind"`
-	Project string `json:"project,omitempty"`
+	App      string `json:"app"`
+	Volume   string `json:"volume"`
+	Server   string `json:"server"`
+	Kind     string `json:"kind"`
+	Project  string `json:"project,omitempty"`
+	External bool   `json:"external,omitempty"`
 }
 
 func scanRetainedRows(rows *sql.Rows) ([]RetainedData, error) {
 	var out []RetainedData
 	for rows.Next() {
 		var r RetainedData
-		if err := rows.Scan(&r.App, &r.Volume, &r.Server, &r.Kind, &r.Project); err != nil {
+		var ext int
+		if err := rows.Scan(&r.App, &r.Volume, &r.Server, &r.Kind, &r.Project, &ext); err != nil {
 			return nil, err
 		}
+		r.External = ext != 0
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -1574,7 +1578,7 @@ func scanRetainedRows(rows *sql.Rows) ([]RetainedData, error) {
 // RetainedData returns the retained-data records for app, or for every app in the environment when app is empty,
 // ordered by app, volume and server.
 func (s *Store) RetainedData(ctx context.Context, app string) ([]RetainedData, error) {
-	rows, err := s.query(ctx, `SELECT app,volume,server,kind,project FROM retained_data WHERE environment=? AND (?='' OR app=?) ORDER BY app,volume,server`, s.env, app, app)
+	rows, err := s.query(ctx, `SELECT app,volume,server,kind,project,external FROM retained_data WHERE environment=? AND (?='' OR app=?) ORDER BY app,volume,server`, s.env, app, app)
 	if err != nil {
 		return nil, err
 	}
@@ -1584,7 +1588,7 @@ func (s *Store) RetainedData(ctx context.Context, app string) ([]RetainedData, e
 
 // RetainedDataByVolume returns every retained-data record in this environment for the Docker volume name, across all apps.
 func (s *Store) RetainedDataByVolume(ctx context.Context, volume string) ([]RetainedData, error) {
-	rows, err := s.query(ctx, `SELECT app,volume,server,kind,project FROM retained_data WHERE environment=? AND volume=? ORDER BY server,app`, s.env, volume)
+	rows, err := s.query(ctx, `SELECT app,volume,server,kind,project,external FROM retained_data WHERE environment=? AND volume=? ORDER BY server,app`, s.env, volume)
 	if err != nil {
 		return nil, err
 	}
@@ -1594,7 +1598,7 @@ func (s *Store) RetainedDataByVolume(ctx context.Context, volume string) ([]Reta
 
 // RetainedDataByProject returns every retained-data record in this environment for the Compose project, across all apps.
 func (s *Store) RetainedDataByProject(ctx context.Context, project string) ([]RetainedData, error) {
-	rows, err := s.query(ctx, `SELECT app,volume,server,kind,project FROM retained_data WHERE environment=? AND kind='compose' AND project=? ORDER BY volume,server,app`, s.env, project)
+	rows, err := s.query(ctx, `SELECT app,volume,server,kind,project,external FROM retained_data WHERE environment=? AND kind='compose' AND project=? ORDER BY volume,server,app`, s.env, project)
 	if err != nil {
 		return nil, err
 	}
@@ -1619,7 +1623,7 @@ func validRetainedKeep(r RetainedData, app string) bool {
 	if (r.App != "" && r.App != app) || r.Volume == "" || r.Server == "" {
 		return false
 	}
-	return (r.Kind == "image" && r.Project == "") || (r.Kind == "compose" && r.Project != "")
+	return (r.Kind == "image" && r.Project == "" && !r.External) || (r.Kind == "compose" && r.Project != "")
 }
 
 func validRetainedClear(r RetainedData, app string) bool {
@@ -1671,7 +1675,7 @@ func (s *Store) forgetApp(ctx context.Context, opID, app string, clearAll bool, 
 	} else {
 		for _, r := range clear {
 			if r.Kind == "compose" && r.Volume == "" {
-				if _, err = tx.ExecContext(ctx, `DELETE FROM retained_data WHERE environment=? AND kind='compose' AND project=? AND server=?`, s.env, r.Project, r.Server); err != nil {
+				if _, err = tx.ExecContext(ctx, `DELETE FROM retained_data WHERE environment=? AND kind='compose' AND project=? AND server=? AND external=0`, s.env, r.Project, r.Server); err != nil {
 					return err
 				}
 				continue
@@ -1682,7 +1686,7 @@ func (s *Store) forgetApp(ctx context.Context, opID, app string, clearAll bool, 
 		}
 	}
 	for _, r := range keep {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO retained_data(environment,volume,server,kind,app,project) VALUES(?,?,?,?,?,?) ON CONFLICT(environment,volume,server) DO UPDATE SET kind=excluded.kind, app=excluded.app, project=excluded.project`, s.env, r.Volume, r.Server, r.Kind, app, r.Project); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO retained_data(environment,volume,server,kind,app,project,external) VALUES(?,?,?,?,?,?,?) ON CONFLICT(environment,volume,server) DO UPDATE SET kind=excluded.kind, app=excluded.app, project=excluded.project, external=excluded.external`, s.env, r.Volume, r.Server, r.Kind, app, r.Project, boolInt(r.External)); err != nil {
 			return err
 		}
 	}
