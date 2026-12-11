@@ -426,7 +426,10 @@ func TaskReady(ctx context.Context, e TaskHealthReader, t engine.ServiceTask, gl
 }
 
 func taskReady(ctx context.Context, e healthReader, t engine.ServiceTask, global bool, uptime time.Duration, now time.Time) (ready bool, next time.Time) {
-	ready, next, _ = TaskReady(ctx, e, t, global, uptime, now)
+	ready, next, err := TaskReady(ctx, e, t, global, uptime, now)
+	if err != nil {
+		return false, time.Time{}
+	}
 	return ready, next
 }
 
