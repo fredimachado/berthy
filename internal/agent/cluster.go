@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"kedgr/internal/api"
@@ -33,6 +34,8 @@ type Cluster struct {
 	shared      Shared
 	samples     monitor.Samples
 	root        string
+	mu          sync.Mutex
+	remoteRoots map[string]string
 	mon         *monitor.Monitor
 	cancel      context.CancelFunc
 	done        chan struct{}
@@ -99,10 +102,7 @@ func (c *Cluster) CheckRows(ctx context.Context) ([]clusterCheckRow, error) {
 	}
 	out := make([]clusterCheckRow, 0, len(rows))
 	for _, row := range rows {
-		server := c.hostname
-		if row.Name == "telegram" || row.Name == "webhook" {
-			server = ""
-		}
+		server := clusterCheckServer(row.Name, c.hostname)
 		out = append(out, clusterCheckRow{Server: server, Name: row.Name, State: row.State, Detail: row.Detail, Since: row.Since})
 	}
 	return out, nil
@@ -115,7 +115,14 @@ func (c *Cluster) Start(ctx context.Context) {
 	}
 	ctx, c.cancel = context.WithCancel(logctx.With(ctx, c.shared.Log))
 	c.done = make(chan struct{})
-	c.mon = &monitor.Monitor{Server: c.hostname, Store: c.store, Checks: c.checks, Notifier: c.notifier, Log: infoSink(c.shared.Log)}
+	c.mon = &monitor.Monitor{
+		Server:    c.hostname,
+		ServerFor: func(name string) string { return clusterCheckServer(name, c.hostname) },
+		Store:     c.store,
+		Checks:    c.checks,
+		Notifier:  c.notifier,
+		Log:       infoSink(c.shared.Log),
+	}
 	go func() {
 		defer close(c.done)
 		c.mon.Run(ctx)
@@ -147,6 +154,7 @@ func (c *Cluster) checks(ctx context.Context) []monitor.Check {
 	}
 	out = append(out, monitor.MemoryCheck(samples))
 	out = append(out, hostChecks(c.shared.Engine, c.alertConfig.Listen)...)
+	out = append(out, c.clusterMultiServerChecks(ctx)...)
 	if c.alerts != nil {
 		for _, channel := range c.publicAlertChannels(ctx) {
 			out = append(out, monitor.AlertSecretCheck(channel.name, func(ctx context.Context) (bool, string) {

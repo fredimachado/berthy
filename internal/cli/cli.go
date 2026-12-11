@@ -185,7 +185,7 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 	}
 	var config, env, project string
 	var jsonOutput, watch, projectGiven, configGiven, envGiven bool
-	var since, tail, grep, role, replica string
+	var since, tail, grep, role, replica, server string
 	var follow, cluster, all bool
 	var positional []string
 	var help bool
@@ -255,6 +255,8 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 			all = true
 		case "--cluster":
 			cluster = true
+		case "--server":
+			server = value
 		}
 	}
 	if help {
@@ -454,6 +456,14 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		if since != "" {
 			q.Set("since", since)
 		}
+		if server != "" {
+			q.Set("server", server)
+		}
+		u.RawQuery = q.Encode()
+	}
+	if cmd == "df" && server != "" {
+		q := u.Query()
+		q.Set("server", server)
 		u.RawQuery = q.Encode()
 	}
 	if cmd == "logs" {

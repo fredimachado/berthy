@@ -87,6 +87,7 @@ var readFlags = map[string]readFlag{
 	"--follow":  {commands: []string{"logs"}, shared: true},
 	"-f":        {commands: []string{"logs"}, shared: true},
 	"--watch":   {commands: []string{"stats"}, shared: true},
+	"--server":  {takesValue: true, commands: []string{"stats", "df"}},
 	"--all":     {commands: []string{"ps"}},
 	"--cluster": {commands: []string{"checks"}},
 }

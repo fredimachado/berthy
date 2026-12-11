@@ -12,6 +12,7 @@ import (
 // Node is one Swarm node of the agent's cluster, as the manager lists it.
 type Node struct {
 	ID, Hostname, Role, Availability, State, Addr string
+	ManagerReachability                           string
 	Labels                                        map[string]string
 }
 
@@ -24,7 +25,8 @@ type node struct {
 		Role, Availability string
 		Labels             map[string]string
 	}
-	Status struct{ State, Addr string }
+	Status        struct{ State, Addr string }
+	ManagerStatus *struct{ Reachability string }
 }
 
 // Nodes lists the cluster's nodes.
@@ -35,7 +37,11 @@ func (e *manager) Nodes(ctx context.Context) ([]Node, error) {
 	}
 	out := make([]Node, 0, len(ns))
 	for _, n := range ns {
-		out = append(out, Node{ID: n.ID, Hostname: n.Description.Hostname, Role: n.Spec.Role, Availability: n.Spec.Availability, State: n.Status.State, Addr: n.Status.Addr, Labels: n.Spec.Labels})
+		reach := ""
+		if n.ManagerStatus != nil {
+			reach = n.ManagerStatus.Reachability
+		}
+		out = append(out, Node{ID: n.ID, Hostname: n.Description.Hostname, Role: n.Spec.Role, Availability: n.Spec.Availability, State: n.Status.State, Addr: n.Status.Addr, ManagerReachability: reach, Labels: n.Spec.Labels})
 	}
 	return out, nil
 }
