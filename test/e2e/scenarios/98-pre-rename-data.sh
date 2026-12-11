@@ -1,5 +1,5 @@
 #!/bin/bash
-# Restore a state snapshot from the last release before the rename.
+# Restore a state snapshot and copy state.db directly from the last release before the rename.
 set -euo pipefail
 . "$(dirname "$0")/../lib.sh"
 . "$RUN/digests.env"
@@ -54,12 +54,37 @@ no_workload() {
   running=$(containers) && listed=$(services) && [ -z "$running" ] && [ -z "$listed" ]
 }
 
+agent_gone() { ! owned "$pidfile" "$agent_bin"; }
+
 stop_agent_child() {
   if [ -n "$child" ]; then
     stop_proc "$pidfile" "$agent_bin"
     wait "$child" 2>/dev/null || true
     child=
   fi
+}
+
+stop_agent_clean() {
+  local pid rc=0
+  owned "$pidfile" "$agent_bin" || die "expected live $agent_bin before clean stop"
+  pid=$(cat "$pidfile")
+  kill -TERM "$pid" || die "cannot send SIGTERM to $agent_bin"
+  wait_for "$agent_bin clean exit" agent_gone || die "$agent_bin did not exit after SIGTERM"
+  wait "$child" || rc=$?
+  rm -f "$pidfile"
+  child=
+  [ "$rc" -eq 0 ] || die "$agent_bin exited $rc after SIGTERM, want 0"
+}
+
+kill_agent_child() {
+  local pid
+  owned "$pidfile" "$agent_bin" || die "expected live $agent_bin before SIGKILL"
+  pid=$(cat "$pidfile")
+  kill -KILL "$pid" || die "cannot send SIGKILL to $agent_bin"
+  wait_for "$agent_bin kill exit" agent_gone || die "$agent_bin did not exit after SIGKILL"
+  wait "$child" 2>/dev/null || true
+  rm -f "$pidfile"
+  child=
 }
 
 remove_workload() {
@@ -131,11 +156,11 @@ start_fixture_agent() {
   fi
 }
 
-# agent_config PHASE ENTRY: the agent's configuration for PHASE. The new agent names the fixture's server, as every fixture
-# agent on this daemon does; the old one predates the server key.
+# agent_config PHASE ENTRY: the agent's configuration for PHASE. Current-agent phases name the fixture's server, as every
+# fixture agent on this daemon does; the old one predates the server key.
 agent_config() {
   local phase=$1 entry=$2 server=
-  if [ "$phase" = new ]; then server=$(fixture_server) || return 1; fi
+  if [ "$phase" != old ]; then server=$(fixture_server) || return 1; fi
   jq -en --arg p "$PROJECT" --arg e "$R" --arg listen "$AGENT2_LISTEN" --arg sock "$SOCK" \
     --arg telegram "http://$TG_LISTEN" --arg compose "$COMPOSE_BIN" --arg dir "$pre" \
     --arg phase "$phase" --arg net "$network" --argjson token "$entry" --arg server "$server" \
@@ -144,6 +169,16 @@ agent_config() {
       environments:[{project:$p,environment:$e,state_dir:($dir+"/"+$phase+"-state"),
         key_file:($dir+"/env.key"),network:$net,tokens:[$token]}]}
      | if $server != "" then {server:$server} + . else . end' > "$pre/$phase.json"
+}
+
+check_old_token_rejected() {
+  local status
+  status=$(curl_local --max-time 15 -o "$pre/rejected.json" -w '%{http_code}' -H "Authorization: Bearer $old_token" \
+    "http://$AGENT2_LISTEN/v1/projects/$PROJECT/environments/$R/agent") ||
+    die "cannot check the old config token"
+  [ "$status" = 401 ] || die "old config token returned HTTP $status, want 401"
+  jq -e '.code == "unauthorized" and .message == "unauthorized"' "$pre/rejected.json" >/dev/null ||
+    die "old config token was refused without the expected unauthorized diagnostic"
 }
 
 admin_token() {
@@ -170,9 +205,12 @@ mkdir -- "$pre" || die "fixture path already exists or cannot be created"
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-mkdir "$pre/src" "$pre/old-state" "$pre/manifest" || die "cannot create the private fixture"
+mkdir "$pre/src" "$pre/old-state" "$pre/copy-state" "$pre/wal-state" "$pre/manifest" || die "cannot create the private fixture"
 head -c 32 /dev/urandom > "$pre/env.key" || die "cannot write the fixture key"
-prepare_cluster_fixture "$pre/cluster-old" && prepare_cluster_fixture "$pre/cluster-new" ||
+prepare_cluster_fixture "$pre/cluster-old" &&
+  prepare_cluster_fixture "$pre/cluster-copy" &&
+  prepare_cluster_fixture "$pre/cluster-wal" &&
+  prepare_cluster_fixture "$pre/cluster-new" ||
   die "cannot prepare separate cluster stores"
 git -c safe.directory="$REPO" -C "$REPO" archive v1.0.1 | tar -x -C "$pre/src" || die "cannot archive v1.0.1"
 find "$pre/src" -type f \( -name '*.go' -o -name go.mod -o -name go.sum \) -exec sed -i 's/\r$//' {} + ||
@@ -248,6 +286,10 @@ state_backup:
   destination: offsite
 YML
 cli apply --manifest-dir "$pre/manifest" || die "the old agent could not apply the manifest"
+record_deploy "$PROJECT" "$R" web --version "$WEB_V1_DIGEST" --manifest-dir "$pre/manifest" ||
+  die "cannot journal the workload before deploying"
+cli deploy web --version "$WEB_V1_DIGEST" --manifest-dir "$pre/manifest" ||
+  die "the old agent could not deploy web"
 extra_out=$(cli token create extra --scope read --json) || die "cannot create the persisted read token"
 extra=$(jq -er --arg prefix "bty.$PROJECT.$R." \
   '.token | strings | select(startswith($prefix) and length > ($prefix | length))' <<< "$extra_out") ||
@@ -255,14 +297,99 @@ extra=$(jq -er --arg prefix "bty.$PROJECT.$R." \
 snapshot=$(cli state-backup --json) || die "the old agent could not write a snapshot"
 old_key=$(snapshot_key "$snapshot") || die "the old agent returned an invalid snapshot key"
 IFS=/ read -r _ _ old_prefix _ <<< "$old_key"
-pass "$step: $old_key"
+pass "$step: deployed web and wrote $old_key"
 
-step="5: stop the old agent and remove its workload"
-stop_agent_child
+step="5: stop the old agent cleanly and check WAL files"
+stop_agent_clean
+old_state_files=$(ls -A "$pre/old-state") || die "cannot list the stopped old state directory"
+grep -Fxq 'state.db' <<< "$old_state_files" || die "state.db missing after clean stop" "$old_state_files"
+if grep -Fxq 'state.db-wal' <<< "$old_state_files" || grep -Fxq 'state.db-shm' <<< "$old_state_files"; then
+  die "WAL sidecar remained after clean SIGTERM stop" "$old_state_files"
+fi
+pass "$step: SIGTERM exited 0 with state.db-wal and state.db-shm absent"
+
+step="6: copy state.db (clean stop) and start the current agent"
+install -m 0600 "$pre/old-state/state.db" "$pre/copy-state/state.db" || die "cannot copy state.db"
+admin_token "$BIN" || die "cannot make a fresh admin token for copy path"
+copy_token=$token
+[ "$copy_token" != "$old_token" ] || die "copy-path config token equals old token"
+agent_config copy "$entry" || die "cannot write the copy-path agent config"
+reserve_port
+start_fixture_agent "$BIN" copy
+pass "$step"
+
+step="6: copy path checks (token, app, drift, old token, secret deploy)"
+export "$token_var=$extra"
+if ! info=$(cli agent-info --json 2>&1); then
+  die "the copied read token could not authenticate" "$info"$'\n'"$(tail -n 20 "$LOG/pre-rename-copy.log")"
+fi
+jq -e --arg p "$PROJECT" --arg e "$R" '.project == $p and .environment == $e' <<< "$info" >/dev/null ||
+  die "the copied read token did not get the expected project and environment"
+ps_out=$(cli ps --json) || die "cannot list apps from copied state"
+jq -e 'any(.[]; .app_key == "web" and .managed == true and .ref.kind == "image" and .ref.name == "web")' <<< "$ps_out" >/dev/null ||
+  die "app web from step 4 was not listed under the copied state" "$ps_out"
+desc_before=$(cli describe web --json) || die "cannot describe web before redeploy"
+jq -e 'any(.drift[]?; contains("berthy."))' <<< "$desc_before" >/dev/null ||
+  die "expected berthy.* label drift before redeploy" "$desc_before"
+check_old_token_rejected
+export "$token_var=$copy_token"
+listed=$(cli secret list) || die "fresh admin could not list secrets from copied state"
+grep -Fxq 'name: PRE_RENAME_SECRET' <<< "$listed" || die "copied store did not name PRE_RENAME_SECRET"
+cli deploy web --version "$WEB_V1_DIGEST" --manifest-dir "$pre/manifest" ||
+  die "the current agent could not redeploy web on copied state"
+served_hash=$(cli exec web -i -- wget -qO- http://127.0.0.1/secret.sha256 </dev/null) ||
+  die "redeployed web on copied state did not serve the secret hash"
+[ "$served_hash" = "$expected_hash" ] || die "copied-state secret hash differs from the original"
+desc_after=$(cli describe web --json) || die "cannot describe web after redeploy"
+jq -e '(.drift // []) | length == 0' <<< "$desc_after" >/dev/null ||
+  die "unexpected drift after redeploy on copied state" "$desc_after"
+stop_agent_clean
+pass "$step: read token, app web, berthy.* drift cleared on redeploy, old token 401, secret hash matches"
+
+step="7: unclean stop (SIGKILL) with WAL and sidecar copy"
+export "$token_var=$old_token"
+reserve_port
+start_fixture_agent "$pre/old" old
+wal_secret="pre-rename-wal-$PROJECT-$R"
+printf '%s' "$wal_secret" | cli secret set PRE_RENAME_WAL_SECRET || die "old agent could not store PRE_RENAME_WAL_SECRET"
+wal_extra_out=$(cli token create wal-extra --scope read --json) || die "old agent could not create wal-extra read token"
+wal_extra=$(jq -er --arg prefix "bty.$PROJECT.$R." \
+  '.token | strings | select(startswith($prefix) and length > ($prefix | length))' <<< "$wal_extra_out") ||
+  die "wal-extra response did not contain the expected token"
+kill_agent_child
+wal_state_files=$(ls -A "$pre/old-state") || die "cannot list old state directory after SIGKILL"
+grep -Fxq 'state.db-wal' <<< "$wal_state_files" || die "state.db-wal absent after SIGKILL" "$wal_state_files"
+wal_size=$(stat -c '%s' "$pre/old-state/state.db-wal") || die "cannot stat state.db-wal"
+[ "$wal_size" -gt 0 ] || die "state.db-wal is empty ($wal_size bytes) after SIGKILL" "$wal_state_files"
+install -m 0600 "$pre/old-state/state.db" "$pre/wal-state/state.db" || die "cannot copy state.db for WAL path"
+install -m 0600 "$pre/old-state/state.db-wal" "$pre/wal-state/state.db-wal" || die "cannot copy state.db-wal"
+if grep -Fxq 'state.db-shm' <<< "$wal_state_files"; then
+  install -m 0600 "$pre/old-state/state.db-shm" "$pre/wal-state/state.db-shm" || die "cannot copy state.db-shm"
+  shm_note="and state.db-shm"
+else
+  shm_note="(no state.db-shm present)"
+fi
+admin_token "$BIN" || die "cannot make a fresh admin token for WAL path"
+wal_token=$token
+agent_config wal "$entry" || die "cannot write the WAL-path agent config"
+reserve_port
+start_fixture_agent "$BIN" wal
+export "$token_var=$wal_extra"
+if ! wal_info=$(cli agent-info --json 2>&1); then
+  die "wal-extra read token could not authenticate after WAL copy" "$wal_info"$'\n'"$(tail -n 20 "$LOG/pre-rename-wal.log")"
+fi
+jq -e --arg p "$PROJECT" --arg e "$R" '.project == $p and .environment == $e' <<< "$wal_info" >/dev/null ||
+  die "wal-extra token did not get the expected project and environment"
+check_old_token_rejected
+export "$token_var=$wal_token"
+wal_listed=$(cli secret list) || die "fresh admin could not list secrets from WAL-copied state"
+grep -Fxq 'name: PRE_RENAME_SECRET' <<< "$wal_listed" || die "WAL-copied store missing PRE_RENAME_SECRET"
+grep -Fxq 'name: PRE_RENAME_WAL_SECRET' <<< "$wal_listed" || die "WAL-copied store missing PRE_RENAME_WAL_SECRET"
+stop_agent_clean
+pass "$step: SIGKILL left state.db-wal (${wal_size}B) ${shm_note}; current agent recovered PRE_RENAME_WAL_SECRET and wal-extra"
+
+step="8: remove workload and restore the v1.0.1 snapshot"
 remove_workload && no_volumes || die "could not establish that the old workload was removed"
-pass "$step: no services, containers or volumes for $PROJECT/$R"
-
-step="6: restore the v1.0.1 snapshot"
 if ! restore=$(KEDGR_S3_ACCESS_KEY=$access KEDGR_S3_SECRET_KEY=$s3_secret \
     "$BIN" state-restore --project "$PROJECT" --endpoint "http://$S3_LISTEN" \
     --bucket "$S3_BUCKET" --region "$region" --object "$old_key" \
@@ -272,7 +399,7 @@ fi
 grep -Fxq '  PRE_RENAME_SECRET' <<< "$restore" || die "restore did not list the stored secret"
 pass "$step: restore lists PRE_RENAME_SECRET"
 
-step="7: start the current agent with a fresh config-only token"
+step="9: start the current agent on snapshot state with a fresh config-only token"
 admin_token "$BIN" || die "cannot make a fresh admin token"
 new_token=$token
 [ "$new_token" != "$old_token" ] || die "the two config tokens are identical"
@@ -281,23 +408,18 @@ reserve_port
 start_fixture_agent "$BIN" new
 pass "$step"
 
-step="8: authenticate with the restored read token"
+step="10: verify snapshot-restored state"
 export "$token_var=$extra"
 info=$(cli agent-info --json) || die "the restored read token could not authenticate"
 jq -e --arg p "$PROJECT" --arg e "$R" '.project == $p and .environment == $e' <<< "$info" >/dev/null ||
   die "the restored read token did not get the expected project and environment"
 pass "$step: restored read token answers for $PROJECT/$R"
 
-step="8: reject the old config-only token"
-status=$(curl_local --max-time 15 -o "$pre/rejected.json" -w '%{http_code}' -H "Authorization: Bearer $old_token" \
-  "http://$AGENT2_LISTEN/v1/projects/$PROJECT/environments/$R/agent") ||
-  die "cannot check the old config token"
-[ "$status" = 401 ] || die "old config token returned HTTP $status, want 401"
-jq -e '.code == "unauthorized" and .message == "unauthorized"' "$pre/rejected.json" >/dev/null ||
-  die "old config token was refused without the expected unauthorized diagnostic"
+step="10: reject the old config-only token"
+check_old_token_rejected
 pass "$step: HTTP 401 unauthorized"
 
-step="8: read and deploy the restored secret"
+step="10: read and deploy the restored secret"
 export "$token_var=$new_token"
 listed=$(cli secret list) || die "fresh admin could not list secrets"
 grep -Fxq 'name: PRE_RENAME_SECRET' <<< "$listed" || die "the restored store did not name the workload secret"
@@ -310,7 +432,7 @@ served_hash=$(cli exec web -i -- wget -qO- http://127.0.0.1/secret.sha256 </dev/
 [ "$served_hash" = "$expected_hash" ] || die "restored secret hash differs from the original"
 pass "$step: the served hash matches"
 
-step="8: compare default snapshot prefixes"
+step="10: compare default snapshot prefixes"
 snapshot=$(cli state-backup --json) || die "the current agent could not write a snapshot"
 new_key=$(snapshot_key "$snapshot") || die "the current agent returned an invalid snapshot key"
 IFS=/ read -r _ _ new_prefix _ <<< "$new_key"
@@ -318,7 +440,7 @@ IFS=/ read -r _ _ new_prefix _ <<< "$new_key"
   die "default snapshot prefix differs: v1.0.1 wrote $old_prefix; current agent wrote $new_prefix"
 pass "$step: both agents wrote $old_prefix"
 
-step="9: remove the current agent and its fixture"
+step="11: remove the current agent and its fixture"
 trap - EXIT
 teardown || die "fixture teardown failed"
 pass "$step"
