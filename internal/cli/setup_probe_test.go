@@ -205,3 +205,20 @@ func TestAgentSetupProbeDoctor(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentSetupProbeServers(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/projects/shop/environments/p5/servers" || r.Header.Get("Authorization") != "Bearer probe-token" {
+			http.Error(w, "bad request", http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `[{"name":"api1","node":"current"}]`) //nolint:errcheck // The test reads what the probe writes to stdout.
+	}))
+	defer srv.Close()
+	withStdin(t, "probe-token\n")
+	var out, errout bytes.Buffer
+	code := Run([]string{"agent", "setup-probe", "servers", "--listen", srv.Listener.Addr().String(), "--scope", "shop/p5"}, &out, &errout)
+	if code != 0 || errout.Len() != 0 || out.String() != `[{"name":"api1","node":"current"}]` {
+		t.Fatalf("servers probe: exit %d, out %q, err %q", code, out.String(), errout.String())
+	}
+}

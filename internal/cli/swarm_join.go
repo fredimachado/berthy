@@ -17,6 +17,7 @@ import (
 
 	"kedgr/internal/agent"
 	"kedgr/internal/node"
+	"kedgr/internal/nodeproto"
 	"kedgr/internal/swarmjoin"
 )
 
@@ -31,6 +32,7 @@ var swarmJoinUsage = map[string]string{
 	"node-label":        "usage: kedgr agent node-label",
 	"reach":             "usage: kedgr agent reach ADDRESS:PORT",
 	"host-mtu":          "usage: kedgr agent host-mtu ADDRESS",
+	"node-protocol":     "usage: kedgr agent node-protocol",
 }
 
 type swarmJoinHelper struct {
@@ -42,7 +44,7 @@ var newSwarmJoinHelper = localSwarmJoinHelper
 
 func swarmJoinArgs(name string, args []string) bool {
 	switch name {
-	case "join-key", "swarm-leave", "node-label":
+	case "join-key", "swarm-leave", "node-label", "node-protocol":
 		return len(args) == 0
 	case "join-token", "join-token-rotate":
 		return len(args) == 1 && (args[0] == "worker" || args[0] == "manager")
@@ -83,6 +85,13 @@ func runSwarmJoinCommand(name string, args []string, stdin io.Reader, out, errou
 	}
 	if name == "host-mtu" {
 		return runAgentHostMTU(args[0], out, errout)
+	}
+	if name == "node-protocol" {
+		if _, err := io.WriteString(out, strconv.Itoa(nodeproto.Protocol)+"\n"); err != nil {
+			fmt.Fprintln(errout, "node-protocol: cannot write answer")
+			return 1
+		}
+		return 0
 	}
 	h, ok := newSwarmJoinHelper(name, errout)
 	if !ok {

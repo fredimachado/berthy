@@ -25,7 +25,7 @@ func runSetupProbe(args []string, stdin io.Reader, out, errout io.Writer) int {
 		}
 		return 0
 	}
-	if len(args) == 0 || (args[0] != "health" && args[0] != "doctor") {
+	if len(args) == 0 || (args[0] != "health" && args[0] != "doctor" && args[0] != "servers") {
 		fmt.Fprintln(errout, "setup-probe: invalid command")
 		return 2
 	}
@@ -50,10 +50,10 @@ func runSetupProbe(args []string, stdin io.Reader, out, errout io.Writer) int {
 		return 2
 	}
 	base := url.URL{Scheme: "http", Host: net.JoinHostPort(ip.String(), strconv.Itoa(port))}
-	if args[0] == "doctor" {
+	if args[0] == "doctor" || args[0] == "servers" {
 		client := agentclient.NewHTTPClient()
 		defer client.CloseIdleConnections()
-		return setupProbeDoctor(client, &base, scopeName, stdin, out, errout)
+		return setupProbeRoute(client, &base, args[0], scopeName, stdin, out, errout)
 	}
 	if timeout <= 0 || timeout > 3*time.Second {
 		fmt.Fprintln(errout, "setup-probe: timeout must be positive and at most 3s")
@@ -66,6 +66,10 @@ func runSetupProbe(args []string, stdin io.Reader, out, errout io.Writer) int {
 }
 
 func setupProbeDoctor(client *http.Client, base *url.URL, scopeName string, stdin io.Reader, out, errout io.Writer) int {
+	return setupProbeRoute(client, base, "doctor", scopeName, stdin, out, errout)
+}
+
+func setupProbeRoute(client *http.Client, base *url.URL, route, scopeName string, stdin io.Reader, out, errout io.Writer) int {
 	id, err := scope.Parse(scopeName)
 	if err != nil {
 		fmt.Fprintln(errout, "setup-probe: invalid scope")
@@ -85,17 +89,17 @@ func setupProbeDoctor(client *http.Client, base *url.URL, scopeName string, stdi
 	// A legacy probe after a 404 shares the scoped request's budget.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	body, status, err := agentclient.Do(ctx, client, base, id.APIPath(), token, http.MethodGet, "doctor", "", nil)
+	body, status, err := agentclient.Do(ctx, client, base, id.APIPath(), token, http.MethodGet, route, "", nil)
 	if err != nil {
-		fmt.Fprintln(errout, "setup-probe: doctor request failed")
+		fmt.Fprintf(errout, "setup-probe: %s request failed\n", route)
 		return 1
 	}
 	if status != http.StatusOK {
-		fmt.Fprintf(errout, "setup-probe: doctor returned HTTP %d\n", status)
+		fmt.Fprintf(errout, "setup-probe: %s returned HTTP %d\n", route, status)
 		return 1
 	}
 	if _, err := out.Write(body); err != nil {
-		fmt.Fprintln(errout, "setup-probe: cannot write doctor response")
+		fmt.Fprintf(errout, "setup-probe: cannot write %s response\n", route)
 		return 1
 	}
 	return 0

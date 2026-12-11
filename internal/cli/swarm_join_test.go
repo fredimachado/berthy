@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"kedgr/internal/nodeproto"
 	"kedgr/internal/setup"
 	"kedgr/internal/swarmjoin"
 	"kedgr/internal/swarmjoin/swarmjointest"
@@ -42,6 +43,7 @@ func TestSwarmJoinHelpersRefuseUsageFirst(t *testing.T) {
 		{"node-label", "usage: kedgr agent node-label\n", nil, [][]string{{"extra"}}},
 		{"reach", "usage: kedgr agent reach ADDRESS:PORT\n", []string{"10.0.0.1:2377"}, [][]string{nil, {"10.0.0.1"}, {"10.0.0.1:0"}, {"0.0.0.0:2377"}, {"bad:2377"}, {"10.0.0.1:2377", "extra"}}},
 		{"host-mtu", "usage: kedgr agent host-mtu ADDRESS\n", []string{"10.0.0.1"}, [][]string{nil, {"bad"}, {"0.0.0.0"}, {"10.0.0.1:2377"}, {"10.0.0.1", "extra"}}},
+		{"node-protocol", "usage: kedgr agent node-protocol\n", nil, [][]string{{"extra"}}},
 	} {
 		bad := append(tc.bad, append(append([]string{}, tc.valid...), "--", "extra"), []string{"--"}, []string{"--help"})
 		for _, args := range bad {
@@ -237,5 +239,13 @@ func TestAgentReachAndHostMTU(t *testing.T) {
 	code = Run([]string{"agent", "host-mtu", "192.0.2.254"}, &out, &diag)
 	if code != 1 || out.Len() != 0 || diag.String() != "host-mtu: could not read interface MTU\n" {
 		t.Fatalf("host-mtu absent ip: exit %d, out %q, err %q", code, out.String(), diag.String())
+	}
+
+	out.Reset()
+	diag.Reset()
+	code = Run([]string{"agent", "node-protocol"}, &out, &diag)
+	wantProto := strconv.Itoa(nodeproto.Protocol) + "\n"
+	if code != 0 || out.String() != wantProto || diag.Len() != 0 {
+		t.Fatalf("node-protocol: exit %d, out %q, err %q, want %q", code, out.String(), diag.String(), wantProto)
 	}
 }
