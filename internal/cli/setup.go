@@ -88,6 +88,10 @@ type setupTarget struct {
 	defaultListenIP net.IP
 	labels          map[string]string
 	isNode          bool // a server other than the agent's in a declared multi-server cluster
+	manager         bool
+	agentServer     string
+	agentHost       string
+	agentAddress    string
 }
 
 // clusterAgentServer returns the manifest key of the unique agent: true entry when the manifest declares a cluster of
@@ -123,7 +127,15 @@ func setupTargets(f setupFlags, m *manifest.Manifest) []setupTarget {
 	agentName := clusterAgentServer(m)
 	if f.serverGiven {
 		isNode := agentName != "" && f.agentServer != agentName
-		return []setupTarget{{server: f.agentServer, host: f.host, defaultListenIP: f.defaultListenIP, labels: serverLabels(f.agentServer), isNode: isNode}}
+		t := setupTarget{server: f.agentServer, host: f.host, defaultListenIP: f.defaultListenIP, labels: serverLabels(f.agentServer), isNode: isNode}
+		if isNode {
+			agentSrv := m.Servers[agentName]
+			t.manager = m.Servers[f.agentServer].Manager
+			t.agentServer = agentName
+			t.agentHost = agentSrv.SSH
+			t.agentAddress = agentSrv.Address
+		}
+		return []setupTarget{t}
 	}
 	if agentName != "" {
 		agentSrv := m.Servers[agentName]
@@ -144,6 +156,10 @@ func setupTargets(f setupFlags, m *manifest.Manifest) []setupTarget {
 				defaultListenIP: net.ParseIP(srv.Address),
 				labels:          srv.Labels,
 				isNode:          true,
+				manager:         srv.Manager,
+				agentServer:     agentName,
+				agentHost:       agentSrv.SSH,
+				agentAddress:    agentSrv.Address,
 			})
 		}
 		return targets
@@ -253,8 +269,15 @@ func runSetupTarget(ctx context.Context, f setupFlags, from setupFrom, target se
 		steps = setup.RemovalSteps(f.purge)
 	case target.isNode:
 		steps = setup.NodeSteps()
+		opts.Network = from.network
 		opts.Server = target.server
 		opts.Labels = target.labels
+		opts.Manager = target.manager
+		opts.AgentServer = target.agentServer
+		opts.AgentAddress = target.agentAddress
+		opts.NewAgentRunner = func() (setup.Runner, error) {
+			return newSetupRunner(target.agentHost, false)
+		}
 		opts.DefaultListenIP = target.defaultListenIP
 		opts.Binary, opts.NoInstallDocker = f.binary, f.noInstall
 		opts.Build, opts.ReleaseURL = setupBuild(), os.Getenv("KEDGR_RELEASE_URL")

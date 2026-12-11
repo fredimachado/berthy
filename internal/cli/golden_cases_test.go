@@ -71,6 +71,7 @@ func goldenSetupServers(t *testing.T) string {
 	pg.config = strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(pg.config, "172.31.250.10", "192.168.50.5"), "p5net", "todo-prod"), `"shop"`, `"todo"`), `"p5"`, `"prod"`)
 	api1 := installedServer(t, "ops@192.168.50.6")
 	api1.probe = strings.ReplaceAll(api1.probe, "172.31.250.10", "192.168.50.6")
+	api1.probe = strings.ReplaceAll(api1.probe, "swarm=active true", "swarm=active false")
 	withMultiSetupRunners(t, map[string]*setupServer{"ops@192.168.50.5": pg, "ops@192.168.50.6": api1})
 	code, out, errs := runSetupCmd("-e", "prod", "--manifest-dir", dir)
 	if code != 0 || errs != "" {

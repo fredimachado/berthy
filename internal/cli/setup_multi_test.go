@@ -41,10 +41,30 @@ func defaultLabelAnswer(in []byte, fresh bool) setup.Result {
 	return setup.Result{Stdout: append(b, '\n')}
 }
 
+// firstSeenOrder returns the distinct elements of items in order of first appearance.
+func firstSeenOrder(items []string) []string {
+	var out []string
+	for _, s := range items {
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // withMultiSetupRunners routes newSetupRunner by host, records every host called in order, and isolates user config.
 func withMultiSetupRunners(t *testing.T, servers map[string]*setupServer) *[]string {
 	t.Helper()
 	isolatedUserConfig(t)
+	var allNodes []string
+	for _, k := range slices.Sorted(maps.Keys(servers)) {
+		allNodes = append(allNodes, "node-"+servers[k].target)
+	}
+	for _, s := range servers {
+		if len(s.nodes) == 0 {
+			s.nodes = allNodes
+		}
+	}
 	saved, savedHidden := newSetupRunner, hiddenInput
 	hiddenInput = func() (func(context.Context) ([]byte, error), bool) { return nil, false }
 	t.Cleanup(func() { newSetupRunner, hiddenInput = saved, savedHidden })
@@ -224,8 +244,8 @@ func TestMultiServerRunOrder(t *testing.T) {
 			t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
 		}
 		wantOrder := []string{"ops@pg", "ops@api1", "ops@api2"}
-		if !slices.Equal(*order, wantOrder) {
-			t.Fatalf("run order = %v, want %v", *order, wantOrder)
+		if got := firstSeenOrder(*order); !slices.Equal(got, wantOrder) {
+			t.Fatalf("run order = %v (raw %v), want %v", got, *order, wantOrder)
 		}
 		for _, want := range []string{"pg\n  ✓ connect     ops@pg\n", "api1\n  ✓ connect     ops@api1\n", "api2\n  ✓ connect     ops@api2\n"} {
 			if !strings.Contains(out, want) {
@@ -261,16 +281,47 @@ func TestMultiServerRunOrder(t *testing.T) {
 		}
 	})
 
+	t.Run("join failure on api1 stops before api2 with exit 1", func(t *testing.T) {
+		dir := writeClusterManifest(t, clusterOverlay)
+		pg := freshServerAt(t, "ops@pg", "172.31.250.10")
+		api1 := freshServerAt(t, "ops@api1", "172.31.250.11")
+		api1.probe = strings.ReplaceAll(api1.probe, "swarm=active true", "swarm=active false")
+		pg.nodes = []string{"node-ops@pg", "node-ops@api2"} // api1's node ID is absent -> "in another Swarm"
+		api2 := freshServerAt(t, "ops@api2", "172.31.250.12")
+		order := withMultiSetupRunners(t, map[string]*setupServer{
+			"ops@pg":   pg,
+			"ops@api1": api1,
+			"ops@api2": api2,
+		})
+		code, out, errout := runSetupCmd("-e", "p5", "--manifest-dir", dir)
+		if code != 1 || errout != "" {
+			t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+		}
+		if slices.Contains(*order, "ops@api2") {
+			t.Fatalf("api2 ran after api1 failed in swarm: order=%v", *order)
+		}
+		if !strings.Contains(out, "this server is in another Swarm") {
+			t.Errorf("output does not show api1 swarm refusal:\n%s", out)
+		}
+	})
+
 	t.Run("--server runs one server", func(t *testing.T) {
 		dir := writeClusterManifest(t, clusterOverlay)
+		pg := installedManagerBox(t, "ops@pg", "172.31.250.10")
 		api1 := freshServerAt(t, "ops@api1", "172.31.250.11")
-		order := withMultiSetupRunners(t, map[string]*setupServer{"ops@api1": api1})
+		order := withMultiSetupRunners(t, map[string]*setupServer{"ops@pg": pg, "ops@api1": api1})
 		code, out, errout := runSetupCmd("-e", "p5", "--server", "api1", "--manifest-dir", dir)
 		if code != 0 || errout != "" {
 			t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
 		}
-		if !slices.Equal(*order, []string{"ops@api1"}) {
-			t.Fatalf("run order = %v, want [ops@api1]", *order)
+		if !strings.HasPrefix(out, "api1\n") || strings.Contains(out, "\npg\n") {
+			t.Fatalf("expected only api1 to be set up:\n%s", out)
+		}
+		if pg.ran("cat > /etc/kedgr/agent.json.new") {
+			t.Fatal("--server api1 mutated agent server pg")
+		}
+		if !slices.Equal(firstSeenOrder(*order), []string{"ops@api1", "ops@pg"}) {
+			t.Fatalf("run order = %v, want api1 first then agent read on pg", *order)
 		}
 	})
 
@@ -468,7 +519,7 @@ func TestSetupJSONLinesPerServer(t *testing.T) {
 		for _, st := range second.Steps {
 			nodeSteps = append(nodeSteps, st.Step)
 		}
-		wantNode := []string{"connect", "check", "docker", "user", "binary"}
+		wantNode := []string{"connect", "check", "docker", "user", "binary", "cluster", "preflight", "placement", "swarm", "label", "rotate"}
 		if !slices.Equal(nodeSteps, wantNode) {
 			t.Fatalf("non-agent steps = %v, want %v", nodeSteps, wantNode)
 		}

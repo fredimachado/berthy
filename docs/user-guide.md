@@ -376,6 +376,12 @@ api1
   ✓ docker      Docker 29.9.3, running, enabled
   ✓ user        kedgr, in the docker group
   ✓ binary      this CLI (v0.0.1-test) is installed
+  ✓ cluster     pg is a manager running the agent of todo/prod
+  ✓ preflight   192.168.50.5:2377 and 192.168.50.5:7946 reachable; MTU OK
+  ✓ placement   every app with data names its server
+  ✓ swarm       worker in this cluster
+  ✓ label       kedgr.server=api1
+  ✓ rotate      no join token was used
 setup of todo/prod on pg, api1: done
 
 next steps:

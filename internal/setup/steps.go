@@ -60,7 +60,14 @@ type Options struct {
 	// and empty otherwise. The config step writes it to agent.json's server.
 	Server string
 	// Labels are the manifest's servers.<name>.labels for the server being set up.
-	Labels             map[string]string
+	Labels map[string]string
+	// Manager is true when a non-agent server joins the Swarm as a manager (servers.<name>.manager).
+	Manager bool
+	// AgentServer and AgentAddress name the cluster's agent: true server for a non-agent server's join steps.
+	AgentServer  string
+	AgentAddress string
+	// NewAgentRunner opens a second Runner to the cluster's agent server for a non-agent server's join steps.
+	NewAgentRunner     func() (Runner, error)
 	Protected          bool
 	NoInstallDocker    bool
 	ClusterAlertsGiven bool
@@ -183,6 +190,11 @@ type Session struct {
 	serverVer        *string // the version the agent binary on the server reports; "" when it says none
 	// listenFromManifest is set when resolveListen took DefaultListenIP because there was no --listen and no agent config.
 	listenFromManifest bool
+
+	agentR       Runner      // second Runner to the agent's server, opened by nodeClusterStep
+	agentCfg     *agent.File // decoded /etc/kedgr/agent.json on the agent's server
+	joinedNodeID string      // this server's Swarm node ID, recorded by nodeSwarmStep
+	joinedSwarm  bool        // true when nodeSwarmStep joined the Swarm in this run
 }
 
 // StepResult is what a step reported.
@@ -217,8 +229,7 @@ func AgentSteps() []Step {
 		[]Step{{"cli_config", cliConfigStep}, {"cli_token", tokenStoreStep}, VerifyStep(), {"cli_key", keyCopyStep}})
 }
 
-// NodeSteps are the steps of a server other than the agent's in a cluster. Chunk 2 runs the common host-preparation
-// steps; chunk 3 adds cluster, preflight, placement, swarm, label, rotate, node and verify after binary.
+// NodeSteps are the steps of a server other than the agent's in a cluster.
 func NodeSteps() []Step {
 	return []Step{
 		{"connect", connectStep},
@@ -226,6 +237,12 @@ func NodeSteps() []Step {
 		{"docker", dockerStep},
 		{"user", userStep},
 		{"binary", binaryStep},
+		{"cluster", nodeClusterStep},
+		{"preflight", nodePreflightStep},
+		{"placement", nodePlacementStep},
+		{"swarm", nodeSwarmStep},
+		{"label", nodeLabelStep},
+		{"rotate", nodeRotateStep},
 	}
 }
 

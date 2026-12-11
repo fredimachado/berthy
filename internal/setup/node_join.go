@@ -1,0 +1,408 @@
+package setup
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"slices"
+	"strconv"
+	"strings"
+
+	"kedgr/internal/agent"
+	"kedgr/internal/keywrap"
+	"kedgr/internal/scope"
+	"kedgr/internal/state"
+	"kedgr/internal/swarmjoin"
+)
+
+const (
+	agentNotSetUpError    = "the agent's server is not set up; run setup for it first"
+	defaultOverlayMTU     = 1450
+	overlayMTUHeadroom    = 50
+	secretWrapReplyPrefix = "kedgr-secret-wrap/1 ok "
+)
+
+func (s *Session) nodeAdvertiseAddr() string {
+	ip := s.Opts.DefaultListenIP
+	if ip == nil {
+		ip = s.Opts.ListenIP
+	}
+	if ip == nil {
+		return ""
+	}
+	return ip.String()
+}
+
+func (s *Session) joinRole() string {
+	if s.Opts.Manager {
+		return "manager"
+	}
+	return "worker"
+}
+
+// nodeClusterStep verifies on the agent's server (through a second Runner) that it is a Swarm manager
+// running the agent for this project/environment, and caches that Runner and /etc/kedgr/agent.json for
+// the remaining join steps.
+func nodeClusterStep(ctx context.Context, s *Session) (string, string, error) {
+	if s.Opts.NewAgentRunner == nil || s.Opts.AgentServer == "" || s.Opts.AgentAddress == "" {
+		return "", "", errors.New(agentNotSetUpError)
+	}
+	ar, err := s.Opts.NewAgentRunner()
+	if err != nil {
+		return "", "", err
+	}
+	if s.Log != nil {
+		ar = Recording(ar, s.Log)
+	}
+	if _, err := Connect(ctx, ar); err != nil {
+		return "", "", err
+	}
+	af, err := Probe(ctx, ar, s.Opts.Network)
+	if err != nil {
+		return "", "", err
+	}
+	if !af.AgentConfig || !af.ServiceActive || af.SwarmState != "active" || !af.SwarmManager {
+		return "", "", errors.New(agentNotSetUpError)
+	}
+	res, err := ar.Run(ctx, "cat "+configPath, nil)
+	if err != nil {
+		return "", "", err
+	}
+	if res.Code != 0 {
+		return "", "", errors.New(agentNotSetUpError)
+	}
+	cfg, _, err := decodeAgentConfig(res.Stdout, false)
+	if err != nil {
+		return "", "", errors.New(agentNotSetUpError)
+	}
+	hosted := false
+	for _, env := range cfg.Environments {
+		if env.Project == s.Opts.Project && env.Environment == s.Opts.Env {
+			hosted = true
+			if s.Opts.Network == "" && env.Network != "" {
+				s.Opts.Network = env.Network
+			}
+			break
+		}
+	}
+	if !hosted {
+		return "", "", errors.New(agentNotSetUpError)
+	}
+	s.agentR = ar
+	s.agentCfg = &cfg
+	return StatusOK, fmt.Sprintf("%s is a manager running the agent of %s/%s", s.Opts.AgentServer, s.Opts.Project, s.Opts.Env), nil
+}
+
+// nodePreflightStep verifies TCP reachability from the joining server to the agent server's Swarm ports
+// (2377 and 7946) and checks that the joining server's underlay MTU is at least the overlay MTU + 50.
+func nodePreflightStep(ctx context.Context, s *Session) (string, string, error) {
+	if s.DryRun && !s.binary.installed {
+		return StatusSkipped, "would check reachability and MTU once the binary is installed", nil
+	}
+	agentAddr := s.Opts.AgentAddress
+	helper := shellQuote(s.helperBin())
+	for _, port := range []string{"2377", "7946"} {
+		hp := net.JoinHostPort(agentAddr, port)
+		res, err := s.R.Run(ctx, helper+" agent reach "+shellQuote(hp), nil)
+		if err != nil {
+			return "", "", err
+		}
+		if res.Code != 0 {
+			return "", "", fmt.Errorf("%s is not reachable from this server", hp)
+		}
+	}
+	overlayMTU, err := readOverlayMTU(ctx, s.agentR, s.Opts.Network)
+	if err != nil {
+		return "", "", err
+	}
+	underlayMTU, err := readUnderlayMTU(ctx, s.R, s.helperBin(), s.nodeAdvertiseAddr())
+	if err != nil {
+		return "", "", err
+	}
+	if underlayMTU < overlayMTU+overlayMTUHeadroom {
+		return "", "", fmt.Errorf("the underlay MTU %d is below the overlay's %d + %d", underlayMTU, overlayMTU, overlayMTUHeadroom)
+	}
+	return StatusOK, fmt.Sprintf("%s and %s reachable; MTU OK", net.JoinHostPort(agentAddr, "2377"), net.JoinHostPort(agentAddr, "7946")), nil
+}
+
+func readOverlayMTU(ctx context.Context, r Runner, network string) (int, error) {
+	if network == "" {
+		return defaultOverlayMTU, nil
+	}
+	script := `docker network inspect -f '{{index .Options "com.docker.network.driver.mtu"}}' ` + shellQuote(network)
+	res, err := r.Run(ctx, script, nil)
+	if err != nil {
+		return 0, err
+	}
+	if res.Code != 0 {
+		return 0, errors.New("could not read the overlay network's MTU")
+	}
+	raw := strings.TrimSpace(string(res.Stdout))
+	if raw == "" || raw == "<no value>" {
+		return defaultOverlayMTU, nil
+	}
+	mtu, err := strconv.Atoi(raw)
+	if err != nil || mtu <= 0 {
+		return 0, errors.New("could not read the overlay network's MTU")
+	}
+	return mtu, nil
+}
+
+func readUnderlayMTU(ctx context.Context, r Runner, bin, addr string) (int, error) {
+	res, err := r.Run(ctx, shellQuote(bin)+" agent host-mtu "+shellQuote(addr), nil)
+	if err != nil {
+		return 0, err
+	}
+	if res.Code != 0 {
+		return 0, errors.New("could not read the server's underlay MTU")
+	}
+	mtu, err := strconv.Atoi(strings.TrimSpace(string(res.Stdout)))
+	if err != nil || mtu <= 0 {
+		return 0, errors.New("could not read the server's underlay MTU")
+	}
+	return mtu, nil
+}
+
+// nodePlacementStep checks every environment hosted by the agent on its server: every applied app with
+// data must resolve to an OnServer placement before another server joins the Swarm.
+func nodePlacementStep(ctx context.Context, s *Session) (string, string, error) {
+	envs := slices.Clone(s.agentCfg.Environments)
+	slices.SortFunc(envs, func(a, b agent.Hosted) int {
+		if c := cmp.Compare(a.Project, b.Project); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Environment, b.Environment)
+	})
+	for _, env := range envs {
+		id := scope.ID{Project: env.Project, Environment: env.Environment}
+		apps, err := appliedApps(ctx, s.agentR, id, env.StateDir)
+		if err != nil {
+			return "", "", err
+		}
+		if apps == appsEmpty {
+			continue
+		}
+		placements, err := readAppliedPlacements(ctx, s.agentR, id, env.StateDir)
+		if err != nil {
+			return "", "", err
+		}
+		for _, app := range placements.Apps {
+			if app.HasData && !app.Pinned {
+				return "", "", fmt.Errorf("app %s/%s/%s has data and names no server; set placement.server before adding a server", env.Project, env.Environment, app.App)
+			}
+		}
+	}
+	return StatusOK, "every app with data names its server", nil
+}
+
+func readAppliedPlacements(ctx context.Context, r Runner, id scope.ID, stateDir string) (state.AppliedPlacementsReply, error) {
+	script := "# check applied placements\nexec setpriv --reuid=kedgr --regid=kedgr --clear-groups " + binPath + " agent applied-placements " +
+		shellQuote(id.Project) + " " + shellQuote(id.Environment) + " " + shellQuote(stateDir)
+	res, err := r.Run(ctx, script, nil)
+	var transport *SSHTransportError
+	if errors.As(err, &transport) {
+		return state.AppliedPlacementsReply{}, err
+	}
+	if err == nil && ctx.Err() == nil && res.Code == 0 {
+		var reply state.AppliedPlacementsReply
+		if json.Unmarshal(bytes.TrimSpace(res.Stdout), &reply) == nil {
+			return reply, nil
+		}
+	}
+	return state.AppliedPlacementsReply{}, fmt.Errorf("could not verify applied placements for %s", id)
+}
+
+// nodeSwarmStep joins the server to the cluster's Swarm, relaying only an RSA-OAEP-wrapped join token
+// between the agent server's join-token helper and the joining server's swarm-join helper.
+func nodeSwarmStep(ctx context.Context, s *Session) (string, string, error) {
+	advertise := s.nodeAdvertiseAddr()
+	role := s.joinRole()
+	if s.freshDocker {
+		s.Log.Would(shellQuote(s.helperBin()) + " agent join-key")
+		s.Log.Would(shellQuote(s.helperBin()) + " agent swarm-join " + shellQuote(advertise) + " " + shellQuote(s.Opts.AgentAddress))
+		return StatusWouldChange, fmt.Sprintf("would join as %s advertising %s", role, advertise), nil
+	}
+	if s.dockerStopped && s.DryRun {
+		return StatusSkipped, "Docker is not running yet: the Swarm is checked after it starts", nil
+	}
+	f, err := s.facts(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	switch f.SwarmState {
+	case "active":
+		nodeID, err := readSwarmNodeID(ctx, s.R)
+		if err != nil {
+			return "", "", errors.New("could not read this server's Swarm node ID")
+		}
+		inCluster, err := managerHasNode(ctx, s.agentR, nodeID)
+		if err != nil {
+			return "", "", err
+		}
+		if !inCluster {
+			return "", "", errors.New("this server is in another Swarm")
+		}
+		s.joinedNodeID = nodeID
+		s.joinedSwarm = false
+		curRole := "worker"
+		if f.SwarmManager {
+			curRole = "manager"
+		}
+		return StatusOK, curRole + " in this cluster", nil
+	case "inactive":
+		if s.DryRun {
+			s.Log.Would(shellQuote(s.helperBin()) + " agent join-key")
+			s.Log.Would(shellQuote(s.helperBin()) + " agent swarm-join " + shellQuote(advertise) + " " + shellQuote(s.Opts.AgentAddress))
+			return StatusWouldChange, fmt.Sprintf("would join as %s advertising %s", role, advertise), nil
+		}
+		if err := runWrappedSwarmJoin(ctx, s, role, advertise); err != nil {
+			return "", "", err
+		}
+		nodeID, err := readSwarmNodeID(ctx, s.R)
+		if err != nil {
+			return "", "", errors.New("could not join the Swarm")
+		}
+		s.joinedNodeID = nodeID
+		s.joinedSwarm = true
+		return StatusChanged, fmt.Sprintf("joined as %s advertising %s", role, advertise), nil
+	case "":
+		return "", "", errors.New("could not read the Swarm state")
+	}
+	return "", "", fmt.Errorf("the Swarm state is %s", clean(f.SwarmState))
+}
+
+func runWrappedSwarmJoin(ctx context.Context, s *Session, role, advertise string) error {
+	helper := shellQuote(s.helperBin())
+	keyRes, err := s.R.Run(ctx, helper+" agent join-key", nil)
+	if err != nil || keyRes.Code != 0 {
+		return errors.New("could not join the Swarm")
+	}
+	pub := bytes.TrimRight(keyRes.Stdout, "\r\n")
+	if _, err := keywrap.ParsePublicLine(pub); err != nil {
+		return errors.New("could not join the Swarm")
+	}
+	tokenIn := make([]byte, 0, len(pub)+1+len(ClusterSecretEnd))
+	tokenIn = append(tokenIn, pub...)
+	tokenIn = append(tokenIn, '\n')
+	tokenIn = append(tokenIn, ClusterSecretEnd...)
+	tokenScript := "exec setpriv --reuid=kedgr --regid=kedgr --init-groups " + shellQuote(binPath) + " agent join-token " + role
+	tokRes, err := s.agentR.Run(ctx, tokenScript, bytes.NewReader(tokenIn))
+	if err != nil || tokRes.Code != 0 {
+		return errors.New("could not join the Swarm")
+	}
+	wrapped := bytes.TrimRight(tokRes.Stdout, "\r\n")
+	if !bytes.HasPrefix(wrapped, []byte(secretWrapReplyPrefix)) {
+		return errors.New("could not join the Swarm")
+	}
+	joinIn := make([]byte, 0, len(wrapped)+1+len(ClusterSecretEnd))
+	joinIn = append(joinIn, wrapped...)
+	joinIn = append(joinIn, '\n')
+	joinIn = append(joinIn, ClusterSecretEnd...)
+	joinScript := helper + " agent swarm-join " + shellQuote(advertise) + " " + shellQuote(s.Opts.AgentAddress)
+	joinRes, err := s.R.Run(ctx, joinScript, bytes.NewReader(joinIn))
+	if err != nil || joinRes.Code != 0 {
+		return errors.New("could not join the Swarm")
+	}
+	return nil
+}
+
+func readSwarmNodeID(ctx context.Context, r Runner) (string, error) {
+	res, err := r.Run(ctx, "docker info --format '{{.Swarm.NodeID}}'", nil)
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(res.Stdout))
+	if res.Code != 0 || id == "" {
+		return "", errors.New("could not read this server's Swarm node ID")
+	}
+	return id, nil
+}
+
+func managerHasNode(ctx context.Context, r Runner, nodeID string) (bool, error) {
+	res, err := r.Run(ctx, "docker node ls --format '{{.ID}}'", nil)
+	if err != nil {
+		return false, err
+	}
+	if res.Code != 0 {
+		return false, errors.New("could not list the Swarm's nodes on the agent's server")
+	}
+	for _, line := range nonEmptyLines(res.Stdout) {
+		if strings.TrimSpace(line) == nodeID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// nodeLabelStep labels the joined node on the agent's server with kedgr.server=<name> and servers.<name>.labels.
+func nodeLabelStep(ctx context.Context, s *Session) (string, string, error) {
+	if s.Opts.Server == "" {
+		return StatusSkipped, "no manifest server name", nil
+	}
+	addr := s.nodeAdvertiseAddr()
+	if addr == "" {
+		return "", "", errors.New("could not determine the server address for node labeling")
+	}
+	desired := swarmjoin.FormatLabels(s.Opts.Server, s.Opts.Labels)
+	if s.DryRun && s.joinedNodeID == "" {
+		s.Log.Would(binPath + " agent node-label")
+		return StatusWouldChange, "would set " + strings.Join(desired, " "), nil
+	}
+	req := swarmjoin.LabelRequest{
+		NodeID:  s.joinedNodeID,
+		Server:  s.Opts.Server,
+		Address: addr,
+		Labels:  s.Opts.Labels,
+		DryRun:  s.DryRun,
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return "", "", errors.New("could not encode the node label request")
+	}
+	payload = append(payload, '\n')
+	script := shellQuote(binPath) + " agent node-label"
+	res, err := s.agentR.Run(ctx, script, bytes.NewReader(payload))
+	if err != nil {
+		return "", "", fmt.Errorf("labeling the Swarm node: %w", err)
+	}
+	if res.Code != 0 {
+		msg := strings.TrimPrefix(failureText(res), "node-label: ")
+		if msg == "" {
+			msg = "could not label the Swarm node"
+		}
+		return "", "", errors.New(msg)
+	}
+	var out swarmjoin.LabelResult
+	if err := json.Unmarshal(bytes.TrimSpace(res.Stdout), &out); err != nil || len(out.Labels) == 0 {
+		return "", "", errors.New("could not read the node label result")
+	}
+	detail := strings.Join(out.Labels, " ")
+	if out.Changed {
+		if s.DryRun {
+			return StatusWouldChange, "would set " + detail, nil
+		}
+		return StatusChanged, detail, nil
+	}
+	return StatusOK, detail, nil
+}
+
+// nodeRotateStep rotates the Swarm join token on the agent's server when this run joined a node.
+func nodeRotateStep(ctx context.Context, s *Session) (string, string, error) {
+	role := s.joinRole()
+	if !s.joinedSwarm {
+		if s.DryRun && (s.freshDocker || s.dockerStopped || (s.F != nil && s.F.SwarmState != "active")) {
+			return StatusWouldChange, "would rotate the " + role + " join token", nil
+		}
+		return StatusOK, "no join token was used", nil
+	}
+	script := "exec setpriv --reuid=kedgr --regid=kedgr --init-groups " + shellQuote(binPath) + " agent join-token-rotate " + role
+	res, err := s.agentR.Run(ctx, script, nil)
+	if err != nil || res.Code != 0 {
+		return "", "", errors.New("could not rotate the join token; rotate it with docker swarm join-token --rotate")
+	}
+	return StatusChanged, "rotated the " + role + " join token", nil
+}

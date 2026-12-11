@@ -39,15 +39,17 @@ const requestedNetwork = "__requested_network__"
 
 // setupServer is a Runner for a server that is already set up, or lacks Docker or the agent.
 type setupServer struct {
-	key         []byte
-	keyAnswer   func(context.Context, []byte) (setup.Result, error)
-	labelAnswer func(context.Context, []byte) (setup.Result, error)
-	probe       string
-	config      string // what reading the agent's configuration returns
-	scripts     []string
-	stdins      [][]byte
-	target      string
-	waits       []int // exit codes of the restart-and-wait scripts
+	key          []byte
+	keyAnswer    func(context.Context, []byte) (setup.Result, error)
+	labelAnswer  func(context.Context, []byte) (setup.Result, error)
+	probe        string
+	config       string // what reading the agent's configuration returns
+	stagedConfig string // written to agent.json.new, promoted on activation
+	nodes        []string
+	scripts      []string
+	stdins       [][]byte
+	target       string
+	waits        []int // exit codes of the restart-and-wait scripts
 	// probes, when set, are the probe's answers in turn: the server changes as setup changes it. The last one repeats.
 	probes     []string
 	probeReads int
@@ -112,6 +114,34 @@ func (s *setupServer) Run(ctx context.Context, script string, stdin io.Reader) (
 		return setup.Result{Stdout: []byte(`{"checks":[{"name":"agent","ok":true,"critical":true,"detail":"v0.0.1-test"}]}`)}, nil
 	case script == "cat /etc/kedgr/agent.json":
 		return setup.Result{Stdout: []byte(s.config)}, nil
+	case strings.Contains(script, "cat > /etc/kedgr/agent.json.new"):
+		s.stagedConfig = string(in)
+		return setup.Result{}, nil
+	case strings.Contains(script, "mv -f /etc/kedgr/agent.json.new /etc/kedgr/agent.json"):
+		if s.stagedConfig != "" {
+			s.config = s.stagedConfig
+			s.probe = strings.ReplaceAll(s.probe, "agent_config=\n", "agent_config=yes\n")
+			s.probe = strings.ReplaceAll(s.probe, "service_active=\n", "service_active=active\n")
+		}
+		return setup.Result{}, nil
+	case strings.Contains(script, " agent reach "):
+		return setup.Result{Code: 0}, nil
+	case strings.Contains(script, " agent host-mtu "):
+		return setup.Result{Stdout: []byte("1500\n")}, nil
+	case strings.Contains(script, "com.docker.network.driver.mtu"):
+		return setup.Result{Stdout: []byte("1450\n")}, nil
+	case strings.Contains(script, " agent has-applied-apps "):
+		return setup.Result{Stdout: []byte("empty\n")}, nil
+	case strings.Contains(script, " agent applied-placements "):
+		return setup.Result{Stdout: []byte("{\"apps\":[]}\n")}, nil
+	case strings.Contains(script, "docker info --format '{{.Swarm.NodeID}}'"):
+		return setup.Result{Stdout: []byte("node-" + s.target + "\n")}, nil
+	case strings.Contains(script, "docker node ls --format '{{.ID}}'"):
+		nodes := s.nodes
+		if len(nodes) == 0 {
+			nodes = []string{"node-" + s.target}
+		}
+		return setup.Result{Stdout: []byte(strings.Join(nodes, "\n") + "\n")}, nil
 	case strings.Contains(script, "cat > /usr/local/bin/kedgr.new"):
 		sum := sha256.Sum256(in)
 		return setup.Result{Stdout: []byte(hex.EncodeToString(sum[:]) + "  /usr/local/bin/kedgr.new\n")}, nil
@@ -120,6 +150,11 @@ func (s *setupServer) Run(ctx context.Context, script string, stdin io.Reader) (
 		sum := sha256.Sum256(bytes.TrimSuffix(in, []byte("kedgr-key-complete\n")))
 		return setup.Result{Stdout: []byte(hex.EncodeToString(sum[:]) + "  /var/lib/kedgr/key\n")}, nil
 	case strings.Contains(script, "systemctl restart kedgr"):
+		if s.stagedConfig != "" {
+			s.config = s.stagedConfig
+			s.probe = strings.ReplaceAll(s.probe, "agent_config=\n", "agent_config=yes\n")
+			s.probe = strings.ReplaceAll(s.probe, "service_active=\n", "service_active=active\n")
+		}
 		code := 0
 		if len(s.waits) > 0 {
 			code, s.waits = s.waits[0], s.waits[1:]
@@ -1371,8 +1406,8 @@ func TestAgentServerFromTheAgentEntry(t *testing.T) {
 		if code != 0 || errout != "" {
 			t.Fatalf("exit %d: %s\n%s", code, errout, out)
 		}
-		if len(*order) != 2 || (*order)[0] != "ops@pg" || (*order)[1] != "ops@api1" {
-			t.Fatalf("runner order = %v, want [ops@pg ops@api1]", *order)
+		if got := firstSeenOrder(*order); len(got) != 2 || got[0] != "ops@pg" || got[1] != "ops@api1" {
+			t.Fatalf("runner order = %v (first seen %v), want [ops@pg ops@api1]", *order, got)
 		}
 		cfg := readWrittenConfig(t, pg)
 		if cfg.Server != "pg" {
