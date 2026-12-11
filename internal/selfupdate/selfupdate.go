@@ -44,7 +44,7 @@ type Config struct {
 // Request describes what update action to take.
 type Request struct {
 	Version string // "" means the latest release; otherwise a release version, already validated by ParseVersion
-	Check   bool   // resolve and compare only
+	Check   bool   // resolve, compare, and verify signed checksums and asset entry; create no file and download no binary
 }
 
 // Status is the outcome of a successful update or check.
