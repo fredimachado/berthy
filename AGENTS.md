@@ -330,7 +330,8 @@ after the one before it passed.
   full SHA.
 - Dry run: `gh workflow run release.yml --ref main -f version=vX.Y.Z`. It
   builds the tip of `main`, signs with a key of its own, previews the release
-  notes in its summary and publishes nothing. Check that the run's `headSha`
+  notes in its summary and publishes nothing. It skips the full e2e suite,
+  which the tag run runs before Publish. Check that the run's `headSha`
   is the recorded SHA and that it succeeded.
 - Do the pre-tag check in CONTRIBUTING.md, "Release signing key
   (maintainers)". Then tag the recorded SHA with a lightweight tag and push

@@ -65,9 +65,11 @@ jobs:
           done
 
   # The local reusable workflow checks out github.sha and runs all six full shards.
-  # Both publishing and the dry run wait for it, independently of the earlier CI run's scope.
+  # Publishing waits for it, independently of the earlier CI run's scope. It runs for a tag push only: a dry run checks the
+  # build and signing, and the tag run tests the same commit again before Publish.
   full-e2e:
     name: Full end-to-end
+    if: github.event_name == 'push'
     needs: gate
     permissions:
       contents: read
@@ -312,7 +314,7 @@ jobs:
   dry-run-sign:
     name: Sign (dry run)
     if: github.event_name == 'workflow_dispatch'
-    needs: [gate, build, full-e2e]
+    needs: [gate, build]
     runs-on: ubuntu-latest
     permissions:
       contents: read
