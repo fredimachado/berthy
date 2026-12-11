@@ -290,10 +290,11 @@ expect_code "remove web before api1 leave succeeds" 0 "$code" "$out"
 out=$(cli remove cache --volumes </dev/null 2>&1); code=$?
 expect_code "remove cache retained volume before api1 leave succeeds" 0 "$code" "$out"
 
-"$BIN" setup -e "$ENVN" --server api1 --leave --manifest-dir "$mdir" --config "$cfg" --json </dev/null \
-  >"$private/leave-api1.json" 2>"$LOG/server-ops-leave-api1.stderr"; code=$?
-expect_code "setup --server api1 --leave succeeds" 0 "$code" "$(cat "$private/leave-api1.json" "$LOG/server-ops-leave-api1.stderr")"
-expect_eq "setup --leave reports ok" true "$(jq -r '.ok // false' "$private/leave-api1.json")"
+"$BIN" setup -e "$ENVN" --server api1 --leave --manifest-dir "$mdir" --json </dev/null \
+  >"$LOG/server-ops-leave-api1.json" 2>"$LOG/server-ops-leave-api1.stderr"; code=$?
+leave_diag=$(jq -r '.steps[]? | "\(.step): \(.status) - \(.detail)"' "$LOG/server-ops-leave-api1.json" 2>/dev/null || cat "$LOG/server-ops-leave-api1.json")
+expect_code "setup --server api1 --leave succeeds" 0 "$code" "$leave_diag $(cat "$LOG/server-ops-leave-api1.stderr")"
+expect_eq "setup --leave reports ok" true "$(jq -r '.ok // false' "$LOG/server-ops-leave-api1.json")"
 
 nodes_after_leave=$(complete_listing inside "$s1" docker node ls --format '{{.ID}}') || die "cannot list Swarm nodes after leave"
 if grep -Fxq -- "$node2" <<<"$nodes_after_leave"; then
