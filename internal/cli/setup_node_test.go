@@ -1123,3 +1123,44 @@ func TestNodeSetupChecksServersAccessBeforeMutating(t *testing.T) {
 		})
 	})
 }
+
+func TestWorkerOnlySetupRefusesAgentOnlyFlags(t *testing.T) {
+	dir := writeClusterManifest(t, twoServerNodeOverlay)
+	for _, tc := range []struct {
+		flag string
+		args []string
+	}{
+		{"new-token", []string{"--new-token"}},
+		{"show-token", []string{"--show-token"}},
+		{"listen", []string{"--listen", "172.31.250.11:7710"}},
+		{"network", []string{"--network", "p5net"}},
+		{"protected", []string{"--protected"}},
+		{"key-file", []string{"--key-file", "/tmp/fake.key"}},
+		{"cluster-alerts", []string{"--cluster-alerts", "none"}},
+	} {
+		t.Run("refuses "+tc.flag+" for worker target", func(t *testing.T) {
+			isolatedUserConfig(t)
+			saved := newSetupRunner
+			t.Cleanup(func() { newSetupRunner = saved })
+			newSetupRunner = func(host string, _ bool) (setup.Runner, error) {
+				t.Fatalf("opened SSH runner for %q despite agent-only flag --%s", host, tc.flag)
+				return nil, nil
+			}
+			args := append([]string{"-e", "p5", "--server", "api1", "--manifest-dir", dir}, tc.args...)
+			code, out, errout := runSetupCtx(t.Context(), args...)
+			if code != 2 || out != "" || !strings.Contains(errout, "--"+tc.flag) || !strings.Contains(errout, "usage: kedgr setup") {
+				t.Fatalf("flag --%s: exit %d, out %q, err %q, want exit 2 with usage", tc.flag, code, out, errout)
+			}
+		})
+	}
+
+	t.Run("keeps agent-only flags for full multi-server run", func(t *testing.T) {
+		pg := freshServerAt(t, "ops@pg", "172.31.250.10")
+		api1 := freshServerAt(t, "ops@api1", "172.31.250.11")
+		withMultiSetupRunners(t, map[string]*setupServer{"ops@pg": pg, "ops@api1": api1})
+		code, out, errout := runSetupCtx(t.Context(), "-e", "p5", "--manifest-dir", dir, "--new-token", "--json")
+		if code != 0 || errout != "" {
+			t.Fatalf("full run with --new-token: exit %d, err %q\nout:\n%s", code, errout, out)
+		}
+	})
+}

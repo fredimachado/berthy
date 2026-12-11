@@ -507,7 +507,7 @@ func parseSetupFlags(args []string, errout io.Writer, fset *flag.FlagSet, opts *
 		return setupFlags{}, setupFrom{}, 2
 	}
 	var envGiven, hostGiven, serverGiven, purgeGiven, configGiven bool
-	var installOnly string
+	var installOnly, agentOnly string
 	fset.Visit(func(present *flag.Flag) {
 		switch present.Name {
 		case "e":
@@ -533,6 +533,12 @@ func parseSetupFlags(args []string, errout io.Writer, fset *flag.FlagSet, opts *
 		case "listen", "network", "protected", "binary", "key-file", "new-token", "show-token", "no-install-docker":
 			if installOnly == "" {
 				installOnly = present.Name
+			}
+		}
+		switch present.Name {
+		case "listen", "network", "protected", "key-file", "new-token", "show-token", "cluster-alerts":
+			if agentOnly == "" {
+				agentOnly = present.Name
 			}
 		}
 	})
@@ -624,6 +630,11 @@ func parseSetupFlags(args []string, errout io.Writer, fset *flag.FlagSet, opts *
 		f.host, f.agentServer = dest.SSH, name
 		if dest.Address != "" {
 			f.defaultListenIP = net.ParseIP(dest.Address)
+		}
+	}
+	if serverGiven && !f.remove && !f.clusterSecretGiven && agentOnly != "" {
+		if agentName := clusterAgentServer(from.manifest); agentName != "" && f.agentServer != agentName {
+			return usage("--%s applies only to the agent's server", agentOnly)
 		}
 	}
 	f.hostGiven, f.serverGiven = hostGiven, serverGiven
