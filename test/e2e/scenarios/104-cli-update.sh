@@ -69,7 +69,7 @@ jq -e --arg v "$tag" --arg p "$copy" \
 info=$("$copy" version --json) || die "updated version --json failed"
 jq -e --arg v "$tag" '.version == $v and .release == true' <<< "$info" >/dev/null || die "unexpected installed version: $info"
 info=$("$copy.old" version --json) || die "previous version --json failed"
-jq -e '.version == "v0.0.2"' <<< "$info" >/dev/null || die "unexpected previous version: $info"
+jq -e '.version == "v0.0.1"' <<< "$info" >/dev/null || die "unexpected previous version: $info"
 names=$(LC_ALL=C ls -1A "$build_dir/copy") || die "could not list the updated CLI directory"
 [ "$names" = $'kedgr\nkedgr.old' ] || die "unexpected files after update: $names"
 mode=$(stat -c %a "$copy") || die "could not read the installed CLI mode"
