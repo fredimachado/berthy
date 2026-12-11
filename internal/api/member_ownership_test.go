@@ -84,6 +84,7 @@ func TestAgentJSONMemberOwnership(t *testing.T) {
 		"cli/setup.go:setupReport:tag:ok":                          1,
 		"cli/setup.go:setupReport:tag:project":                     1,
 		"cli/setup.go:setupReport:tag:remove":                      1,
+		"cli/setup.go:setupReport:tag:server":                      1,
 		"cli/setup.go:setupReport:tag:steps":                       1,
 		"cli/setup.go:setupReport:tag:target":                      1,
 		"cli/setup.go:setupReport:tag:token":                       1,
