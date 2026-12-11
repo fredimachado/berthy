@@ -381,3 +381,79 @@ func TestComposeDirsAndOwnership(t *testing.T) {
 		t.Fatalf("a down with no files: %d %s, directory %t", code, body, exists(dir))
 	}
 }
+
+// Removing a remote Compose app without --volumes (down with Forget: true) deletes .env and project files and ends
+// container ownership, while retaining durable ownership for the specific Compose-labelled volumes kept by removal so
+// a redeploy on the same worker can inspect and reuse them (L5).
+func TestComposeForgetKeepsRetainedVolumeOwnership(t *testing.T) {
+	root := t.TempDir()
+	docker := newFakeDocker(t)
+	const container = "c0ffee0000000000000000000000000000000000000000000000000000000002"
+	docker.addContainer(container, map[string]string{"com.docker.compose.project": "shop"})
+	docker.addVolume("shop_data", map[string]string{"com.docker.compose.project": "shop"})
+	h := composeHandler(t, docker, root)
+	dir := filepath.Join(root, "shop")
+
+	run := func(command nodeproto.ComposeCommand) {
+		t.Helper()
+		code, result, body := runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: command, Files: composeFiles()})
+		if code != http.StatusOK || result.Exit != 0 {
+			t.Fatalf("%s: answer %d %+v %s", command.Kind, code, result, body)
+		}
+	}
+	containerStatus := func() int {
+		return serve(h, http.MethodGet, "/v1.44/containers/"+container+"/json", authorized()).Code
+	}
+	volumeStatus := func(name string) int {
+		return serve(h, http.MethodGet, "/v1.44/volumes/"+name, authorized()).Code
+	}
+
+	// 1. Initial deploy commits project directory; container and Compose volume are owned.
+	run(nodeproto.ComposeCommand{Kind: "up", Mode: "replace"})
+	if containerStatus() != http.StatusOK || volumeStatus("shop_data") != http.StatusOK {
+		t.Fatalf("after up: container=%d volume=%d, want 200/200", containerStatus(), volumeStatus("shop_data"))
+	}
+
+	// 2. Remove without --volumes (Forget: true): project dir (.env, compose.yaml) is deleted and container ownership
+	// ends, but the kept volume shop_data remains owned so redeploy's InspectVolume succeeds.
+	run(nodeproto.ComposeCommand{Kind: "down", Forget: true})
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("forget down left project dir %s: err=%v", dir, err)
+	}
+	if got := containerStatus(); got != http.StatusForbidden {
+		t.Fatalf("after forget down: container status = %d, want 403", got)
+	}
+	if got := volumeStatus("shop_data"); got != http.StatusOK {
+		t.Fatalf("after forget down: kept volume shop_data status = %d, want 200", got)
+	}
+
+	// 3. A different volume created after removal with the same project label is NOT owned.
+	docker.addVolume("shop_untracked", map[string]string{"com.docker.compose.project": "shop"})
+	if got := volumeStatus("shop_untracked"); got != http.StatusForbidden {
+		t.Fatalf("untracked volume after forget down status = %d, want 403", got)
+	}
+
+	// 4. Restarting the node (new Handler with sweepComposeRoot) keeps retained volume ownership durable.
+	h2 := composeHandler(t, docker, root)
+	if got := serve(h2, http.MethodGet, "/v1.44/volumes/shop_data", authorized()).Code; got != http.StatusOK {
+		t.Fatalf("after node restart: kept volume shop_data status = %d, want 200", got)
+	}
+
+	// 5. Redeploy on the same worker succeeds and re-establishes project ownership, clearing the retained-volume record.
+	code, result, body := runCompose(t, h2, nodeproto.ComposeRequest{Project: "shop", Command: nodeproto.ComposeCommand{Kind: "up", Mode: "replace"}, Files: composeFiles()})
+	if code != http.StatusOK || result.Exit != 0 {
+		t.Fatalf("redeploy up: %d %+v %s", code, result, body)
+	}
+	if got := serve(h2, http.MethodGet, "/v1.44/volumes/shop_data", authorized()).Code; got != http.StatusOK {
+		t.Fatalf("after redeploy: shop_data status = %d, want 200", got)
+	}
+
+	// 6. Remove WITH --volumes ends ownership of both container and volume completely.
+	code, result, body = runCompose(t, h2, nodeproto.ComposeRequest{Project: "shop", Command: nodeproto.ComposeCommand{Kind: "down", Volumes: true, Forget: true}, Files: composeFiles()})
+	if code != http.StatusOK || result.Exit != 0 {
+		t.Fatalf("down --volumes: %d %+v %s", code, result, body)
+	}
+	if got := serve(h2, http.MethodGet, "/v1.44/volumes/shop_data", authorized()).Code; got != http.StatusForbidden {
+		t.Fatalf("after down --volumes: shop_data status = %d, want 403", got)
+	}
+}

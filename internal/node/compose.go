@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 
+	"kedgr/internal/dockername"
 	"kedgr/internal/engine"
 	"kedgr/internal/fsretry"
 	"kedgr/internal/logctx"
@@ -181,11 +183,11 @@ var (
 )
 
 // projectDirs are the Compose root's entries for one project.
-type projectDirs struct{ project, stage, run, next, prev, trash string }
+type projectDirs struct{ project, stage, run, next, prev, trash, volumes string }
 
 func dirsOf(root, project string) projectDirs {
 	p := filepath.Join(root, project)
-	return projectDirs{project: p, stage: p + ".stage", run: p + ".run", next: p + ".next", prev: p + ".prev", trash: p + ".trash"}
+	return projectDirs{project: p, stage: p + ".stage", run: p + ".run", next: p + ".next", prev: p + ".prev", trash: p + ".trash", volumes: p + ".volumes"}
 }
 
 // The Compose root's entries, for a project P (plan 4d):
@@ -252,14 +254,38 @@ func (n *node) runCompose(ctx context.Context, req composeRequest) (result nodep
 	if err != nil || result.Exit != 0 {
 		return result, err
 	}
-	if down, ok := req.command.(engine.ComposeDown); ok && (down.Volumes || down.Forget) && deployed {
-		// The project and its volumes are gone, or the app is removed, so it is no longer Kedgr's here, and its files and
-		// .env do not outlive it. The rename ends its ownership at once; a removal cut short leaves only P.trash.
-		if err := fsretry.Rename(d.project, d.trash); err != nil {
-			return nodeproto.ComposeResult{}, err
-		}
-		if err := fsretry.RemoveAll(d.trash); err != nil {
-			return nodeproto.ComposeResult{}, err
+	if down, ok := req.command.(engine.ComposeDown); ok {
+		switch {
+		case down.Volumes:
+			if deployed {
+				// The project and its volumes are gone, so it is no longer Kedgr's here, and its files and
+				// .env do not outlive it. The rename ends its ownership at once; a removal cut short leaves only P.trash.
+				if err := fsretry.Rename(d.project, d.trash); err != nil {
+					return nodeproto.ComposeResult{}, err
+				}
+				if err := fsretry.RemoveAll(d.trash); err != nil {
+					return nodeproto.ComposeResult{}, err
+				}
+			}
+			if err := removeIfExists(d.volumes); err != nil {
+				return nodeproto.ComposeResult{}, err
+			}
+		case down.Forget && deployed:
+			// Removing an app without --volumes deletes .env and the project directory while keeping its Compose volumes.
+			// Record those exact local volumes before removing P so a later redeploy can still inspect and mount them.
+			kept, err := n.composeProjectVolumes(ctx, req.Project)
+			if err != nil {
+				return nodeproto.ComposeResult{}, err
+			}
+			if err := writeRetainedVolumes(d.volumes, kept); err != nil {
+				return nodeproto.ComposeResult{}, err
+			}
+			if err := fsretry.Rename(d.project, d.trash); err != nil {
+				return nodeproto.ComposeResult{}, err
+			}
+			if err := fsretry.RemoveAll(d.trash); err != nil {
+				return nodeproto.ComposeResult{}, err
+			}
 		}
 	}
 	return result, nil
@@ -300,7 +326,10 @@ func (n *node) up(ctx context.Context, req composeRequest, d projectDirs, deploy
 		}
 		return result, err
 	}
-	// The candidate is committed: the directory it replaced is only ever removed now.
+	// The candidate is committed: the directory it replaced and any retained-volumes record are only ever removed now.
+	if err := removeIfExists(d.volumes); err != nil {
+		return nodeproto.ComposeResult{}, err
+	}
 	if deployed {
 		if err := fsretry.Rename(d.prev, d.trash); err != nil {
 			return nodeproto.ComposeResult{}, err
@@ -407,11 +436,17 @@ func recoverProject(d projectDirs) error {
 			return err
 		}
 	}
+	if err := removeIfExists(d.volumes + ".tmp"); err != nil {
+		return err
+	}
 	ok, err := committed(d.project)
 	if err != nil {
 		return err
 	}
 	if ok {
+		if err := removeIfExists(d.volumes); err != nil {
+			return err
+		}
 		return fsretry.RemoveAll(d.prev)
 	}
 	if err := fsretry.RemoveAll(d.project); err != nil {
@@ -463,7 +498,7 @@ func sweepComposeRoot(root string) error {
 	for _, e := range entries {
 		project, suffix, _ := strings.Cut(e.Name(), ".")
 		switch suffix {
-		case "", "stage", "run", "next", "prev", "trash":
+		case "", "stage", "run", "next", "prev", "trash", "volumes", "volumes.tmp":
 			if engine.ValidComposeProject(project) {
 				projects[project] = true
 			}
@@ -506,4 +541,90 @@ func writeDir(dir string, files []nodeproto.ComposeFile) error {
 		}
 	}
 	return nil
+}
+
+// composeProjectVolumes lists the local Docker volumes currently carrying com.docker.compose.project=project. Any
+// Docker failure or warning refuses to drop the project directory so kept volumes never lose ownership silently.
+func (n *node) composeProjectVolumes(ctx context.Context, project string) ([]string, error) {
+	filters, err := json.Marshal(map[string][]string{"label": {composeProjectLabel + "=" + project}})
+	if err != nil {
+		return nil, err
+	}
+	var ans struct {
+		Volumes []struct {
+			Name          string
+			Labels        map[string]string
+			ClusterVolume json.RawMessage
+		}
+		Warnings []string
+	}
+	if err := n.inspect(ctx, "/v1.44/volumes?filters="+url.QueryEscape(string(filters)), &ans); err != nil {
+		return nil, err
+	}
+	if len(ans.Warnings) > 0 {
+		return nil, errInspect
+	}
+	seen := map[string]bool{}
+	for _, v := range ans.Volumes {
+		cluster := len(v.ClusterVolume) > 0 && string(v.ClusterVolume) != "null"
+		if cluster || !dockername.Valid(v.Name) || v.Labels[composeProjectLabel] != project {
+			continue
+		}
+		seen[v.Name] = true
+	}
+	return slices.Sorted(maps.Keys(seen)), nil
+}
+
+// writeRetainedVolumes atomically records the sorted volume names retained by a forget-down, or removes the record
+// when none exist. A non-regular existing path (such as a symlink) is refused with errComposeEntry.
+func writeRetainedVolumes(path string, names []string) error {
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return errComposeEntry
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if len(names) == 0 {
+		return removeIfExists(path)
+	}
+	data, err := json.Marshal(names)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		return errors.Join(err, f.Close())
+	}
+	if err := errors.Join(f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	return fsretry.Rename(tmp, path)
+}
+
+// retainedVolume reports whether path is a regular retained-volumes file that lists name.
+func retainedVolume(path, name string) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxCreateBody {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var names []string
+	if json.Unmarshal(data, &names) != nil {
+		return false
+	}
+	return slices.Contains(names, name)
+}
+
+func removeIfExists(path string) error {
+	err := fsretry.Remove(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }

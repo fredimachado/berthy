@@ -126,6 +126,52 @@ func (d *fakeDocker) addVolumeAnswer(key, name string, labels map[string]string,
 	d.objects["volumes/"+key] = fakeObject{id: name, labels: labels, cluster: cluster}
 }
 
+// listVolumes answers GET /v1.44/volumes[?filters=...] from d.objects["volumes/..."], honouring label=k=v filters.
+func (d *fakeDocker) listVolumes(w http.ResponseWriter, r *http.Request) {
+	d.mu.Lock()
+	broken := d.broken["volumes"]
+	objects := make([]fakeObject, 0, len(d.objects))
+	for k, o := range d.objects {
+		if strings.HasPrefix(k, "volumes/") {
+			objects = append(objects, o)
+		}
+	}
+	d.mu.Unlock()
+	if broken {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, `{"message":"boom"}`)
+		return
+	}
+	var filters map[string][]string
+	if raw := r.URL.Query().Get("filters"); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &filters)
+	}
+	var out []map[string]any
+	for _, o := range objects {
+		match := true
+		for _, lf := range filters["label"] {
+			k, v, hasVal := strings.Cut(lf, "=")
+			got, ok := o.labels[k]
+			if !ok || (hasVal && got != v) {
+				match = false
+				break
+			}
+		}
+		if !match {
+			continue
+		}
+		item := map[string]any{"Name": o.id, "Driver": "local", "Labels": o.labels}
+		if o.cluster {
+			item["ClusterVolume"] = map[string]any{"ID": "cv" + o.id}
+		}
+		out = append(out, item)
+	}
+	b, _ := json.Marshal(map[string]any{"Volumes": out, "Warnings": nil})
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(b)
+}
+
 // addBroken makes the inspect of container name answer 500.
 func (d *fakeDocker) addBroken(name string) {
 	d.mu.Lock()
@@ -212,6 +258,10 @@ func newFakeDocker(t *testing.T) *fakeDocker {
 			return
 		}
 		if d.inspect(w, r) {
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/v1.44/volumes" {
+			d.listVolumes(w, r)
 			return
 		}
 		if r.Method == http.MethodPost && r.URL.Path == "/v1.44/volumes/create" {
