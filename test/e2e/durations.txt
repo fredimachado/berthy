@@ -107,3 +107,4 @@
 103-remote-host 240
 104-cli-update 90
 105-placement 230
+106-server-ops 120
