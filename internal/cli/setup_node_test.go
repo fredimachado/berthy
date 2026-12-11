@@ -541,6 +541,7 @@ func TestNodeStepRollsBackAFailedUpgrade(t *testing.T) {
 			box := makeExistingNodeBox(t, fake, joinNodeID, strings.Repeat("a", 64))
 			box.failRollbackErr = errors.New("ssh disconnected")
 			withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+			t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
 			withSetupServers(t, func(context.Context, string, string, string, string) ([]api.Server, error) {
 				return []api.Server{{Name: "api1", Role: "worker", State: "ready", Availability: "active", Node: "unreachable"}}, nil
 			})
@@ -574,6 +575,7 @@ func TestNodeStepRollsBackAFailedUpgrade(t *testing.T) {
 			box := makeExistingNodeBox(t, fake, joinNodeID, strings.Repeat("a", 64))
 			box.failRollbackCode = 1
 			withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+			t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
 			withSetupServers(t, func(context.Context, string, string, string, string) ([]api.Server, error) {
 				return []api.Server{{Name: "api1", Role: "worker", State: "ready", Availability: "active", Node: "unreachable"}}, nil
 			})
@@ -606,11 +608,17 @@ func TestNodeStepRollsBackAFailedUpgrade(t *testing.T) {
 			}
 			box := makeExistingNodeBox(t, fake, joinNodeID, strings.Repeat("a", 64))
 			withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+			t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
 
 			runCtx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			withSetupServers(t, func(context.Context, string, string, string, string) ([]api.Server, error) {
-				cancel()
+				box.mu.Lock()
+				restarted := box.restartedNode
+				box.mu.Unlock()
+				if restarted {
+					cancel()
+				}
 				return []api.Server{{Name: "api1", Role: "worker", State: "ready", Availability: "active", Node: "unreachable"}}, nil
 			})
 
@@ -651,6 +659,7 @@ func TestNodeStepRollsBackAFailedUpgrade(t *testing.T) {
 				failStopCode: 1,
 			}
 			withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+			t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
 			withSetupServers(t, func(context.Context, string, string, string, string) ([]api.Server, error) {
 				return []api.Server{{Name: "api1", Role: "worker", State: "ready", Availability: "active", Node: "unreachable"}}, nil
 			})
@@ -685,11 +694,17 @@ func TestNodeStepRollsBackAFailedUpgrade(t *testing.T) {
 				joinFakeHost: &joinFakeHost{base: inactiveFreshBox(t, "ops@api1", "172.31.250.11"), isManager: false, fake: fake, nodeID: joinNodeID},
 			}
 			withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+			t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
 
 			runCtx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			withSetupServers(t, func(context.Context, string, string, string, string) ([]api.Server, error) {
-				cancel()
+				box.mu.Lock()
+				started := box.startedNode
+				box.mu.Unlock()
+				if started {
+					cancel()
+				}
 				return []api.Server{{Name: "api1", Role: "worker", State: "ready", Availability: "active", Node: "unreachable"}}, nil
 			})
 
@@ -828,8 +843,8 @@ func TestNodeVerifyRefusalsAndTokenRedaction(t *testing.T) {
 			serversFn: func(calls *int) setup.ServersFunc {
 				return func(context.Context, string, string, string, string) ([]api.Server, error) {
 					*calls++
-					if *calls == 1 {
-						// Let node confirm succeed so verify runs and observes absence.
+					if *calls <= 2 {
+						// Let preflight and node confirm succeed so verify runs and observes absence.
 						return []api.Server{{Name: "api1", Role: "worker", State: "ready", Availability: "active", Node: "current"}}, nil
 					}
 					return []api.Server{{Name: "pg", Role: "manager", Agent: true, State: "ready", Availability: "active", Node: "agent"}}, nil
@@ -853,7 +868,7 @@ func TestNodeVerifyRefusalsAndTokenRedaction(t *testing.T) {
 			serversFn: func(calls *int) setup.ServersFunc {
 				return func(context.Context, string, string, string, string) ([]api.Server, error) {
 					*calls++
-					if *calls == 1 {
+					if *calls <= 2 {
 						return []api.Server{{Name: "api1", Role: "worker", State: "ready", Availability: "active", Node: "current"}}, nil
 					}
 					return nil, errors.New("agent rejected " + testNodeAdminTok)
@@ -923,4 +938,188 @@ func TestServersOnAgentFramesTokenWithCompletionMarker(t *testing.T) {
 	if !bytes.Equal(rec["ops@pg"].stdins[idx], wantStdin) {
 		t.Fatalf("serversOnAgent stdin = %q, want %q", rec["ops@pg"].stdins[idx], wantStdin)
 	}
+}
+
+func TestNodeSetupChecksServersAccessBeforeMutating(t *testing.T) {
+	const joinNodeID = "nodeapi100000000000000001"
+	mutating := []string{
+		"useradd",
+		"cat > /usr/local/bin/kedgr.new",
+		"mv -f /usr/local/bin/kedgr",
+		"swarm-join",
+		"systemctl enable",
+		"systemctl start",
+		"systemctl restart",
+		"systemctl stop",
+		"chmod 0640",
+	}
+
+	t.Run("missing admin token refuses before mutating worker", func(t *testing.T) {
+		dir := writeClusterManifest(t, twoServerNodeOverlay)
+		synctest.Test(t, func(t *testing.T) {
+			fake := newJoinClusterFake(t, joinNodeID)
+			mgr := &nodeFakeHost{
+				joinFakeHost:   &joinFakeHost{base: installedManagerBox(t, "ops@pg", "172.31.250.10"), isManager: true, fake: fake, nodeID: "nodepg0000000000000000001"},
+				registerDigest: testNodeNewDigest,
+			}
+			box := &nodeFakeHost{
+				joinFakeHost: &joinFakeHost{base: inactiveFreshBox(t, "ops@api1", "172.31.250.11"), isManager: false, fake: fake, nodeID: joinNodeID},
+			}
+			rec := withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+			withSetupServers(t, func(_ context.Context, _, _, _, token string) ([]api.Server, error) {
+				if token == "" {
+					return nil, errors.New("agent returned HTTP 401")
+				}
+				return []api.Server{{Name: "api1", Role: "worker", State: "ready", Availability: "active", Node: "current"}}, nil
+			})
+
+			code, out, errout := runSetupCtx(t.Context(), "-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
+			if code != 1 || errout != "" {
+				t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+			}
+			var report setupReport
+			if err := json.Unmarshal([]byte(out), &report); err != nil {
+				t.Fatalf("decode report: %v\n%s", err, out)
+			}
+			last := report.Steps[len(report.Steps)-1]
+			if last.Step != "check" || last.Status != setup.StatusFailed || !strings.Contains(last.Detail, "no token for shop/p5") {
+				t.Fatalf("last step = %+v, want failed check mentioning missing token", last)
+			}
+			for _, forbidden := range mutating {
+				if scriptIndex(rec["ops@api1"].scripts, forbidden) >= 0 {
+					t.Errorf("missing token still ran mutating script containing %q", forbidden)
+				}
+			}
+			mgr.mu.Lock()
+			regs := mgr.registerCount
+			mgr.mu.Unlock()
+			if regs != 0 {
+				t.Errorf("missing token still called server-register %d times", regs)
+			}
+		})
+	})
+
+	t.Run("unauthorized GET servers refuses before mutating worker", func(t *testing.T) {
+		dir := writeClusterManifest(t, twoServerNodeOverlay)
+		synctest.Test(t, func(t *testing.T) {
+			fake := newJoinClusterFake(t, joinNodeID)
+			mgr := &nodeFakeHost{
+				joinFakeHost: &joinFakeHost{base: installedManagerBox(t, "ops@pg", "172.31.250.10"), isManager: true, fake: fake, nodeID: "nodepg0000000000000000001"},
+				serverDigest: testNodeDigest,
+			}
+			box := makeExistingNodeBox(t, fake, joinNodeID, strings.Repeat("a", 64))
+			rec := withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+			t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
+			withSetupServers(t, func(context.Context, string, string, string, string) ([]api.Server, error) {
+				return nil, errors.New("agent returned HTTP 401: invalid token " + testNodeAdminTok)
+			})
+
+			code, out, errout := runSetupCtx(t.Context(), "-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
+			if code != 1 || errout != "" {
+				t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+			}
+			if strings.Contains(out, testNodeAdminTok) {
+				t.Fatal("admin token leaked in output")
+			}
+			var report setupReport
+			if err := json.Unmarshal([]byte(out), &report); err != nil {
+				t.Fatalf("decode report: %v\n%s", err, out)
+			}
+			last := report.Steps[len(report.Steps)-1]
+			if last.Step != "check" || last.Status != setup.StatusFailed || last.Detail != "agent returned HTTP 401: invalid token <token>" {
+				t.Fatalf("last step = %+v, want failed check with HTTP 401", last)
+			}
+			for _, forbidden := range mutating {
+				if scriptIndex(rec["ops@api1"].scripts, forbidden) >= 0 {
+					t.Errorf("unauthorized token still ran mutating script containing %q", forbidden)
+				}
+			}
+		})
+	})
+
+	t.Run("auth failure during confirm does not roll back upgraded node", func(t *testing.T) {
+		dir := writeClusterManifest(t, twoServerNodeOverlay)
+		synctest.Test(t, func(t *testing.T) {
+			fake := newJoinClusterFake(t, joinNodeID)
+			mgr := &nodeFakeHost{
+				joinFakeHost: &joinFakeHost{base: installedManagerBox(t, "ops@pg", "172.31.250.10"), isManager: true, fake: fake, nodeID: "nodepg0000000000000000001"},
+				serverDigest: testNodeDigest,
+			}
+			box := makeExistingNodeBox(t, fake, joinNodeID, strings.Repeat("a", 64))
+			withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+			t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
+			withSetupServers(t, func(context.Context, string, string, string, string) ([]api.Server, error) {
+				box.mu.Lock()
+				restarted := box.restartedNode
+				box.mu.Unlock()
+				if restarted {
+					return nil, errors.New("agent returned HTTP 401: revoked")
+				}
+				return []api.Server{{Name: "api1", Role: "worker", State: "ready", Availability: "active", Node: "current"}}, nil
+			})
+
+			code, out, errout := runSetupCtx(t.Context(), "-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
+			if code != 1 || errout != "" {
+				t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+			}
+			var report setupReport
+			if err := json.Unmarshal([]byte(out), &report); err != nil {
+				t.Fatalf("decode report: %v\n%s", err, out)
+			}
+			last := report.Steps[len(report.Steps)-1]
+			if last.Step != "node" || last.Status != setup.StatusFailed || last.Detail != "agent returned HTTP 401: revoked" {
+				t.Fatalf("last step = %+v, want failed node HTTP 401", last)
+			}
+			box.mu.Lock()
+			restored := box.restoredPrev
+			box.mu.Unlock()
+			if restored {
+				t.Fatal("auth failure rolled back a healthy upgraded node")
+			}
+		})
+	})
+
+	t.Run("auth failure during confirm does not stop healthy first install", func(t *testing.T) {
+		dir := writeClusterManifest(t, twoServerNodeOverlay)
+		synctest.Test(t, func(t *testing.T) {
+			fake := newJoinClusterFake(t, joinNodeID)
+			mgr := &nodeFakeHost{
+				joinFakeHost:   &joinFakeHost{base: installedManagerBox(t, "ops@pg", "172.31.250.10"), isManager: true, fake: fake, nodeID: "nodepg0000000000000000001"},
+				registerDigest: testNodeNewDigest,
+			}
+			box := &nodeFakeHost{
+				joinFakeHost: &joinFakeHost{base: inactiveFreshBox(t, "ops@api1", "172.31.250.11"), isManager: false, fake: fake, nodeID: joinNodeID},
+			}
+			withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+			t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
+			withSetupServers(t, func(context.Context, string, string, string, string) ([]api.Server, error) {
+				box.mu.Lock()
+				started := box.startedNode
+				box.mu.Unlock()
+				if started {
+					return nil, errors.New("agent returned HTTP 401: revoked")
+				}
+				return []api.Server{{Name: "pg", Role: "manager", Agent: true, State: "ready", Availability: "active", Node: "agent"}}, nil
+			})
+
+			code, out, errout := runSetupCtx(t.Context(), "-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
+			if code != 1 || errout != "" {
+				t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+			}
+			var report setupReport
+			if err := json.Unmarshal([]byte(out), &report); err != nil {
+				t.Fatalf("decode report: %v\n%s", err, out)
+			}
+			last := report.Steps[len(report.Steps)-1]
+			if last.Step != "node" || last.Status != setup.StatusFailed || last.Detail != "agent returned HTTP 401: revoked" {
+				t.Fatalf("last step = %+v, want failed node HTTP 401", last)
+			}
+			box.mu.Lock()
+			stopped := box.stoppedNode
+			box.mu.Unlock()
+			if stopped {
+				t.Fatal("auth failure stopped a healthy newly installed node")
+			}
+		})
+	})
 }

@@ -198,11 +198,12 @@ type Session struct {
 	// listenFromManifest is set when resolveListen took DefaultListenIP because there was no --listen and no agent config.
 	listenFromManifest bool
 
-	agentR       Runner      // second Runner to the agent's server, opened by nodeCheckStep or nodeClusterStep
-	agentFacts   *Facts      // cached Probe facts of the agent's server
-	agentCfg     *agent.File // decoded /etc/kedgr/agent.json on the agent's server
-	joinedNodeID string      // this server's Swarm node ID, recorded by nodeSwarmStep
-	joinedSwarm  bool        // true when nodeSwarmStep joined the Swarm in this run
+	agentR               Runner      // second Runner to the agent's server, opened by nodeCheckStep or nodeClusterStep
+	agentFacts           *Facts      // cached Probe facts of the agent's server
+	agentCfg             *agent.File // decoded /etc/kedgr/agent.json on the agent's server
+	serversAccessChecked bool        // true once GET servers succeeded before mutating a non-agent server
+	joinedNodeID         string      // this server's Swarm node ID, recorded by nodeSwarmStep
+	joinedSwarm          bool        // true when nodeSwarmStep joined the Swarm in this run
 }
 
 // StepResult is what a step reported.

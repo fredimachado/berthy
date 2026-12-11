@@ -149,6 +149,74 @@ func checkAgentProtocol(ctx context.Context, s *Session) error {
 	return nil
 }
 
+// checkNodeServersAccess verifies read access to GET servers before any step mutates a non-agent server.
+// When the agent's server is not set up yet, it defers to nodeClusterStep so setup reports the unset-up refusal there.
+func checkNodeServersAccess(ctx context.Context, s *Session) error {
+	if s.DryRun || s.Opts.NewAgentRunner == nil || s.Opts.AgentServer == "" || s.Opts.AgentAddress == "" {
+		return nil
+	}
+	ar, af, err := s.ensureAgentProbe(ctx)
+	if err != nil {
+		return err
+	}
+	if !af.AgentConfig || !af.ServiceActive || af.SwarmState != "active" || !af.SwarmManager {
+		return nil
+	}
+	if s.agentCfg == nil {
+		res, err := ar.Run(ctx, "cat "+configPath, nil)
+		if err != nil {
+			return err
+		}
+		if res.Code != 0 {
+			return nil
+		}
+		cfg, _, err := decodeAgentConfig(res.Stdout, false)
+		if err != nil {
+			return nil
+		}
+		hosted := false
+		for _, env := range cfg.Environments {
+			if env.Project == s.Opts.Project && env.Environment == s.Opts.Env {
+				hosted = true
+				break
+			}
+		}
+		if !hosted {
+			return nil
+		}
+		s.agentCfg = &cfg
+	}
+	token, err := s.nodeAdminToken()
+	if err != nil {
+		return err
+	}
+	if _, err := s.listAgentServers(ctx, token); err != nil {
+		return redactServersErr(err, token)
+	}
+	s.serversAccessChecked = true
+	return nil
+}
+
+func redactServersErr(err error, token string) error {
+	var transport *SSHTransportError
+	if errors.As(err, &transport) {
+		return &SSHTransportError{Target: redactDoctor(transport.Target, token), reason: redactDoctor(transport.reason, token)}
+	}
+	return errors.New(redactDoctor(err.Error(), token))
+}
+
+func isServersAuthError(err error) bool {
+	if errors.Is(err, ErrServersUnauthorized) {
+		return true
+	}
+	var missing *agentclient.MissingTokenError
+	if errors.As(err, &missing) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "HTTP 401") || strings.Contains(msg, "HTTP 403")
+}
+
 func nodeActivateScript() string {
 	return "set -e\n" +
 		"prev_bin=no\n" +
@@ -232,11 +300,10 @@ func (s *Session) nodeAdminToken() (string, error) {
 		store = nil
 	}
 	token, _, err := agentclient.FindToken(s.Opts.getenv, store, project, env, entry)
-	var missing *agentclient.MissingTokenError
-	if errors.As(err, &missing) {
-		return "", nil
+	if err != nil {
+		return "", err
 	}
-	return token, err
+	return token, nil
 }
 
 func (s *Session) listAgentServers(ctx context.Context, token string) ([]api.Server, error) {
@@ -271,7 +338,11 @@ func (s *Session) serversOnAgent(ctx context.Context, listen, token string) ([]a
 		return nil, err
 	}
 	if res.Code != 0 {
-		return nil, errors.New(failureText(Result{Stderr: []byte(redactDoctor(string(res.Stderr), token)), Code: res.Code}))
+		msg := failureText(Result{Stderr: []byte(redactDoctor(string(res.Stderr), token)), Code: res.Code})
+		if res.Code == 2 || strings.Contains(msg, "HTTP 401") || strings.Contains(msg, "HTTP 403") {
+			return nil, &serversAuthError{msg: msg}
+		}
+		return nil, errors.New(msg)
 	}
 	return parseServers(res.Stdout)
 }
@@ -285,24 +356,27 @@ func findServerRow(rows []api.Server, name string) (api.Server, bool) {
 	return api.Server{}, false
 }
 
-func confirmNodeUp(ctx context.Context, s *Session, token string) bool {
+func confirmNodeUp(ctx context.Context, s *Session, token string) (bool, error) {
 	deadline := time.Now().Add(nodeConfirmTimeout)
 	for {
-		if rows, err := s.listAgentServers(ctx, token); err == nil {
+		rows, err := s.listAgentServers(ctx, token)
+		if err == nil {
 			if row, ok := findServerRow(rows, s.Opts.Server); ok && (row.Node == "current" || row.Node == "behind") {
-				return true
+				return true, nil
 			}
+		} else if isServersAuthError(err) {
+			return false, redactServersErr(err, token)
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return false
+			return false, nil
 		}
 		wait := min(nodeConfirmInterval, remaining)
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return false
+			return false, nil
 		case <-timer.C:
 		}
 	}
@@ -347,12 +421,19 @@ func nodeStep(ctx context.Context, s *Session) (string, string, error) {
 		if err != nil {
 			return "", "", err
 		}
-		if rows, err := s.listAgentServers(ctx, token); err == nil {
+		rows, err := s.listAgentServers(ctx, token)
+		if err == nil {
 			if row, ok := findServerRow(rows, s.Opts.Server); ok && row.Node == "current" {
 				return StatusOK, "kedgr-node is current", nil
 			}
+		} else if isServersAuthError(err) {
+			return "", "", redactServersErr(err, token)
 		}
-		if confirmNodeUp(ctx, s, token) {
+		up, err := confirmNodeUp(ctx, s, token)
+		if err != nil {
+			return "", "", err
+		}
+		if up {
 			return StatusOK, "kedgr-node is current", nil
 		}
 		return "", "", errors.New("kedgr-node did not come up")
@@ -365,6 +446,12 @@ func nodeStep(ctx context.Context, s *Session) (string, string, error) {
 	token, err := s.nodeAdminToken()
 	if err != nil {
 		return "", "", err
+	}
+	if !s.serversAccessChecked {
+		if _, err := s.listAgentServers(ctx, token); err != nil {
+			return "", "", redactServersErr(err, token)
+		}
+		s.serversAccessChecked = true
 	}
 
 	// 1. Activate staged binary (kedgr -> kedgr.prev, kedgr.new -> kedgr) in one script.
@@ -430,7 +517,11 @@ func nodeStep(ctx context.Context, s *Session) (string, string, error) {
 	}
 
 	// 5. Confirm within 60 s that the agent sees this server as current or behind.
-	if !confirmNodeUp(ctx, s, token) {
+	up, err := confirmNodeUp(ctx, s, token)
+	if err != nil {
+		return "", "", err
+	}
+	if !up {
 		// 6. Rollback after a binary upgrade, or stop unit on first install (keeping registration).
 		recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nodeRecoveryTimeout)
 		defer cancel()

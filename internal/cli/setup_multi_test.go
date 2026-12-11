@@ -310,6 +310,7 @@ func TestMultiServerRunOrder(t *testing.T) {
 		pg := installedManagerBox(t, "ops@pg", "172.31.250.10")
 		api1 := freshServerAt(t, "ops@api1", "172.31.250.11")
 		order := withMultiSetupRunners(t, map[string]*setupServer{"ops@pg": pg, "ops@api1": api1})
+		t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
 		code, out, errout := runSetupCmd("-e", "p5", "--server", "api1", "--manifest-dir", dir)
 		if code != 0 || errout != "" {
 			t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)

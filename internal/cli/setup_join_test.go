@@ -369,6 +369,7 @@ func TestJoinNeverSendsTheTokenInClear(t *testing.T) {
 	mgr := &joinFakeHost{base: installedManagerBox(t, "ops@pg", "172.31.250.10"), isManager: true, fake: fake, nodeID: "nodepg0000000000000000001"}
 	box := &joinFakeHost{base: inactiveFreshBox(t, "ops@api1", "172.31.250.11"), isManager: false, fake: fake, nodeID: joinNodeID}
 	rec := withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+	t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
 
 	code, out, errout := runSetupCmd("-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
 	if code != 0 || errout != "" {
@@ -486,6 +487,7 @@ func TestHelpersRunFromTheCandidate(t *testing.T) {
 			}
 			box := &joinFakeHost{base: base, isManager: false, fake: fake, nodeID: joinNodeID}
 			rec := withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+			t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
 
 			code, out, errout := runSetupCmd("-e", "p5", "--server", "api1", "--manifest-dir", dir)
 			if code != 0 || errout != "" {
@@ -622,6 +624,7 @@ func TestJoinStepRefusals(t *testing.T) {
 			box := &joinFakeHost{base: inactiveFreshBox(t, "ops@api1", "172.31.250.11"), isManager: false, fake: fake, nodeID: joinNodeID}
 			tc.setup(mgr, box, fake)
 			withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+			t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
 
 			code, out, errout := runSetupCmd("-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
 			if code != 1 || errout != "" {
@@ -670,6 +673,7 @@ func TestJoinRotationSurvivesFailedLabel(t *testing.T) {
 			mgr := &joinFakeHost{base: installedManagerBox(t, "ops@pg", "172.31.250.10"), isManager: true, fake: fake, nodeID: "nodepg0000000000000000001"}
 			box := &joinFakeHost{base: inactiveFreshBox(t, "ops@api1", "172.31.250.11"), isManager: false, fake: fake, nodeID: joinNodeID}
 			withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+			t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
 
 			// Run 1: join succeeds, label fails before rotate runs.
 			code, out, errout := runSetupCmd("-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")

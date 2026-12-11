@@ -17,6 +17,16 @@ import (
 // error.
 var ErrUnreachable = errors.New("unreachable")
 
+// ErrServersUnauthorized indicates that GET servers was refused for authentication or authorization reasons.
+var ErrServersUnauthorized = errors.New("unauthorized")
+
+type serversAuthError struct {
+	msg string
+}
+
+func (e *serversAuthError) Error() string { return e.msg }
+func (e *serversAuthError) Unwrap() error { return ErrServersUnauthorized }
+
 // DoctorFunc asks the agent at baseURL for the doctor of the hosted environment project/env with token.
 type DoctorFunc func(ctx context.Context, baseURL, project, env, token string) ([]api.Check, error)
 
@@ -38,7 +48,11 @@ func httpDoctor(ctx context.Context, baseURL, project, env, token string) ([]api
 		return nil, ErrUnreachable
 	}
 	if status != 200 {
-		return nil, errors.New(agentclient.Message(status, body))
+		msg := agentclient.Message(status, body)
+		if status == 401 || status == 403 {
+			return nil, &serversAuthError{msg: msg}
+		}
+		return nil, errors.New(msg)
 	}
 	return parseChecks(body)
 }
@@ -66,7 +80,11 @@ func httpServers(ctx context.Context, baseURL, project, env, token string) ([]ap
 		return nil, ErrUnreachable
 	}
 	if status != 200 {
-		return nil, errors.New(agentclient.Message(status, body))
+		msg := agentclient.Message(status, body)
+		if status == 401 || status == 403 {
+			return nil, &serversAuthError{msg: msg}
+		}
+		return nil, errors.New(msg)
 	}
 	return parseServers(body)
 }
