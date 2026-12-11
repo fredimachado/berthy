@@ -3796,7 +3796,7 @@ Setup runs the `agent: true` server first, then each remaining server in name or
 - `label` applies `kedgr.server=<name>` and `servers.<name>.labels` on the manager.
 - `rotate` rotates the Swarm join token right after a join.
 - `node` registers the server with the agent, installs `/etc/kedgr/node.json` and `kedgr-node.service`, starts `kedgr-node` on port `7711`, and waits for the agent to see it.
-- `verify` confirms the agent sees the server as `ready`, `active`, `node current`.
+- `verify` confirms that the agent sees the server in Swarm `ready` state with node protocol `current`, and prints its Swarm state, availability and node status. It does not check availability (a drained server still passes setup), so check the `Availability` column of `kedgr server list -e prod` to confirm the server will accept tasks.
 
 Pass `--server <name>` to set up or upgrade one server at a time. When targeting a non-agent server, setup refuses to put a node ahead of an older agent (`the agent runs an older node protocol; set up the agent's server first`), so upgrade the agent's server first when upgrading server by server. With `--json`, setup writes one JSON object per line (JSON Lines), each with `"server"` set to the manifest server name.
 
