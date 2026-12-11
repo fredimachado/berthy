@@ -54,6 +54,7 @@ type setupServer struct {
 	stdins        [][]byte
 	target        string
 	waits         []int // exit codes of the restart-and-wait scripts
+	pendingRotate map[string]bool
 	// probes, when set, are the probe's answers in turn: the server changes as setup changes it. The last one repeats.
 	probes     []string
 	probeReads int
@@ -79,6 +80,32 @@ func (s *setupServer) Run(ctx context.Context, script string, stdin io.Reader) (
 	}
 	s.stdins = append(s.stdins, in)
 	switch {
+	case strings.Contains(script, "# record pending join token rotation"):
+		if s.pendingRotate == nil {
+			s.pendingRotate = map[string]bool{}
+		}
+		if strings.Contains(script, "join-token-rotate-manager.pending") {
+			s.pendingRotate["manager"] = true
+		} else if strings.Contains(script, "join-token-rotate-worker.pending") {
+			s.pendingRotate["worker"] = true
+		}
+		return setup.Result{}, nil
+	case strings.Contains(script, "# check pending join token rotation"):
+		role := "worker"
+		if strings.Contains(script, "join-token-rotate-manager.pending") {
+			role = "manager"
+		}
+		if s.pendingRotate[role] {
+			return setup.Result{Stdout: []byte("pending\n")}, nil
+		}
+		return setup.Result{Stdout: []byte("none\n")}, nil
+	case strings.Contains(script, "# clear pending join token rotation"):
+		if strings.Contains(script, "join-token-rotate-manager.pending") {
+			delete(s.pendingRotate, "manager")
+		} else if strings.Contains(script, "join-token-rotate-worker.pending") {
+			delete(s.pendingRotate, "worker")
+		}
+		return setup.Result{}, nil
 	case strings.Contains(script, "# setup listen port"):
 		return setup.Result{Stdout: []byte("free\n")}, nil
 	case strings.Contains(script, "# key copy"):

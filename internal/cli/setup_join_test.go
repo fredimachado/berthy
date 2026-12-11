@@ -63,6 +63,7 @@ type joinClusterFake struct {
 	managerToken string
 	swarmVersion uint64
 	rotatedRole  string
+	rotations    []string
 	managerNodes map[string]map[string]string // nodeID -> labels
 	nodeVersions map[string]uint64
 	joinNodeID   string
@@ -75,6 +76,7 @@ type joinClusterFake struct {
 		JoinToken     string
 	}
 	failJoin   bool
+	failLabel  bool
 	failRotate bool
 	keyPath    string
 	mgrClient  *swarmjoin.Client
@@ -149,8 +151,10 @@ func (f *joinClusterFake) handleManager(w http.ResponseWriter, r *http.Request) 
 		}
 		if r.URL.Query().Get("rotateWorkerToken") == "true" {
 			f.rotatedRole = "worker"
+			f.rotations = append(f.rotations, "worker")
 		} else if r.URL.Query().Get("rotateManagerToken") == "true" {
 			f.rotatedRole = "manager"
+			f.rotations = append(f.rotations, "manager")
 		}
 		f.swarmVersion++
 		w.WriteHeader(http.StatusOK)
@@ -171,6 +175,10 @@ func (f *joinClusterFake) handleManager(w http.ResponseWriter, r *http.Request) 
 			},
 		})
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/nodes/") && strings.HasSuffix(r.URL.Path, "/update"):
+		if f.failLabel {
+			http.Error(w, "label update failed", http.StatusInternalServerError)
+			return
+		}
 		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/nodes/"), "/update")
 		var spec struct {
 			Labels map[string]string `json:"Labels"`
@@ -626,6 +634,124 @@ func TestJoinStepRefusals(t *testing.T) {
 			last := report.Steps[len(report.Steps)-1]
 			if last.Step != tc.step || last.Status != setup.StatusFailed || last.Detail != tc.want {
 				t.Fatalf("last step = %+v, want step=%q failed detail=%q", last, tc.step, tc.want)
+			}
+		})
+	}
+}
+
+func TestJoinRotationSurvivesFailedLabel(t *testing.T) {
+	for _, tc := range []struct {
+		role    string
+		manager bool
+	}{
+		{role: "worker", manager: false},
+		{role: "manager", manager: true},
+	} {
+		t.Run(tc.role, func(t *testing.T) {
+			managerLine := ""
+			if tc.manager {
+				managerLine = "    manager: true\n"
+			}
+			overlay := "servers:\n" +
+				"  pg:\n" +
+				"    ssh: ops@pg\n" +
+				"    address: 172.31.250.10\n" +
+				"    agent: true\n" +
+				"  api1:\n" +
+				"    ssh: ops@api1\n" +
+				"    address: 172.31.250.11\n" +
+				managerLine +
+				"    labels:\n" +
+				"      tier: api\n"
+			dir := writeClusterManifest(t, overlay)
+			const joinNodeID = "nodeapi100000000000000001"
+			fake := newJoinClusterFake(t, joinNodeID)
+			fake.failLabel = true
+			mgr := &joinFakeHost{base: installedManagerBox(t, "ops@pg", "172.31.250.10"), isManager: true, fake: fake, nodeID: "nodepg0000000000000000001"}
+			box := &joinFakeHost{base: inactiveFreshBox(t, "ops@api1", "172.31.250.11"), isManager: false, fake: fake, nodeID: joinNodeID}
+			withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+
+			// Run 1: join succeeds, label fails before rotate runs.
+			code, out, errout := runSetupCmd("-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
+			if code != 1 || errout != "" {
+				t.Fatalf("run 1: exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+			}
+			var r1 setupReport
+			if err := json.Unmarshal([]byte(out), &r1); err != nil {
+				t.Fatalf("run 1 decode: %v\n%s", err, out)
+			}
+			last1 := r1.Steps[len(r1.Steps)-1]
+			if last1.Step != "label" || last1.Status != setup.StatusFailed {
+				t.Fatalf("run 1 last step = %+v, want failed label", last1)
+			}
+
+			// The box is now active in the Swarm, and labeling works, but rotate fails once.
+			swarmLine := "swarm=active false"
+			if tc.manager {
+				swarmLine = "swarm=active true"
+			}
+			box.base.probe = strings.ReplaceAll(box.base.probe, "swarm=inactive false", swarmLine)
+			fake.mu.Lock()
+			fake.failLabel = false
+			fake.failRotate = true
+			fake.mu.Unlock()
+
+			// Run 2: label succeeds, rotate is still attempted and fails without clearing pending rotation.
+			code, out, errout = runSetupCmd("-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
+			if code != 1 || errout != "" {
+				t.Fatalf("run 2: exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+			}
+			var r2 setupReport
+			if err := json.Unmarshal([]byte(out), &r2); err != nil {
+				t.Fatalf("run 2 decode: %v\n%s", err, out)
+			}
+			last2 := r2.Steps[len(r2.Steps)-1]
+			if last2.Step != "rotate" || last2.Status != setup.StatusFailed {
+				t.Fatalf("run 2 last step = %+v, want failed rotate", last2)
+			}
+
+			// Run 3: rotation succeeds and clears the pending record.
+			fake.mu.Lock()
+			fake.failRotate = false
+			fake.mu.Unlock()
+			code, out, errout = runSetupCmd("-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
+			if code != 0 || errout != "" {
+				t.Fatalf("run 3: exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+			}
+			var r3 setupReport
+			if err := json.Unmarshal([]byte(out), &r3); err != nil {
+				t.Fatalf("run 3 decode: %v\n%s", err, out)
+			}
+			byName3 := map[string]setup.StepResult{}
+			for _, st := range r3.Steps {
+				byName3[st.Step] = st
+			}
+			wantDetail := "rotated the " + tc.role + " join token"
+			if byName3["rotate"].Status != setup.StatusChanged || byName3["rotate"].Detail != wantDetail {
+				t.Fatalf("run 3 rotate = %+v, want changed %q", byName3["rotate"], wantDetail)
+			}
+			fake.mu.Lock()
+			rots := slices.Clone(fake.rotations)
+			fake.mu.Unlock()
+			if !slices.Equal(rots, []string{tc.role}) {
+				t.Fatalf("rotations = %v, want [%s]", rots, tc.role)
+			}
+
+			// Run 4: pending rotation was cleared, so a steady rerun reports no join token was used.
+			code, out, errout = runSetupCmd("-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
+			if code != 0 || errout != "" {
+				t.Fatalf("run 4: exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+			}
+			var r4 setupReport
+			if err := json.Unmarshal([]byte(out), &r4); err != nil {
+				t.Fatalf("run 4 decode: %v\n%s", err, out)
+			}
+			byName4 := map[string]setup.StepResult{}
+			for _, st := range r4.Steps {
+				byName4[st.Step] = st
+			}
+			if byName4["rotate"].Status != setup.StatusOK || byName4["rotate"].Detail != "no join token was used" {
+				t.Fatalf("run 4 rotate = %+v, want ok no join token was used", byName4["rotate"])
 			}
 		})
 	}

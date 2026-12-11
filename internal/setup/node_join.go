@@ -289,6 +289,56 @@ func nodeSwarmStep(ctx context.Context, s *Session) (string, string, error) {
 	return "", "", fmt.Errorf("the Swarm state is %s", clean(f.SwarmState))
 }
 
+func joinRotatePendingPath(role string) string {
+	return agentConfigDir + "/join-token-rotate-" + role + ".pending"
+}
+
+func recordPendingJoinRotation(ctx context.Context, r Runner, role string) error {
+	path := shellQuote(joinRotatePendingPath(role))
+	script := "# record pending join token rotation\nset -e\ninstall -d -o root -g kedgr -m 0750 " + agentConfigDir + "\numask 077\n: > " + path + "\n"
+	res, err := r.Run(ctx, script, nil)
+	if err != nil {
+		return err
+	}
+	if res.Code != 0 {
+		return errors.New("could not record pending join token rotation")
+	}
+	return nil
+}
+
+func hasPendingJoinRotation(ctx context.Context, r Runner, role string) (bool, error) {
+	path := shellQuote(joinRotatePendingPath(role))
+	script := "# check pending join token rotation\nif [ -e " + path + " ]; then echo pending; else echo none; fi\n"
+	res, err := r.Run(ctx, script, nil)
+	if err != nil {
+		return false, err
+	}
+	if res.Code != 0 {
+		return false, errors.New("could not check pending join token rotation")
+	}
+	switch strings.TrimSpace(string(res.Stdout)) {
+	case "pending":
+		return true, nil
+	case "none":
+		return false, nil
+	default:
+		return false, errors.New("could not check pending join token rotation")
+	}
+}
+
+func clearPendingJoinRotation(ctx context.Context, r Runner, role string) error {
+	path := shellQuote(joinRotatePendingPath(role))
+	script := "# clear pending join token rotation\nrm -f " + path + "\n"
+	res, err := r.Run(ctx, script, nil)
+	if err != nil {
+		return err
+	}
+	if res.Code != 0 {
+		return errors.New("could not clear pending join token rotation")
+	}
+	return nil
+}
+
 func runWrappedSwarmJoin(ctx context.Context, s *Session, role, advertise string) error {
 	helper := shellQuote(s.helperBin())
 	keyRes, err := s.R.Run(ctx, helper+" agent join-key", nil)
@@ -298,6 +348,9 @@ func runWrappedSwarmJoin(ctx context.Context, s *Session, role, advertise string
 	pub := bytes.TrimRight(keyRes.Stdout, "\r\n")
 	if _, err := keywrap.ParsePublicLine(pub); err != nil {
 		return errors.New("could not join the Swarm")
+	}
+	if err := recordPendingJoinRotation(ctx, s.agentR, role); err != nil {
+		return err
 	}
 	tokenIn := make([]byte, 0, len(pub)+1+len(ClusterSecretEnd))
 	tokenIn = append(tokenIn, pub...)
@@ -404,19 +457,34 @@ func nodeLabelStep(ctx context.Context, s *Session) (string, string, error) {
 	return StatusOK, detail, nil
 }
 
-// nodeRotateStep rotates the Swarm join token on the agent's server when this run joined a node.
+// nodeRotateStep rotates the Swarm join token on the agent's server when this run joined a node
+// or an earlier run recorded a pending rotation that has not yet been confirmed.
 func nodeRotateStep(ctx context.Context, s *Session) (string, string, error) {
 	role := s.joinRole()
-	if !s.joinedSwarm {
+	pending := s.joinedSwarm
+	if !pending && s.agentR != nil {
+		var err error
+		pending, err = hasPendingJoinRotation(ctx, s.agentR, role)
+		if err != nil {
+			return "", "", err
+		}
+	}
+	if !pending {
 		if s.DryRun && (s.freshDocker || s.dockerStopped || (s.F != nil && s.F.SwarmState != "active")) {
 			return StatusWouldChange, "would rotate the " + role + " join token", nil
 		}
 		return StatusOK, "no join token was used", nil
 	}
+	if s.DryRun {
+		return StatusWouldChange, "would rotate the " + role + " join token", nil
+	}
 	script := "exec setpriv --reuid=kedgr --regid=kedgr --init-groups " + shellQuote(binPath) + " agent join-token-rotate " + role
 	res, err := s.agentR.Run(ctx, script, nil)
 	if err != nil || res.Code != 0 {
 		return "", "", errors.New("could not rotate the join token; rotate it with docker swarm join-token --rotate")
+	}
+	if err := clearPendingJoinRotation(ctx, s.agentR, role); err != nil {
+		return "", "", err
 	}
 	return StatusChanged, "rotated the " + role + " join token", nil
 }
