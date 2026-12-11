@@ -239,6 +239,10 @@ const dryRunDigest = "<SHA-256 from the signed checksums.txt>"
 // for it. The server reads checksums.txt and checksums.txt.sig from the release site, as it will read the release, and this
 // CLI verifies them with its release keys: whoever can replace a release's files cannot make setup install another binary.
 func (s *Session) checkRelease(ctx context.Context, src *binarySource, arch, asset, fetch string) (string, error) {
+	return s.checkReleaseOn(ctx, s.R, src, arch, asset, fetch)
+}
+
+func (s *Session) checkReleaseOn(ctx context.Context, r Runner, src *binarySource, arch, asset, fetch string) (string, error) {
 	keys := s.releaseKeys
 	if keys == nil {
 		keys = releasesig.Keys
@@ -263,7 +267,7 @@ func (s *Session) checkRelease(ctx context.Context, src *binarySource, arch, ass
 			s.Log.Would(file.script)
 			continue
 		}
-		res, err := s.R.Run(ctx, file.script, nil)
+		res, err := r.Run(ctx, file.script, nil)
 		if err != nil {
 			return "", fmt.Errorf("checking release %s asset %s: %w", src.version, file.name, err)
 		}
@@ -414,4 +418,79 @@ func downloadBinary(ctx context.Context, s *Session, src *binarySource, script s
 		return fmt.Errorf("downloading %s: %s", src.version, failureText(res))
 	}
 	return nil
+}
+
+// installFramedProbe installs the current binary as guardProbePath on r without replacing the live agent binary.
+func (s *Session) installFramedProbe(ctx context.Context, r Runner, f *Facts) error {
+	if f == nil || f.Arch == "" {
+		return errors.New("server architecture is unknown")
+	}
+	src, err := s.source(f.Arch)
+	if err != nil {
+		return err
+	}
+	if src.local != "" {
+		return uploadFramedProbe(ctx, r, src)
+	}
+	fetch, err := fetchTool(f)
+	if err != nil {
+		return err
+	}
+	asset := "kedgr-linux-" + f.Arch
+	digest, err := s.checkReleaseOn(ctx, r, src, f.Arch, asset, fetch)
+	if err != nil {
+		return err
+	}
+	script := downloadFramedProbeScript(src.url, asset, fetch, digest)
+	res, err := r.Run(ctx, script, nil)
+	if err != nil {
+		return err
+	}
+	if res.Code != 0 {
+		return fmt.Errorf("downloading %s: %s", src.version, failureText(res))
+	}
+	return nil
+}
+
+func uploadFramedProbe(ctx context.Context, r Runner, src *binarySource) error {
+	file, err := os.Open(src.local)
+	if err != nil {
+		return errors.New("cannot read the binary to upload")
+	}
+	defer file.Close()
+	script := "# install setup probe\nset -e\numask 022\n" +
+		"dir=$(dirname " + shellQuote(guardProbePath) + ")\n" +
+		"tmp=$(mktemp \"$dir/.kedgr-probe.XXXXXX\")\n" +
+		"trap 'rm -f \"$tmp\"' EXIT\n" +
+		"cat > \"$tmp\"\n" +
+		"chmod 0755 \"$tmp\"\n" +
+		"sha=$(sha256sum \"$tmp\" | cut -d' ' -f1)\n" +
+		"[ \"$sha\" = " + shellQuote(src.sha) + " ] || { echo 'checksum mismatch' >&2; exit 1; }\n" +
+		"mv -fT -- \"$tmp\" " + shellQuote(guardProbePath) + "\n"
+	res, err := r.Run(ctx, script, file)
+	if err != nil {
+		return err
+	}
+	if res.Code != 0 {
+		return fmt.Errorf("installing setup probe: %s", failureText(res))
+	}
+	return nil
+}
+
+func downloadFramedProbeScript(base, asset, fetch, digest string) string {
+	get := func(u, dest string) string {
+		if fetch == "wget" {
+			return "wget -qO " + dest + " " + shellQuote(u)
+		}
+		return "curl -fsSL " + shellQuote(u) + " -o " + dest
+	}
+	return "# install setup probe\nset -e\numask 022\n" +
+		"dir=$(dirname " + shellQuote(guardProbePath) + ")\n" +
+		"tmp=$(mktemp -d \"$dir/.kedgr-probe.XXXXXX\")\n" +
+		"trap 'rm -rf \"$tmp\"' EXIT\n" +
+		get(base+"/"+asset, "\"$tmp/"+asset+"\"") + "\n" +
+		"cd \"$tmp\"\n" +
+		"printf '%s  %s\\n' " + shellQuote(digest) + " " + asset + " | sha256sum -c - >/dev/null 2>&1 || { echo 'checksum mismatch' >&2; exit 1; }\n" +
+		"chmod 0755 " + asset + "\n" +
+		"mv -fT -- " + asset + " " + shellQuote(guardProbePath) + "\n"
 }

@@ -68,7 +68,7 @@ func TestAgentSetupProbeHealth(t *testing.T) {
 		withStdin(t, "")
 		var out, errout bytes.Buffer
 		if code := Run([]string{"agent", "setup-probe", "version"}, &out, &errout); code != 0 ||
-			out.String() != "kedgr-setup-probe/1\n" || errout.Len() != 0 {
+			out.String() != "kedgr-setup-probe/2\n" || errout.Len() != 0 {
 			t.Fatalf("version: exit %d, stdout %q, stderr %q", code, &out, &errout)
 		}
 	})

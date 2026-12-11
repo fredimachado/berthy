@@ -330,8 +330,11 @@ func (s *Session) listAgentServers(ctx context.Context, token string) ([]api.Ser
 }
 
 func (s *Session) serversOnAgent(ctx context.Context, listen, token string) ([]api.Server, error) {
+	if err := s.ensureFramedProbe(ctx, s.agentR, s.agentFacts); err != nil {
+		return nil, err
+	}
 	id := scope.ID{Project: s.Opts.Project, Environment: s.Opts.Env}
-	script := selectProbeScript(Staged{}) + "exec " + probeAsAgent + "\"$probe_bin\" agent setup-probe servers --listen " +
+	script := selectFramedProbeScript() + "exec " + probeAsAgent + "\"$probe_bin\" agent setup-probe servers --listen " +
 		shellQuote(listen) + " --scope " + shellQuote(id.String())
 	res, err := s.agentR.Run(ctx, script, strings.NewReader(token+"\n"+ClusterSecretEnd))
 	if err != nil {

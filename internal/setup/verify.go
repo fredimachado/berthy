@@ -256,10 +256,13 @@ func (s *Session) healthy(ctx context.Context) (bool, error) {
 	return res.Code == 0 && err == nil, err
 }
 
-// doctorOnServer passes the token separately on stdin after selecting the probe.
+// doctorOnServer passes the token separately on stdin after confirming a kedgr-setup-probe/2 binary.
 func (s *Session) doctorOnServer(ctx context.Context, listen, token string) ([]api.Check, error) {
+	if err := s.ensureFramedProbe(ctx, s.R, s.F); err != nil {
+		return nil, err
+	}
 	id := scope.ID{Project: s.Opts.Project, Environment: s.Opts.Env}
-	script := selectProbeScript(Staged{}) + "exec " + probeAsAgent + "\"$probe_bin\" agent setup-probe doctor --listen " +
+	script := selectFramedProbeScript() + "exec " + probeAsAgent + "\"$probe_bin\" agent setup-probe doctor --listen " +
 		shellQuote(listen) + " --scope " + shellQuote(id.String())
 	res, err := s.R.Run(ctx, script, strings.NewReader(token+"\n"+ClusterSecretEnd))
 	if err != nil {
