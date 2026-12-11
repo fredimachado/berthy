@@ -361,12 +361,21 @@ func execServerDrain(ctx context.Context, opts serverOpOptions, deps serverOpDep
 		fmt.Fprintf(out, "would drain %s\n", opts.name)
 		return 0
 	}
-	moved, err := collectMovedServices(ctx, deps.cluster, target.ID, roleUptimes)
+	alreadyDrained := target.Availability == "drain"
+	moved, kedgrServices, err := collectMovedServices(ctx, deps.cluster, target.ID, alreadyDrained, roleUptimes)
 	if err != nil {
+		if alreadyDrained {
+			fmt.Fprintf(errout, "drained %s, but moved tasks could not be confirmed ready elsewhere\n", opts.name)
+			return 1
+		}
 		fmt.Fprintln(errout, "server-op: cannot list Swarm services")
 		return 1
 	}
-	if target.Availability != "drain" {
+	if alreadyDrained && len(moved) == 0 && kedgrServices > 0 {
+		fmt.Fprintf(errout, "drained %s, but moved tasks could not be confirmed ready elsewhere\n", opts.name)
+		return 1
+	}
+	if !alreadyDrained {
 		if err := updateNodeAvailability(ctx, deps.cluster, target.ID, "drain"); err != nil {
 			fmt.Fprintln(errout, "server-op: cannot update Swarm node availability")
 			return 1
@@ -459,12 +468,13 @@ type movedService struct {
 	lastServerErr *engine.ServerError
 }
 
-func collectMovedServices(ctx context.Context, cluster serverOpCluster, nodeID string, roleUptimes map[string]time.Duration) ([]movedService, error) {
+func collectMovedServices(ctx context.Context, cluster serverOpCluster, nodeID string, alreadyDrained bool, roleUptimes map[string]time.Duration) ([]movedService, int, error) {
 	services, err := cluster.InventoryServices(ctx)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var moved []movedService
+	kedgrServices := 0
 	for _, svc := range services {
 		var parsed struct {
 			Labels map[string]string
@@ -482,18 +492,19 @@ func collectMovedServices(ctx context.Context, cluster serverOpCluster, nodeID s
 		if project == "" || env == "" || app == "" || role == "" {
 			continue
 		}
+		kedgrServices++
 		tasks, err := cluster.ServiceTasks(ctx, svc.ID)
 		if err != nil {
-			return nil, err
+			return nil, kedgrServices, err
 		}
-		runningHere := false
+		matchedHere := false
 		for _, t := range tasks {
-			if t.NodeID == nodeID && t.State == "running" {
-				runningHere = true
+			if t.NodeID == nodeID && (alreadyDrained || t.State == "running") {
+				matchedHere = true
 				break
 			}
 		}
-		if !runningHere {
+		if !matchedHere {
 			continue
 		}
 		uptime := time.Duration(0)
@@ -527,7 +538,7 @@ func collectMovedServices(ctx context.Context, cluster serverOpCluster, nodeID s
 		}
 		return cmp.Compare(a.serviceID, b.serviceID)
 	})
-	return moved, nil
+	return moved, kedgrServices, nil
 }
 
 type serverOpHealthReader struct {

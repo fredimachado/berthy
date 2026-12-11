@@ -568,6 +568,98 @@ func TestServerDrainWaitsForReadiness(t *testing.T) {
 	})
 }
 
+func TestServerDrainRetryKeepsCheckingUnhealthyReplacement(t *testing.T) {
+	svcSpec := json.RawMessage(`{"Labels":{"kedgr.project":"shop","kedgr.environment":"prod","kedgr.app":"web","kedgr.role":"web"},"Mode":{"Replicated":{"Replicas":2}},"TaskTemplate":{"ContainerSpec":{"Healthcheck":{"Test":["CMD","true"]}}}}`)
+
+	t.Run("rebuilds moved set from shutdown task on already-drained node", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			cluster := newFakeServerOpCluster()
+			hosts := newFakeServerOpHosts()
+			cluster.services = []engine.InventoryService{{ID: "svc1", Spec: svcSpec}}
+			cluster.snaps["svc1"] = engine.ServiceSnapshot{ID: "svc1", Spec: svcSpec}
+			cluster.tasks["svc1"] = []engine.ServiceTask{
+				{ID: "t1", ServiceID: "svc1", NodeID: opAPI1NodeID, ContainerID: "c1", Slot: 1, DesiredState: "running", State: "running"},
+				{ID: "t2", ServiceID: "svc1", NodeID: opAPI2NodeID, ContainerID: "c2", Slot: 2, DesiredState: "running", State: "running"},
+			}
+			hosts.hosts["api1"].health["c1"] = "healthy"
+			hosts.hosts["api1"].health["c3"] = "starting"
+			cluster.onDrain = func() {
+				cluster.mu.Lock()
+				cluster.tasks["svc1"] = []engine.ServiceTask{
+					{ID: "t1", ServiceID: "svc1", NodeID: opAPI1NodeID, ContainerID: "c1", Slot: 1, DesiredState: "running", State: "running"},
+					{ID: "t2", ServiceID: "svc1", NodeID: opAPI2NodeID, ContainerID: "c2", Slot: 2, DesiredState: "shutdown", State: "shutdown"},
+					{ID: "t3", ServiceID: "svc1", NodeID: opAPI1NodeID, ContainerID: "c3", Slot: 2, DesiredState: "running", State: "running"},
+				}
+				cluster.mu.Unlock()
+			}
+			var journals []string
+			deps := newTestServerOpDeps(cluster, hosts, nil, nil, &journals)
+			want := "drained api2, but shop/prod/web role web is not confirmed ready elsewhere after 10s\n"
+
+			// First drain moves t2 -> shutdown and times out while c3 stays starting.
+			var out, errs bytes.Buffer
+			if code := execServerOp(context.Background(), serverOpOptions{action: "drain", name: "api2", login: "ops", timeout: 10 * time.Second}, deps, &out, &errs); code != 1 || errs.String() != want {
+				t.Fatalf("first drain: code=%d out=%q err=%q, want exit 1 %q", code, out.String(), errs.String(), want)
+			}
+
+			// Second drain sees api2 already drained, rebuilds moved set from shutdown t2, and still fails while c3 is starting.
+			out.Reset()
+			errs.Reset()
+			if code := execServerOp(context.Background(), serverOpOptions{action: "drain", name: "api2", login: "ops", timeout: 10 * time.Second}, deps, &out, &errs); code != 1 || out.Len() != 0 || errs.String() != want {
+				t.Fatalf("second drain: code=%d out=%q err=%q, want exit 1 %q", code, out.String(), errs.String(), want)
+			}
+
+			// Once c3 becomes healthy, a third drain confirms readiness and succeeds.
+			hosts.hosts["api1"].mu.Lock()
+			hosts.hosts["api1"].health["c3"] = "healthy"
+			hosts.hosts["api1"].mu.Unlock()
+			out.Reset()
+			errs.Reset()
+			if code := execServerOp(context.Background(), serverOpOptions{action: "drain", name: "api2", login: "ops", timeout: 10 * time.Second}, deps, &out, &errs); code != 0 || errs.Len() != 0 || out.String() != "drained api2; every moved task is ready elsewhere\n" {
+				t.Fatalf("third drain: code=%d out=%q err=%q", code, out.String(), errs.String())
+			}
+		})
+	})
+
+	t.Run("pruned task history on already-drained node fails closed", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			cluster := newFakeServerOpCluster()
+			hosts := newFakeServerOpHosts()
+			cluster.services = []engine.InventoryService{{ID: "svc1", Spec: svcSpec}}
+			cluster.snaps["svc1"] = engine.ServiceSnapshot{ID: "svc1", Spec: svcSpec}
+			cluster.tasks["svc1"] = []engine.ServiceTask{
+				{ID: "t1", ServiceID: "svc1", NodeID: opAPI1NodeID, ContainerID: "c1", Slot: 1, DesiredState: "running", State: "running"},
+				{ID: "t2", ServiceID: "svc1", NodeID: opAPI2NodeID, ContainerID: "c2", Slot: 2, DesiredState: "running", State: "running"},
+			}
+			hosts.hosts["api1"].health["c1"] = "healthy"
+			hosts.hosts["api1"].health["c3"] = "starting"
+			cluster.onDrain = func() {
+				cluster.mu.Lock()
+				// Swarm pruned t2's history completely; only api1 tasks remain.
+				cluster.tasks["svc1"] = []engine.ServiceTask{
+					{ID: "t1", ServiceID: "svc1", NodeID: opAPI1NodeID, ContainerID: "c1", Slot: 1, DesiredState: "running", State: "running"},
+					{ID: "t3", ServiceID: "svc1", NodeID: opAPI1NodeID, ContainerID: "c3", Slot: 2, DesiredState: "running", State: "running"},
+				}
+				cluster.mu.Unlock()
+			}
+			var journals []string
+			deps := newTestServerOpDeps(cluster, hosts, nil, nil, &journals)
+
+			var out, errs bytes.Buffer
+			if code := execServerOp(context.Background(), serverOpOptions{action: "drain", name: "api2", login: "ops", timeout: 10 * time.Second}, deps, &out, &errs); code != 1 {
+				t.Fatalf("first drain: code=%d out=%q err=%q, want exit 1", code, out.String(), errs.String())
+			}
+
+			out.Reset()
+			errs.Reset()
+			wantUnconfirmed := "drained api2, but moved tasks could not be confirmed ready elsewhere\n"
+			if code := execServerOp(context.Background(), serverOpOptions{action: "drain", name: "api2", login: "ops", timeout: 10 * time.Second}, deps, &out, &errs); code != 1 || out.Len() != 0 || errs.String() != wantUnconfirmed {
+				t.Fatalf("second drain with pruned history: code=%d out=%q err=%q, want exit 1 %q", code, out.String(), errs.String(), wantUnconfirmed)
+			}
+		})
+	})
+}
+
 type unregisterScriptRunner struct {
 	scripts []string
 }
