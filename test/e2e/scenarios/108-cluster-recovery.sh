@@ -327,13 +327,21 @@ inside "$pg2_box" docker run --rm --log-driver none --network none --entrypoint 
   --mount "type=volume,source=$into,target=/restored,readonly" "$v2_image" /restored/recovery.bin </dev/null >"$private/restored" ||
   die "cannot read restored volume on pg2"
 cmp -s "$private/seed" "$private/restored" || die "restored volume bytes differ from pg1 seed"
-cli exec store -i -- sh -c 'cat > /usr/share/nginx/html/recovery.bin' <"$private/restored" ||
-  die "cannot load restored bytes into store on pg2"
-cli wait store --healthy >/dev/null || die "store did not stay healthy on pg2"
+
+# Match the recovery guide: stop writers, copy the restored data into the app's volume, start the app again, and verify.
+store_vol="${PROJECT}-${ENVN}_data"
+cli scale store --replicas 0 >/dev/null || die "cannot scale store to 0 before copying restored volume"
+inside "$pg2_box" docker run --rm --log-driver none --network none --entrypoint sh \
+  --mount "type=volume,source=$into,target=/restored,readonly" \
+  --mount "type=volume,source=$store_vol,target=/target" \
+  "$v2_image" -ec 'cp -a /restored/recovery.bin /target/recovery.bin' </dev/null ||
+  die "cannot copy restored bytes into $store_vol on pg2"
+cli scale store --replicas 1 >/dev/null || die "cannot scale store back to 1 after copying restored volume"
+cli wait store --healthy >/dev/null || die "store did not become healthy after volume copy on pg2"
 cli exec store -i -- wget -qO- http://127.0.0.1/recovery.bin </dev/null >"$private/served-pg2" ||
   die "cannot read restored bytes from store on pg2"
 cmp -s "$private/seed" "$private/served-pg2" || die "pg2 store did not serve restored bytes"
-pass "restored pg's volume on pg2 and verified bytes"
+pass "restored pg's volume on pg2, copied into app volume with writers stopped, and verified bytes"
 
 # Step 8: prune on pg2 removes no image that was there before the restore (neither legacy nor old-node acquired rows).
 out=$(cli prune </dev/null 2>&1); code=$?

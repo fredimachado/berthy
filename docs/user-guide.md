@@ -3831,7 +3831,7 @@ To move a data-bearing app to another server:
 1. Take a fresh backup of the app's volumes with `kedgr backup run` (see [step 10](#step-10-backups-and-restore)).
 2. Remove the app and its volumes from the old server with `kedgr remove <app> --volumes` (add `--allow-recreate` for a stateful Compose app).
 3. Change `placement.server` in the manifest to the new server and deploy the app there.
-4. Restore the backup on the new server with `kedgr restore` and confirm the app reads its data.
+4. Restore the backup into a fresh volume on the new server with `kedgr restore` (`restore --into` refuses an existing volume). Stop the app's writers (for example by scaling an image role to `0` or stopping the Compose service), copy or load the restored data into the app's volume, then start the app again and confirm it reads its data (see [step 10](#step-10-backups-and-restore)). Remove the temporary restore volume once verified.
 
 `kedgr migrate` moves single-server environments only; in a cluster of several servers it is refused with `kedgr migrate moves an environment whose cluster has one server`.
 
@@ -3870,7 +3870,7 @@ Use `kedgr server drain`, `activate` and `remove` for planned maintenance and de
    - Remove the down node from the cluster with `kedgr server remove <name> -e prod` (if an app's data was pinned to it, move or clear the app first as needed).
    - Provision a replacement server with the private network and firewall rules above, and update `servers.<name>` in the manifest if its SSH target or IP address changed.
    - Join and configure the replacement with `kedgr setup -e prod --server <name>`.
-   - Redeploy any apps that were placed on `<name>` (`kedgr deploy -e prod`) and restore any lost volumes from object storage with `kedgr restore`.
+   - Redeploy any apps that were placed on `<name>` (`kedgr deploy -e prod`). For each lost volume, restore the backup into a fresh volume with `kedgr restore`, stop the app's writers, copy or load the restored data into the app's volume, start the app again, and confirm it reads its data.
 
 **When the agent's server is lost (one manager plus workers):**
 
@@ -3881,7 +3881,7 @@ Running containers on surviving workers keep serving, but the control agent and 
 3. On each surviving worker, leave the old Swarm by hand with `docker swarm leave --force` (the old manager is gone, so the worker cannot rejoin the new Swarm until it leaves the dead one).
 4. Run `kedgr setup -e prod` to join each surviving worker to the new Swarm, apply its labels, rotate the join tokens and register its `kedgr node` with the rebuilt agent.
 5. Redeploy the apps (`kedgr deploy -e prod`) and confirm they are healthy (`kedgr ps -e prod`, `kedgr server list -e prod`).
-6. Restore any volumes that lived on the lost manager server from object storage with `kedgr restore`.
+6. For any volumes that lived on the lost manager server, restore each backup into a fresh volume on the rebuilt server with `kedgr restore` (`restore --into` refuses an existing volume), stop the app's writers, copy or load the restored data into the app's volume, start the app again, and confirm it reads its data (see [step 10](#step-10-backups-and-restore)). Remove the temporary restore volume once verified.
 
 `kedgr prune` on the rebuilt cluster never removes images that were acquired before the restore or on the lost node: those `acquired_images` rows belong to the old node ID and are left alone until removed by hand.
 
