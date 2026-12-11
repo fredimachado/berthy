@@ -140,14 +140,21 @@ func (f *fakeServerOpCluster) ServiceTasks(_ context.Context, id string) ([]engi
 
 type fakeServerOpHost struct {
 	engine.Host
-	nodeID string
-	mu     sync.Mutex
-	health map[string]string
-	err    error
+	nodeID   string
+	mu       sync.Mutex
+	health   map[string]string
+	err      error
+	onHealth func(ctx context.Context, id string) (string, error)
 }
 
 func (h *fakeServerOpHost) NodeID(context.Context) (string, error) { return h.nodeID, nil }
-func (h *fakeServerOpHost) InspectContainerHealth(_ context.Context, id string) (string, error) {
+func (h *fakeServerOpHost) InspectContainerHealth(ctx context.Context, id string) (string, error) {
+	h.mu.Lock()
+	cb := h.onHealth
+	h.mu.Unlock()
+	if cb != nil {
+		return cb(ctx, id)
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.err != nil {
@@ -655,6 +662,90 @@ func TestServerDrainRetryKeepsCheckingUnhealthyReplacement(t *testing.T) {
 			wantUnconfirmed := "drained api2, but moved tasks could not be confirmed ready elsewhere\n"
 			if code := execServerOp(context.Background(), serverOpOptions{action: "drain", name: "api2", login: "ops", timeout: 10 * time.Second}, deps, &out, &errs); code != 1 || out.Len() != 0 || errs.String() != wantUnconfirmed {
 				t.Fatalf("second drain with pruned history: code=%d out=%q err=%q, want exit 1 %q", code, out.String(), errs.String(), wantUnconfirmed)
+			}
+		})
+	})
+}
+
+func TestServerDrainTimeoutBoundsReadinessReads(t *testing.T) {
+	svcSpec := json.RawMessage(`{"Labels":{"kedgr.project":"shop","kedgr.environment":"prod","kedgr.app":"web","kedgr.role":"web"},"Mode":{"Replicated":{"Replicas":2}},"TaskTemplate":{"ContainerSpec":{"Healthcheck":{"Test":["CMD","true"]}}}}`)
+
+	setupCluster := func() (*fakeServerOpCluster, *fakeServerOpHosts) {
+		cluster := newFakeServerOpCluster()
+		hosts := newFakeServerOpHosts()
+		cluster.services = []engine.InventoryService{{ID: "svc1", Spec: svcSpec}}
+		cluster.snaps["svc1"] = engine.ServiceSnapshot{ID: "svc1", Spec: svcSpec}
+		cluster.tasks["svc1"] = []engine.ServiceTask{
+			{ID: "t1", ServiceID: "svc1", NodeID: opAPI1NodeID, ContainerID: "c1", Slot: 1, DesiredState: "running", State: "running"},
+			{ID: "t2", ServiceID: "svc1", NodeID: opAPI2NodeID, ContainerID: "c2", Slot: 2, DesiredState: "running", State: "running"},
+		}
+		cluster.onDrain = func() {
+			cluster.mu.Lock()
+			cluster.tasks["svc1"] = []engine.ServiceTask{
+				{ID: "t1", ServiceID: "svc1", NodeID: opAPI1NodeID, ContainerID: "c1", Slot: 1, DesiredState: "running", State: "running"},
+				{ID: "t3", ServiceID: "svc1", NodeID: opAPI1NodeID, ContainerID: "c3", Slot: 2, DesiredState: "running", State: "running"},
+			}
+			cluster.mu.Unlock()
+		}
+		return cluster, hosts
+	}
+
+	t.Run("readiness read receives deadline context and cancels at timeout", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			cluster, hosts := setupCluster()
+			var seenDeadline bool
+			hosts.hosts["api1"].onHealth = func(ctx context.Context, id string) (string, error) {
+				if id == "c1" {
+					return "healthy", nil
+				}
+				_, seenDeadline = ctx.Deadline()
+				timer := time.NewTimer(15 * time.Second)
+				defer timer.Stop()
+				select {
+				case <-ctx.Done():
+					return "", ctx.Err()
+				case <-timer.C:
+					return "healthy", nil
+				}
+			}
+			var journals []string
+			deps := newTestServerOpDeps(cluster, hosts, nil, nil, &journals)
+			start := time.Now()
+			var out, errs bytes.Buffer
+			code := execServerOp(context.Background(), serverOpOptions{action: "drain", name: "api2", login: "ops", timeout: 5 * time.Second}, deps, &out, &errs)
+			elapsed := time.Since(start)
+			want := "drained api2, but shop/prod/web role web is not confirmed ready elsewhere after 5s\n"
+			if code != 1 || out.Len() != 0 || errs.String() != want {
+				t.Fatalf("code=%d out=%q err=%q, want exit 1 %q", code, out.String(), errs.String(), want)
+			}
+			if !seenDeadline {
+				t.Fatal("health read did not receive a deadline-bound context")
+			}
+			if elapsed != 5*time.Second {
+				t.Fatalf("elapsed = %v, want 5s", elapsed)
+			}
+		})
+	})
+
+	t.Run("healthy answer arriving after deadline is not accepted as success", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			cluster, hosts := setupCluster()
+			hosts.hosts["api1"].onHealth = func(_ context.Context, id string) (string, error) {
+				if id == "c1" {
+					return "healthy", nil
+				}
+				timer := time.NewTimer(6 * time.Second)
+				defer timer.Stop()
+				<-timer.C
+				return "healthy", nil
+			}
+			var journals []string
+			deps := newTestServerOpDeps(cluster, hosts, nil, nil, &journals)
+			var out, errs bytes.Buffer
+			code := execServerOp(context.Background(), serverOpOptions{action: "drain", name: "api2", login: "ops", timeout: 5 * time.Second}, deps, &out, &errs)
+			want := "drained api2, but shop/prod/web role web is not confirmed ready elsewhere after 5s\n"
+			if code != 1 || out.Len() != 0 || errs.String() != want {
+				t.Fatalf("code=%d out=%q err=%q, want exit 1 %q", code, out.String(), errs.String(), want)
 			}
 		})
 	})

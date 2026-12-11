@@ -568,12 +568,21 @@ func waitMovedServicesReady(ctx context.Context, opts serverOpOptions, deps serv
 	}
 	hr := serverOpHealthReader{hosts: deps.hosts, agentServer: deps.agentServer}
 	deadline := deps.now().Add(opts.timeout)
+	waitCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	timeoutErr := func(ms movedService) error {
+		msg := fmt.Sprintf("drained %s, but %s/%s/%s role %s is not confirmed ready elsewhere after %s", opts.name, ms.project, ms.env, ms.app, ms.role, opts.timeout)
+		if ms.lastServerErr != nil {
+			msg += "; " + ms.lastServerErr.Error()
+		}
+		return errors.New(msg)
+	}
 	for {
 		now := deps.now()
 		firstUnready := -1
 		var earliestNext time.Time
 		for i := range moved {
-			ready, next := checkMovedServiceReady(ctx, deps.cluster, hr, drainedNodeID, &moved[i], now)
+			ready, next := checkMovedServiceReady(waitCtx, deps.cluster, hr, drainedNodeID, &moved[i], now)
 			if !ready && firstUnready < 0 {
 				firstUnready = i
 			}
@@ -581,16 +590,16 @@ func waitMovedServicesReady(ctx context.Context, opts serverOpOptions, deps serv
 				earliestNext = next
 			}
 		}
-		if firstUnready < 0 {
+		expired := !deps.now().Before(deadline) || waitCtx.Err() != nil
+		if firstUnready < 0 && !expired {
 			return nil
 		}
-		if !deps.now().Before(deadline) || ctx.Err() != nil {
-			ms := moved[firstUnready]
-			msg := fmt.Sprintf("drained %s, but %s/%s/%s role %s is not confirmed ready elsewhere after %s", opts.name, ms.project, ms.env, ms.app, ms.role, opts.timeout)
-			if ms.lastServerErr != nil {
-				msg += "; " + ms.lastServerErr.Error()
+		if expired {
+			idx := firstUnready
+			if idx < 0 {
+				idx = 0
 			}
-			return errors.New(msg)
+			return timeoutErr(moved[idx])
 		}
 		wait := serverOpPollInterval
 		if !earliestNext.IsZero() {
@@ -602,13 +611,8 @@ func waitMovedServicesReady(ctx context.Context, opts serverOpOptions, deps serv
 			wait = rem
 		}
 		if wait > 0 {
-			if err := deps.sleep(ctx, wait); err != nil {
-				ms := moved[firstUnready]
-				msg := fmt.Sprintf("drained %s, but %s/%s/%s role %s is not confirmed ready elsewhere after %s", opts.name, ms.project, ms.env, ms.app, ms.role, opts.timeout)
-				if ms.lastServerErr != nil {
-					msg += "; " + ms.lastServerErr.Error()
-				}
-				return errors.New(msg)
+			if err := deps.sleep(waitCtx, wait); err != nil {
+				return timeoutErr(moved[firstUnready])
 			}
 		}
 	}
