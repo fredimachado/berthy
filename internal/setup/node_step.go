@@ -27,6 +27,7 @@ const (
 	nodeDefaultPort      = 7711
 	nodeConfirmTimeout   = 60 * time.Second
 	nodeConfirmInterval  = 1 * time.Second
+	nodeRecoveryTimeout  = 15 * time.Second
 	wantNodeConfigStat   = "root:kedgr 640"
 	olderProtocolRefusal = "the agent runs an older node protocol; set up the agent's server first"
 )
@@ -431,12 +432,20 @@ func nodeStep(ctx context.Context, s *Session) (string, string, error) {
 	// 5. Confirm within 60 s that the agent sees this server as current or behind.
 	if !confirmNodeUp(ctx, s, token) {
 		// 6. Rollback after a binary upgrade, or stop unit on first install (keeping registration).
+		recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nodeRecoveryTimeout)
+		defer cancel()
 		if binaryChanged && hadPrevBinary {
-			_, _ = s.R.Run(ctx, nodeRollbackScript(), nil) //nolint:errcheck // The failed confirmation already determines the step failure; rollback is best-effort.
+			res, err := s.R.Run(recoveryCtx, nodeRollbackScript(), nil)
+			if err != nil || res.Code != 0 {
+				return "", "", errors.New("the new kedgr node did not come up; restoring and restarting the previous one could not be confirmed")
+			}
 			return "", "", errors.New("the new kedgr node did not come up; the previous one was put back")
 		}
 		if !hadPrevBinary {
-			_, _ = s.R.Run(ctx, "systemctl stop "+nodeUnitName+" 2>&1", nil) //nolint:errcheck // The failed confirmation already determines the step failure; stopping is best-effort.
+			res, err := s.R.Run(recoveryCtx, "systemctl stop "+nodeUnitName+" 2>&1", nil)
+			if err != nil || res.Code != 0 {
+				return "", "", errors.New("kedgr-node did not come up; stopping it could not be confirmed")
+			}
 		}
 		return "", "", errors.New("kedgr-node did not come up")
 	}

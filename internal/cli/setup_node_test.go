@@ -56,9 +56,15 @@ type nodeFakeHost struct {
 	nodeEnabled    bool
 	hasPrevBinary  bool
 	restoredPrev   bool
-	stoppedNode    bool
-	startedNode    bool
-	restartedNode  bool
+	stoppedNode      bool
+	startedNode      bool
+	restartedNode    bool
+	failRollbackErr  error
+	failRollbackCode int
+	failStopErr      error
+	failStopCode     int
+	recoveryCtxErr   error
+	recoveryDeadline bool
 }
 
 func (h *nodeFakeHost) Run(ctx context.Context, script string, stdin io.Reader) (setup.Result, error) {
@@ -145,12 +151,26 @@ func (h *nodeFakeHost) Run(ctx context.Context, script string, stdin io.Reader) 
 		return setup.Result{Stdout: []byte("prev_bin=" + prev + "\n")}, nil
 
 	case strings.Contains(script, "mv -f /usr/local/bin/kedgr.prev /usr/local/bin/kedgr"):
-		h.restoredPrev = true
-		if strings.Contains(script, "systemctl restart kedgr-node") {
-			h.restartedNode = true
-			h.nodeActive = true
+		h.recoveryCtxErr = ctx.Err()
+		_, h.recoveryDeadline = ctx.Deadline()
+		failErr, failCode := h.failRollbackErr, h.failRollbackCode
+		if failErr == nil && failCode == 0 && ctx.Err() == nil {
+			h.restoredPrev = true
+			if strings.Contains(script, "systemctl restart kedgr-node") {
+				h.restartedNode = true
+				h.nodeActive = true
+			}
 		}
 		h.mu.Unlock()
+		if ctx.Err() != nil {
+			return setup.Result{}, ctx.Err()
+		}
+		if failErr != nil {
+			return setup.Result{}, failErr
+		}
+		if failCode != 0 {
+			return setup.Result{Code: failCode, Stderr: []byte("rollback failed\n")}, nil
+		}
 		return setup.Result{}, nil
 
 	case strings.Contains(script, "/etc/kedgr/node.json") && strings.Contains(script, "chmod 0640"):
@@ -184,9 +204,23 @@ func (h *nodeFakeHost) Run(ctx context.Context, script string, stdin io.Reader) 
 		return setup.Result{}, nil
 
 	case strings.Contains(script, "systemctl stop kedgr-node"):
-		h.stoppedNode = true
-		h.nodeActive = false
+		h.recoveryCtxErr = ctx.Err()
+		_, h.recoveryDeadline = ctx.Deadline()
+		failErr, failCode := h.failStopErr, h.failStopCode
+		if failErr == nil && failCode == 0 && ctx.Err() == nil {
+			h.stoppedNode = true
+			h.nodeActive = false
+		}
 		h.mu.Unlock()
+		if ctx.Err() != nil {
+			return setup.Result{}, ctx.Err()
+		}
+		if failErr != nil {
+			return setup.Result{}, failErr
+		}
+		if failCode != 0 {
+			return setup.Result{Code: failCode, Stderr: []byte("stop failed\n")}, nil
+		}
 		return setup.Result{}, nil
 	}
 	h.mu.Unlock()
@@ -490,6 +524,192 @@ func TestNodeStepRollsBackAFailedUpgrade(t *testing.T) {
 			mgr.mu.Unlock()
 			if regs != 1 || unregs != 0 {
 				t.Errorf("registration not kept for rerun: register=%d unregister=%d", regs, unregs)
+			}
+		})
+	})
+
+	t.Run("failed rollback on disconnect reports unconfirmed restore", func(t *testing.T) {
+		t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
+		dir := writeClusterManifest(t, twoServerNodeOverlay)
+		const joinNodeID = "nodeapi100000000000000001"
+		synctest.Test(t, func(t *testing.T) {
+			fake := newJoinClusterFake(t, joinNodeID)
+			mgr := &nodeFakeHost{
+				joinFakeHost: &joinFakeHost{base: installedManagerBox(t, "ops@pg", "172.31.250.10"), isManager: true, fake: fake, nodeID: "nodepg0000000000000000001"},
+				serverDigest: testNodeDigest,
+			}
+			box := makeExistingNodeBox(t, fake, joinNodeID, strings.Repeat("a", 64))
+			box.failRollbackErr = errors.New("ssh disconnected")
+			withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+			withSetupServers(t, func(context.Context, string, string, string, string) ([]api.Server, error) {
+				return []api.Server{{Name: "api1", Role: "worker", State: "ready", Availability: "active", Node: "unreachable"}}, nil
+			})
+
+			code, out, errout := runSetupCtx(t.Context(), "-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
+			if code != 1 || errout != "" {
+				t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+			}
+			var report setupReport
+			if err := json.Unmarshal([]byte(out), &report); err != nil {
+				t.Fatalf("decode report: %v\n%s", err, out)
+			}
+			last := report.Steps[len(report.Steps)-1]
+			want := "the new kedgr node did not come up; restoring and restarting the previous one could not be confirmed"
+			if last.Step != "node" || last.Status != setup.StatusFailed || last.Detail != want {
+				t.Fatalf("last step = %+v, want failed node %q", last, want)
+			}
+		})
+	})
+
+	t.Run("failed rollback exit status reports unconfirmed restore", func(t *testing.T) {
+		t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
+		dir := writeClusterManifest(t, twoServerNodeOverlay)
+		const joinNodeID = "nodeapi100000000000000001"
+		synctest.Test(t, func(t *testing.T) {
+			fake := newJoinClusterFake(t, joinNodeID)
+			mgr := &nodeFakeHost{
+				joinFakeHost: &joinFakeHost{base: installedManagerBox(t, "ops@pg", "172.31.250.10"), isManager: true, fake: fake, nodeID: "nodepg0000000000000000001"},
+				serverDigest: testNodeDigest,
+			}
+			box := makeExistingNodeBox(t, fake, joinNodeID, strings.Repeat("a", 64))
+			box.failRollbackCode = 1
+			withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+			withSetupServers(t, func(context.Context, string, string, string, string) ([]api.Server, error) {
+				return []api.Server{{Name: "api1", Role: "worker", State: "ready", Availability: "active", Node: "unreachable"}}, nil
+			})
+
+			code, out, errout := runSetupCtx(t.Context(), "-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
+			if code != 1 || errout != "" {
+				t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+			}
+			var report setupReport
+			if err := json.Unmarshal([]byte(out), &report); err != nil {
+				t.Fatalf("decode report: %v\n%s", err, out)
+			}
+			last := report.Steps[len(report.Steps)-1]
+			want := "the new kedgr node did not come up; restoring and restarting the previous one could not be confirmed"
+			if last.Step != "node" || last.Status != setup.StatusFailed || last.Detail != want {
+				t.Fatalf("last step = %+v, want failed node %q", last, want)
+			}
+		})
+	})
+
+	t.Run("rollback uses bounded recovery context when run context is canceled", func(t *testing.T) {
+		t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
+		dir := writeClusterManifest(t, twoServerNodeOverlay)
+		const joinNodeID = "nodeapi100000000000000001"
+		synctest.Test(t, func(t *testing.T) {
+			fake := newJoinClusterFake(t, joinNodeID)
+			mgr := &nodeFakeHost{
+				joinFakeHost: &joinFakeHost{base: installedManagerBox(t, "ops@pg", "172.31.250.10"), isManager: true, fake: fake, nodeID: "nodepg0000000000000000001"},
+				serverDigest: testNodeDigest,
+			}
+			box := makeExistingNodeBox(t, fake, joinNodeID, strings.Repeat("a", 64))
+			withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+
+			runCtx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			withSetupServers(t, func(context.Context, string, string, string, string) ([]api.Server, error) {
+				cancel()
+				return []api.Server{{Name: "api1", Role: "worker", State: "ready", Availability: "active", Node: "unreachable"}}, nil
+			})
+
+			code, out, errout := runSetupCtx(runCtx, "-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
+			if code != 1 || errout != "" {
+				t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+			}
+			var report setupReport
+			if err := json.Unmarshal([]byte(out), &report); err != nil {
+				t.Fatalf("decode report: %v\n%s", err, out)
+			}
+			last := report.Steps[len(report.Steps)-1]
+			want := "the new kedgr node did not come up; the previous one was put back"
+			if last.Step != "node" || last.Status != setup.StatusFailed || last.Detail != want {
+				t.Fatalf("last step = %+v, want failed node %q", last, want)
+			}
+			box.mu.Lock()
+			restored, ctxErr, hasDeadline := box.restoredPrev, box.recoveryCtxErr, box.recoveryDeadline
+			box.mu.Unlock()
+			if !restored || ctxErr != nil || !hasDeadline {
+				t.Fatalf("recovery rollback: restored=%v ctxErr=%v hasDeadline=%v", restored, ctxErr, hasDeadline)
+			}
+		})
+	})
+
+	t.Run("failed first install stop failure reports unconfirmed stop", func(t *testing.T) {
+		t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
+		dir := writeClusterManifest(t, twoServerNodeOverlay)
+		const joinNodeID = "nodeapi100000000000000001"
+		synctest.Test(t, func(t *testing.T) {
+			fake := newJoinClusterFake(t, joinNodeID)
+			mgr := &nodeFakeHost{
+				joinFakeHost:   &joinFakeHost{base: installedManagerBox(t, "ops@pg", "172.31.250.10"), isManager: true, fake: fake, nodeID: "nodepg0000000000000000001"},
+				registerDigest: testNodeNewDigest,
+			}
+			box := &nodeFakeHost{
+				joinFakeHost: &joinFakeHost{base: inactiveFreshBox(t, "ops@api1", "172.31.250.11"), isManager: false, fake: fake, nodeID: joinNodeID},
+				failStopCode: 1,
+			}
+			withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+			withSetupServers(t, func(context.Context, string, string, string, string) ([]api.Server, error) {
+				return []api.Server{{Name: "api1", Role: "worker", State: "ready", Availability: "active", Node: "unreachable"}}, nil
+			})
+
+			code, out, errout := runSetupCtx(t.Context(), "-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
+			if code != 1 || errout != "" {
+				t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+			}
+			var report setupReport
+			if err := json.Unmarshal([]byte(out), &report); err != nil {
+				t.Fatalf("decode report: %v\n%s", err, out)
+			}
+			last := report.Steps[len(report.Steps)-1]
+			want := "kedgr-node did not come up; stopping it could not be confirmed"
+			if last.Step != "node" || last.Status != setup.StatusFailed || last.Detail != want {
+				t.Fatalf("last step = %+v, want failed node %q", last, want)
+			}
+		})
+	})
+
+	t.Run("first install stop uses bounded recovery context when run context is canceled", func(t *testing.T) {
+		t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
+		dir := writeClusterManifest(t, twoServerNodeOverlay)
+		const joinNodeID = "nodeapi100000000000000001"
+		synctest.Test(t, func(t *testing.T) {
+			fake := newJoinClusterFake(t, joinNodeID)
+			mgr := &nodeFakeHost{
+				joinFakeHost:   &joinFakeHost{base: installedManagerBox(t, "ops@pg", "172.31.250.10"), isManager: true, fake: fake, nodeID: "nodepg0000000000000000001"},
+				registerDigest: testNodeNewDigest,
+			}
+			box := &nodeFakeHost{
+				joinFakeHost: &joinFakeHost{base: inactiveFreshBox(t, "ops@api1", "172.31.250.11"), isManager: false, fake: fake, nodeID: joinNodeID},
+			}
+			withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+
+			runCtx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			withSetupServers(t, func(context.Context, string, string, string, string) ([]api.Server, error) {
+				cancel()
+				return []api.Server{{Name: "api1", Role: "worker", State: "ready", Availability: "active", Node: "unreachable"}}, nil
+			})
+
+			code, out, errout := runSetupCtx(runCtx, "-e", "p5", "--server", "api1", "--manifest-dir", dir, "--json")
+			if code != 1 || errout != "" {
+				t.Fatalf("exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+			}
+			var report setupReport
+			if err := json.Unmarshal([]byte(out), &report); err != nil {
+				t.Fatalf("decode report: %v\n%s", err, out)
+			}
+			last := report.Steps[len(report.Steps)-1]
+			if last.Step != "node" || last.Status != setup.StatusFailed || last.Detail != "kedgr-node did not come up" {
+				t.Fatalf("last step = %+v, want failed node 'kedgr-node did not come up'", last)
+			}
+			box.mu.Lock()
+			stopped, ctxErr, hasDeadline := box.stoppedNode, box.recoveryCtxErr, box.recoveryDeadline
+			box.mu.Unlock()
+			if !stopped || ctxErr != nil || !hasDeadline {
+				t.Fatalf("recovery stop: stopped=%v ctxErr=%v hasDeadline=%v", stopped, ctxErr, hasDeadline)
 			}
 		})
 	})
