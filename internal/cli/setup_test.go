@@ -386,6 +386,7 @@ func TestSetupResolvesTheHostFromTheEnvironmentManifest(t *testing.T) {
 		local   bool
 		problem string
 		exit    int
+		noUsage bool
 	}{
 		{name: "environment overlay", host: "ops@p5", server: "pg"},
 		{name: "base", args: []string{"--manifest-dir", baseOnly}, host: "ops@base", server: "pg"},
@@ -396,7 +397,7 @@ func TestSetupResolvesTheHostFromTheEnvironmentManifest(t *testing.T) {
 		{name: "invalid", args: []string{"-e", "invalid"}, problem: "servers.pg.ssh", exit: 1},
 		{name: "multiple without agent", args: []string{"--manifest-dir", multi}, problem: "exactly one server sets agent: true in a cluster of several servers", exit: 1},
 		{name: "cluster agent", args: []string{"--manifest-dir", cluster}, host: "ops@base", server: "pg"},
-		{name: "worker server refused", args: []string{"--manifest-dir", cluster, "--server", "db"}, problem: "setting up worker servers with kedgr setup is not available yet"},
+		{name: "worker server refused", args: []string{"--manifest-dir", cluster, "--server", "db"}, problem: "setting up worker servers with kedgr setup is not available yet", exit: 1, noUsage: true},
 		{name: "named base", args: []string{"--manifest-dir", cluster, "--server", "pg"}, host: "ops@base", server: "pg"},
 		{name: "unknown name", args: []string{"--manifest-dir", cluster, "--server", "api1"}, problem: "has no server \"api1\": use one of db, pg"},
 		{name: "no servers named", args: []string{"-e", "cleared", "--server", "pg"}, problem: "lists no servers"},
@@ -411,7 +412,7 @@ func TestSetupResolvesTheHostFromTheEnvironmentManifest(t *testing.T) {
 				if tc.exit != 0 {
 					want = tc.exit
 				}
-				if code != want || !strings.Contains(errout, tc.problem) || made[0] != nil {
+				if code != want || !strings.Contains(errout, tc.problem) || (tc.noUsage && strings.Contains(errout, "usage:")) || made[0] != nil {
 					t.Fatalf("exit %d, output %q, error %q, runner %v", code, out, errout, made)
 				}
 				return

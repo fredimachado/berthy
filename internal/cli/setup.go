@@ -407,7 +407,8 @@ func parseSetupFlags(args []string, errout io.Writer, fset *flag.FlagSet, opts *
 			return usage("%v", err)
 		}
 		if from.manifest != nil && len(from.manifest.Servers) >= 2 && !dest.Agent {
-			return usage("%s", workerSetupUnavailable)
+			printRefusal(errout, workerSetupUnavailable, !f.asJSON)
+			return setupFlags{}, setupFrom{}, 1
 		}
 		f.host, f.agentServer = dest.SSH, name
 		if dest.Address != "" {
