@@ -90,15 +90,17 @@ func (s *setupServer) Run(ctx context.Context, script string, stdin io.Reader) (
 			s.pendingRotate["worker"] = true
 		}
 		return setup.Result{}, nil
-	case strings.Contains(script, "# check pending join token rotation"):
-		role := "worker"
-		if strings.Contains(script, "join-token-rotate-manager.pending") {
-			role = "manager"
+	case strings.Contains(script, "# list pending join token rotations"):
+		var out []string
+		for _, role := range []string{"manager", "worker"} {
+			if s.pendingRotate[role] {
+				out = append(out, role)
+			}
 		}
-		if s.pendingRotate[role] {
-			return setup.Result{Stdout: []byte("pending\n")}, nil
+		if len(out) == 0 {
+			return setup.Result{Stdout: []byte("none\n")}, nil
 		}
-		return setup.Result{Stdout: []byte("none\n")}, nil
+		return setup.Result{Stdout: []byte(strings.Join(out, "\n") + "\n")}, nil
 	case strings.Contains(script, "# clear pending join token rotation"):
 		if strings.Contains(script, "join-token-rotate-manager.pending") {
 			delete(s.pendingRotate, "manager")

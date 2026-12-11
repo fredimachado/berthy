@@ -255,6 +255,8 @@ func (f *joinTransportFake) Run(_ context.Context, script string, _ io.Reader) (
 		return Result{Stdout: append(bytes.Clone(f.pubLine), '\n')}, nil
 	case strings.Contains(script, "# record pending join token rotation"):
 		return Result{}, nil
+	case strings.Contains(script, "# list pending join token rotations"):
+		return Result{Stdout: []byte("none\n")}, nil
 	case strings.Contains(script, "agent join-token-rotate"):
 		if f.failStep == "join-token-rotate" {
 			return fail()

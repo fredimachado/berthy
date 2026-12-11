@@ -770,6 +770,97 @@ func TestJoinRotationSurvivesFailedLabel(t *testing.T) {
 	}
 }
 
+func TestJoinRotationRecoversAfterManifestRoleChange(t *testing.T) {
+	const managerOverlay = `servers:
+  pg:
+    ssh: ops@pg
+    address: 172.31.250.10
+    agent: true
+  api1:
+    ssh: ops@api1
+    address: 172.31.250.11
+    manager: true
+`
+	const workerOverlay = `servers:
+  pg:
+    ssh: ops@pg
+    address: 172.31.250.10
+    agent: true
+  api1:
+    ssh: ops@api1
+    address: 172.31.250.11
+`
+	const joinNodeID = "nodeapi100000000000000001"
+	dirManager := writeClusterManifest(t, managerOverlay)
+	dirWorker := writeClusterManifest(t, workerOverlay)
+
+	fake := newJoinClusterFake(t, joinNodeID)
+	fake.failLabel = true
+	mgr := &joinFakeHost{base: installedManagerBox(t, "ops@pg", "172.31.250.10"), isManager: true, fake: fake, nodeID: "nodepg0000000000000000001"}
+	box := &joinFakeHost{base: inactiveFreshBox(t, "ops@api1", "172.31.250.11"), isManager: false, fake: fake, nodeID: joinNodeID}
+	withRecordedRunners(t, map[string]setup.Runner{"ops@pg": mgr, "ops@api1": box})
+	t.Setenv("KEDGR_SHOP_P5_TOKEN", testNodeAdminTok)
+
+	// Run 1: joins as manager and fails at label before rotation runs.
+	code, out, errout := runSetupCmd("-e", "p5", "--server", "api1", "--manifest-dir", dirManager, "--json")
+	if code != 1 || errout != "" {
+		t.Fatalf("run 1: exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+	}
+	var r1 setupReport
+	if err := json.Unmarshal([]byte(out), &r1); err != nil {
+		t.Fatalf("run 1 decode: %v\n%s", err, out)
+	}
+	if last := r1.Steps[len(r1.Steps)-1]; last.Step != "label" || last.Status != setup.StatusFailed {
+		t.Fatalf("run 1 last step = %+v, want failed label", last)
+	}
+
+	// Now the node is active in the Swarm, labeling succeeds, and the manifest changes api1 to worker.
+	box.base.probe = strings.ReplaceAll(box.base.probe, "swarm=inactive false", "swarm=active true")
+	fake.mu.Lock()
+	fake.failLabel = false
+	fake.mu.Unlock()
+
+	// Run 2 with worker manifest: must still rotate the pending manager token!
+	code, out, errout = runSetupCmd("-e", "p5", "--server", "api1", "--manifest-dir", dirWorker, "--json")
+	if code != 0 || errout != "" {
+		t.Fatalf("run 2: exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+	}
+	var r2 setupReport
+	if err := json.Unmarshal([]byte(out), &r2); err != nil {
+		t.Fatalf("run 2 decode: %v\n%s", err, out)
+	}
+	byName2 := map[string]setup.StepResult{}
+	for _, st := range r2.Steps {
+		byName2[st.Step] = st
+	}
+	if byName2["rotate"].Status != setup.StatusChanged || byName2["rotate"].Detail != "rotated the manager join token" {
+		t.Fatalf("run 2 rotate = %+v, want changed %q", byName2["rotate"], "rotated the manager join token")
+	}
+	fake.mu.Lock()
+	rots := slices.Clone(fake.rotations)
+	fake.mu.Unlock()
+	if !slices.Equal(rots, []string{"manager"}) {
+		t.Fatalf("rotations = %v, want [manager]", rots)
+	}
+
+	// Run 3: pending manager rotation was cleared.
+	code, out, errout = runSetupCmd("-e", "p5", "--server", "api1", "--manifest-dir", dirWorker, "--json")
+	if code != 0 || errout != "" {
+		t.Fatalf("run 3: exit %d, stderr %q\nstdout:\n%s", code, errout, out)
+	}
+	var r3 setupReport
+	if err := json.Unmarshal([]byte(out), &r3); err != nil {
+		t.Fatalf("run 3 decode: %v\n%s", err, out)
+	}
+	byName3 := map[string]setup.StepResult{}
+	for _, st := range r3.Steps {
+		byName3[st.Step] = st
+	}
+	if byName3["rotate"].Status != setup.StatusOK || byName3["rotate"].Detail != "no join token was used" {
+		t.Fatalf("run 3 rotate = %+v, want ok no join token was used", byName3["rotate"])
+	}
+}
+
 func TestPlacementStepRefusesIncompleteInventory(t *testing.T) {
 	const overlay = `servers:
   pg:

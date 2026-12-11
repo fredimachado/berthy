@@ -347,24 +347,44 @@ func recordPendingJoinRotation(ctx context.Context, r Runner, role string) error
 	return nil
 }
 
-func hasPendingJoinRotation(ctx context.Context, r Runner, role string) (bool, error) {
-	path := shellQuote(joinRotatePendingPath(role))
-	script := "# check pending join token rotation\nif [ -e " + path + " ]; then echo pending; else echo none; fi\n"
+func pendingJoinRotations(ctx context.Context, r Runner) ([]string, error) {
+	script := "# list pending join token rotations\n" +
+		"found=0\n" +
+		"for p in " + agentConfigDir + "/join-token-rotate-*.pending; do\n" +
+		"  [ -e \"$p\" ] || continue\n" +
+		"  base=${p##*/}\n" +
+		"  role=${base#join-token-rotate-}\n" +
+		"  role=${role%.pending}\n" +
+		"  printf '%s\\n' \"$role\"\n" +
+		"  found=1\n" +
+		"done\n" +
+		"if [ \"$found\" -eq 0 ]; then echo none; fi\n"
 	res, err := r.Run(ctx, script, nil)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if res.Code != 0 {
-		return false, errors.New("could not check pending join token rotation")
+		return nil, errors.New("could not check pending join token rotation")
 	}
-	switch strings.TrimSpace(string(res.Stdout)) {
-	case "pending":
-		return true, nil
-	case "none":
-		return false, nil
-	default:
-		return false, errors.New("could not check pending join token rotation")
+	lines := nonEmptyLines(res.Stdout)
+	if len(lines) == 0 {
+		return nil, errors.New("could not check pending join token rotation")
 	}
+	if len(lines) == 1 && strings.TrimSpace(lines[0]) == "none" {
+		return nil, nil
+	}
+	var roles []string
+	for _, line := range lines {
+		role := strings.TrimSpace(line)
+		if role != "worker" && role != "manager" {
+			return nil, errors.New("could not check pending join token rotation")
+		}
+		if !slices.Contains(roles, role) {
+			roles = append(roles, role)
+		}
+	}
+	slices.Sort(roles)
+	return roles, nil
 }
 
 func clearPendingJoinRotation(ctx context.Context, r Runner, role string) error {
@@ -506,34 +526,52 @@ func nodeLabelStep(ctx context.Context, s *Session) (string, string, error) {
 	return StatusOK, detail, nil
 }
 
-// nodeRotateStep rotates the Swarm join token on the agent's server when this run joined a node
-// or an earlier run recorded a pending rotation that has not yet been confirmed.
+// nodeRotateStep rotates every Swarm join token on the agent's server that this run used
+// or that an earlier run left with a pending rotation record, regardless of the current manifest role.
 func nodeRotateStep(ctx context.Context, s *Session) (string, string, error) {
-	role := s.joinRole()
-	pending := s.joinedSwarm
-	if !pending && s.agentR != nil {
+	var roles []string
+	if s.agentR != nil {
 		var err error
-		pending, err = hasPendingJoinRotation(ctx, s.agentR, role)
+		roles, err = pendingJoinRotations(ctx, s.agentR)
 		if err != nil {
 			return "", "", err
 		}
 	}
-	if !pending {
-		if s.DryRun && (s.freshDocker || s.dockerStopped || (s.F != nil && s.F.SwarmState != "active")) {
-			return StatusWouldChange, "would rotate the " + role + " join token", nil
+	if s.joinedSwarm {
+		role := s.joinRole()
+		if !slices.Contains(roles, role) {
+			roles = append(roles, role)
 		}
+	}
+	if s.DryRun && (s.freshDocker || s.dockerStopped || (s.F != nil && s.F.SwarmState != "active")) {
+		role := s.joinRole()
+		if !slices.Contains(roles, role) {
+			roles = append(roles, role)
+		}
+	}
+	slices.Sort(roles)
+	if len(roles) == 0 {
 		return StatusOK, "no join token was used", nil
 	}
 	if s.DryRun {
-		return StatusWouldChange, "would rotate the " + role + " join token", nil
+		return StatusWouldChange, formatRotateDetail("would rotate", roles), nil
 	}
-	script := "exec setpriv --reuid=kedgr --regid=kedgr --init-groups " + shellQuote(binPath) + " agent join-token-rotate " + role
-	res, err := s.agentR.Run(ctx, script, nil)
-	if err != nil || res.Code != 0 {
-		return "", "", preserveTransport(err, "could not rotate the join token; rotate it with docker swarm join-token --rotate")
+	for _, role := range roles {
+		script := "exec setpriv --reuid=kedgr --regid=kedgr --init-groups " + shellQuote(binPath) + " agent join-token-rotate " + role
+		res, err := s.agentR.Run(ctx, script, nil)
+		if err != nil || res.Code != 0 {
+			return "", "", preserveTransport(err, "could not rotate the join token; rotate it with docker swarm join-token --rotate")
+		}
+		if err := clearPendingJoinRotation(ctx, s.agentR, role); err != nil {
+			return "", "", err
+		}
 	}
-	if err := clearPendingJoinRotation(ctx, s.agentR, role); err != nil {
-		return "", "", err
+	return StatusChanged, formatRotateDetail("rotated", roles), nil
+}
+
+func formatRotateDetail(verb string, roles []string) string {
+	if len(roles) == 1 {
+		return verb + " the " + roles[0] + " join token"
 	}
-	return StatusChanged, "rotated the " + role + " join token", nil
+	return verb + " the " + strings.Join(roles, " and ") + " join tokens"
 }
