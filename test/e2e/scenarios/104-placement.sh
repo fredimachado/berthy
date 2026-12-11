@@ -5,7 +5,9 @@
 # api (with Kedgr creating the volume labelled through the node). Volume backups of both data apps upload to fakes3, and
 # restoring Postgres's backup lands on db with the seeded row intact. An unsatisfiable label placement, a data-moving
 # placement change, and kedgr migrate are each refused with their exact diagnostics and leave services, releases and
-# volumes unchanged.
+# volumes unchanged. Managed ingress connector placement is then exercised with fakecloudflare and fakecloudflared:
+# every_server with tier=api starts on s3 alone, grows to s2 and s3 once s2 gains tier=api, refuses kedgr scale ingress,
+# reports the global count in kedgr ps, and replaces the connector cleanly when switched to a fixed replica count.
 set -uo pipefail
 . "$(dirname "$0")/../lib.sh"
 . "$RUN/digests.env"
@@ -16,14 +18,20 @@ TWO_SERVERS_NAME="placement"
 # two-servers.sh already isolates HOME; run.sh looks for this line in every scenario that runs setup.
 export HOME="$FS_HOME"
 
-# The Postgres image is pushed into this run's registry under a project-scoped tag; only a local tag this run created is
-# removed on exit.
+# The Postgres and fakecloudflared images are pushed into this run's registry under project-scoped tags; only local tags
+# this run created are removed on exit.
 pg_repo="$REG/$PROJECT/pg"
 pg_tag="$pg_repo:v1"
 pg_tagged=
+cfd_repo="$REG/$PROJECT/cloudflared"
+cfd_tag="$cfd_repo:v1"
+cfd_tagged=
+cf_account="acct-$nonce"
+cfd_owner="$FIXTURE_ID.$nonce"
 placement_cleanup() {
   local rc=$?
   [ -z "$pg_tagged" ] || d rmi "$pg_tag" >/dev/null 2>&1 || echo "could not remove the local tag $pg_tag" >&2
+  [ -z "$cfd_tagged" ] || d rmi "$cfd_tag" >/dev/null 2>&1 || echo "could not remove the local tag $cfd_tag" >&2
   two_servers_cleanup "$rc"
 }
 trap placement_cleanup EXIT
@@ -31,10 +39,24 @@ trap placement_cleanup EXIT
 existing_pg=$(complete_listing d image ls --filter "reference=$pg_tag" --format '{{.Repository}}:{{.Tag}}') ||
   die "could not list local images for $pg_tag"
 [ -z "$existing_pg" ] || die "the local tag $pg_tag already exists"
+existing_cfd=$(complete_listing d image ls --filter "reference=$cfd_tag" --format '{{.Repository}}:{{.Tag}}') ||
+  die "could not list local images for $cfd_tag"
+[ -z "$existing_cfd" ] || die "the local tag $cfd_tag already exists"
 d image inspect postgres:17-alpine >/dev/null 2>&1 || die "source image postgres:17-alpine is missing on the daemon"
 pg_tagged=yes
 d tag postgres:17-alpine "$pg_tag" || die "could not tag $pg_tag"
 d push -q "$pg_tag" >/dev/null || die "could not push $pg_tag"
+
+mkdir -p "$private/cfd-stage/usr/local/bin" || die "cannot stage fakecloudflared"
+install -m 755 "$CFD_BIN" "$private/cfd-stage/usr/local/bin/cloudflared" || die "cannot install fakecloudflared"
+tar -C "$private/cfd-stage" -cf "$private/connector.tar" usr/local/bin/cloudflared || die "cannot tar fakecloudflared"
+cfd_tagged=yes
+d import --change 'ENTRYPOINT ["cloudflared"]' \
+  --change 'ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' \
+  --change "LABEL kedgr.e2e.ingress=$cfd_owner" "$private/connector.tar" "$cfd_tag" >/dev/null || die "cannot import $cfd_tag"
+d push -q "$cfd_tag" >/dev/null || die "could not push $cfd_tag"
+cfd_pinned=$(d image inspect "$cfd_tag" | jq -er --arg prefix "$cfd_repo@sha256:" \
+  '.[0].RepoDigests | map(select(startswith($prefix))) | select(length == 1) | .[0]') || die "cannot read digest for $cfd_tag"
 
 s1=$server_a
 s2=$server_b
@@ -99,7 +121,7 @@ printf '%s\n' \
   '    name: ${KEDGR_NETWORK}' >"$mdir/pg.yml"
 
 write_placement_manifest() {
-  local web_tier=${1:-api} cache_server=${2:-api}
+  local web_tier=${1:-api} cache_server=${2:-api} ingress_mode=${3:-}
   cat >"$mdir/kedgr.yml" <<YML
 project: $PROJECT
 servers:
@@ -120,6 +142,30 @@ destinations:
     bucket: $S3_BUCKET
     access_key_secret: S3_ACCESS_KEY
     secret_key_secret: S3_SECRET_KEY
+YML
+  if [ "$ingress_mode" = every_api ]; then
+    cat >>"$mdir/kedgr.yml" <<YML
+ingress:
+  cloudflare:
+    account_id: $cf_account
+    api_token_secret: CF_API_TOKEN
+    image: $cfd_pinned
+    placement:
+      every_server: true
+      labels:
+        tier: api
+YML
+  elif [ "$ingress_mode" = fixed_1 ]; then
+    cat >>"$mdir/kedgr.yml" <<YML
+ingress:
+  cloudflare:
+    account_id: $cf_account
+    api_token_secret: CF_API_TOKEN
+    image: $cfd_pinned
+    replicas: 1
+YML
+  fi
+  cat >>"$mdir/kedgr.yml" <<YML
 apps:
   pg:
     kind: compose
@@ -360,5 +406,130 @@ ps_after=$(ps_snapshot) || die "cannot read ps after migrate"
 svcs_after=$(complete_listing inside "$s1" docker service ls --format '{{.ID}} {{.Name}}' | sort) || die "cannot list services after migrate"
 expect_eq "replicas are unchanged after refused migrate" "$ps_before" "$ps_after"
 expect_eq "services are unchanged after refused migrate" "$svcs_before" "$svcs_after"
+
+# Step 12: start fakecloudflare on s1, point the agent at it, and apply managed ingress with every_server + tier=api.
+# Only s3 (api) has tier=api right now, so one global connector task runs on api.
+(umask 077; openssl rand -hex 32 >"$private/cf-token") || die "cannot generate fakecloudflare token"
+inside "$s1" sh -c 'cat > /usr/local/bin/fakecloudflare && chmod 755 /usr/local/bin/fakecloudflare' <"$CF_BIN" ||
+  die "cannot copy fakecloudflare to s1"
+inside "$s1" sh -ec 'umask 077; cat > /etc/kedgr/cf-token' <"$private/cf-token" ||
+  die "cannot write fakecloudflare token on s1"
+inside "$s1" systemctl reset-failed fakecloudflare-e2e >/dev/null 2>&1 </dev/null || :
+inside "$s1" systemd-run --quiet --unit fakecloudflare-e2e -p StandardError=file:/tmp/fakecloudflare.log \
+  /usr/local/bin/fakecloudflare -listen 127.0.0.1:0 -account "$cf_account" -token-file /etc/kedgr/cf-token -zones example.com </dev/null ||
+  die "cannot start fakecloudflare on s1"
+cf_serving='^fakecloudflare serving (127\.0\.0\.1:[1-9][0-9]*)$'
+cf_ready() { inside "$s1" grep -Eq "$cf_serving" /tmp/fakecloudflare.log </dev/null 2>/dev/null; }
+wait_for "fakecloudflare on s1" cf_ready || die "fakecloudflare did not start on s1"
+cf_addr=$(inside "$s1" sed -En "s/$cf_serving/\1/p" /tmp/fakecloudflare.log </dev/null) || die "cannot read fakecloudflare address"
+[ -n "$cf_addr" ] || die "fakecloudflare printed no address"
+
+inside "$s1" systemctl stop kedgr </dev/null || die "cannot stop agent to configure cloudflare_api_url"
+inside "$s1" cat /etc/kedgr/agent.json </dev/null |
+  jq --arg url "http://$cf_addr/client/v4" '.cloudflare_api_url = $url' |
+  inside "$s1" sh -ec 'umask 077; cat > /etc/kedgr/agent.json.new && chown kedgr:kedgr /etc/kedgr/agent.json.new && mv -f /etc/kedgr/agent.json.new /etc/kedgr/agent.json' ||
+  die "cannot update cloudflare_api_url on s1"
+inside "$s1" systemctl start kedgr </dev/null || die "cannot restart agent with cloudflare_api_url"
+wait_for "agent after cloudflare_api_url" curl_local -fsS -o /dev/null "http://$ip1:7710/healthz" ||
+  die "agent did not answer /healthz after cloudflare_api_url"
+cli secret set CF_API_TOKEN <"$private/cf-token" >/dev/null 2>&1 || die "cannot set CF_API_TOKEN"
+
+conn_svc="$PROJECT-$ENVN-ingress-connector"
+write_placement_manifest api api every_api
+out=$(cli ingress apply --manifest-dir "$mdir" </dev/null 2>&1); code=$?
+printf '%s\n' "$out" >"$LOG/placement-ingress-every-1.out"
+expect_code "ingress apply with every_server + tier=api succeeds" 0 "$code" "$out"
+expect_contains "ingress apply reaches succeeded state" "$out" "state: succeeded"
+[ "$code" -eq 0 ] || finish
+
+conn_spec=$(complete_listing inside "$s1" docker service inspect --format '{{json .Spec}}' "$conn_svc") ||
+  die "cannot inspect connector service $conn_svc"
+expect_eq "every_server connector uses Swarm global mode" true \
+  "$(jq -r '(.Mode.Global != null) and (.Mode.Replicated == null)' <<<"$conn_spec")"
+conn_ps_json=$(cli ps --json </dev/null) || die "ps --json failed after first ingress apply"
+printf '%s\n' "$conn_ps_json" >"$LOG/placement-ingress-ps-1.json"
+expect_eq "ps --json reports 1/1 for global connector on s3" "1/1" \
+  "$(jq -r '.[] | select(.app_key == "ingress") | .roles[0] | "\(.running)/\(.desired)"' <<<"$conn_ps_json")"
+expect_eq "single global connector task runs healthy on api (s3)" '["api"]' \
+  "$(jq -c '[.[] | select(.app_key == "ingress") | .roles[0].replicas[] | select(.state == "running" and .health == "healthy") | .server] | sort' <<<"$conn_ps_json")"
+conn_ps_text=$(cli ps </dev/null) || die "ps text failed after first ingress apply"
+expect_eq "kedgr ps shows 1/1 for ingress connector" "1/1" "$(awk '$1 == "ingress" { print $5 }' <<<"$conn_ps_text")"
+
+# Step 13: add tier=api to s2 (db) by hand, re-apply, and confirm the global connector runs on db and api (2/2).
+inside "$s1" docker node update --label-add tier=api "$node2" >/dev/null </dev/null || die "cannot add tier=api to s2"
+out=$(cli ingress apply --manifest-dir "$mdir" </dev/null 2>&1); code=$?
+printf '%s\n' "$out" >"$LOG/placement-ingress-every-2.out"
+expect_code "re-apply ingress after labelling s2 succeeds" 0 "$code" "$out"
+expect_contains "re-apply reaches succeeded state" "$out" "state: succeeded"
+
+connector_on_two_nodes() {
+  local js
+  js=$(cli ps --json </dev/null) || return 1
+  jq -e '.[] | select(.app_key == "ingress") | .roles[0] |
+    .running == 2 and .desired == 2 and
+    ([.replicas[] | select(.state == "running" and .health == "healthy") | .server] | sort == ["api", "db"])' <<<"$js" >/dev/null
+}
+wait_for "global connector running healthy on db and api" connector_on_two_nodes ||
+  die "global connector did not converge to db and api"
+conn_ps_json=$(cli ps --json </dev/null) || die "ps --json failed after labelling s2"
+printf '%s\n' "$conn_ps_json" >"$LOG/placement-ingress-ps-2.json"
+expect_eq "ps --json reports 2/2 for global connector on db and api" "2/2" \
+  "$(jq -r '.[] | select(.app_key == "ingress") | .roles[0] | "\(.running)/\(.desired)"' <<<"$conn_ps_json")"
+expect_eq "global connector tasks run healthy on api and db" '["api","db"]' \
+  "$(jq -c '[.[] | select(.app_key == "ingress") | .roles[0].replicas[] | select(.state == "running" and .health == "healthy") | .server] | sort' <<<"$conn_ps_json")"
+conn_ps_text=$(cli ps </dev/null) || die "ps text failed with two global connectors"
+expect_eq "kedgr ps shows 2/2 for global ingress connector" "2/2" "$(awk '$1 == "ingress" { print $5 }' <<<"$conn_ps_text")"
+
+# Step 14: kedgr scale ingress is refused on an every_server connector and leaves its spec version unchanged.
+conn_ver_before=$(service_version "$conn_svc")
+out=$(cli scale ingress --replicas 2 </dev/null 2>&1); code=$?
+printf '%s\n' "$out" >"$LOG/placement-scale-ingress.out"
+expect_code "kedgr scale ingress on every_server connector is refused" 1 "$code" "$out"
+expect_contains "scale ingress refusal carries exact diagnostic" "$out" \
+  "the connector runs on every matching server; change its placement instead"
+conn_ver_after=$(service_version "$conn_svc")
+expect_eq "connector service spec version is unchanged after refused scale" "$conn_ver_before" "$conn_ver_after"
+
+# Step 15: switch to a fixed replica count; dry-run reports the replacement text, apply replaces the service, and
+# the connector ends up replicated (1/1) and running.
+replace_text='connector replaced: switching between every_server and a fixed replica count restarts it, so the tunnel is briefly down'
+write_placement_manifest api api fixed_1
+out=$(cli ingress apply --dry-run --manifest-dir "$mdir" </dev/null 2>&1); code=$?
+printf '%s\n' "$out" >"$LOG/placement-ingress-replace-dryrun.out"
+expect_code "ingress apply --dry-run for mode switch succeeds" 0 "$code" "$out"
+expect_contains "mode-switch plan reports replacement downtime text" "$out" "$replace_text"
+
+conn_id_before=$(complete_listing inside "$s1" docker service inspect --format '{{.ID}}' "$conn_svc") ||
+  die "cannot inspect connector service ID before replacement"
+[ "$(wc -l <<<"$conn_id_before")" -eq 1 ] && [ -n "$conn_id_before" ] ||
+  die "expected one connector service ID before replacement, got: $conn_id_before"
+
+out=$(cli ingress apply --manifest-dir "$mdir" </dev/null 2>&1); code=$?
+printf '%s\n' "$out" >"$LOG/placement-ingress-replace.out"
+expect_code "ingress apply replacing global connector with replicated succeeds" 0 "$code" "$out"
+expect_contains "mode-switch apply reaches succeeded state" "$out" "state: succeeded"
+
+conn_id_after=$(complete_listing inside "$s1" docker service inspect --format '{{.ID}}' "$conn_svc") ||
+  die "cannot inspect connector service ID after replacement"
+[ "$(wc -l <<<"$conn_id_after")" -eq 1 ] && [ -n "$conn_id_after" ] ||
+  die "expected one connector service ID after replacement, got: $conn_id_after"
+if [ "$conn_id_after" != "$conn_id_before" ]; then
+  pass "mode switch replaced the connector service ($conn_id_before -> $conn_id_after)"
+else
+  fail "mode switch replaced the connector service" "service ID stayed $conn_id_before"
+fi
+
+conn_spec=$(complete_listing inside "$s1" docker service inspect --format '{{json .Spec}}' "$conn_svc") ||
+  die "cannot inspect connector service spec after replacement"
+expect_eq "replaced connector uses Swarm replicated mode with 1 replica" true \
+  "$(jq -r '(.Mode.Global == null) and (.Mode.Replicated.Replicas == 1)' <<<"$conn_spec")"
+conn_ps_json=$(cli ps --json </dev/null) || die "ps --json failed after replacement"
+printf '%s\n' "$conn_ps_json" >"$LOG/placement-ingress-ps-replicated.json"
+expect_eq "ps --json reports 1/1 for replicated connector" "1/1" \
+  "$(jq -r '.[] | select(.app_key == "ingress") | .roles[0] | "\(.running)/\(.desired)"' <<<"$conn_ps_json")"
+expect_eq "replicated connector runs 1 healthy replica" 1 \
+  "$(jq '[.[] | select(.app_key == "ingress") | .roles[0].replicas[] | select(.state == "running" and .health == "healthy")] | length' <<<"$conn_ps_json")"
+conn_ps_text=$(cli ps </dev/null) || die "ps text failed after replacement"
+expect_eq "kedgr ps shows 1/1 for replicated ingress connector" "1/1" "$(awk '$1 == "ingress" { print $5 }' <<<"$conn_ps_text")"
 
 finish
