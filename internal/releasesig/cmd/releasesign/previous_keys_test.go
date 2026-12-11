@@ -59,10 +59,13 @@ func TestPreviousReleaseKeys(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
+			home := t.TempDir()
+			env := append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "HOME="+home, "XDG_CONFIG_HOME="+home)
 			git := func(args ...string) {
 				t.Helper()
 				cmd := exec.Command("git", args...)
 				cmd.Dir = dir
+				cmd.Env = env
 				if out, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("git %v: %v\n%s", args, err, out)
 				}
@@ -79,9 +82,9 @@ func TestPreviousReleaseKeys(t *testing.T) {
 					}
 					git("add", ".")
 				}
-				git("-c", "user.name=Release Test", "-c", "user.email=release@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Release fixture")
+				git("-c", "user.name=Release Test", "-c", "user.email=release@example.invalid", "commit", "--allow-empty", "-m", "Release fixture")
 				if rev.tag != "" {
-					git("-c", "tag.gpgsign=false", "tag", rev.tag)
+					git("tag", rev.tag)
 				}
 			}
 			dist := filepath.Join(dir, "dist")
@@ -101,6 +104,7 @@ func TestPreviousReleaseKeys(t *testing.T) {
 			} {
 				cmd := exec.Command("bash", append([]string{script}, check.args...)...)
 				cmd.Dir = dist
+				cmd.Env = env
 				var stdout, stderr bytes.Buffer
 				cmd.Stdout, cmd.Stderr = &stdout, &stderr
 				code := 0

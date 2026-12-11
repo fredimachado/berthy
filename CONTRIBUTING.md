@@ -45,8 +45,14 @@ a release that embeds both the old and the new public key and is still signed wi
 `RELEASE_SIGNING_KEY` to the new seed only for the release after it. A CLI older than that bridging release updates to it
 first with `kedgr update --version <the bridging release>`.
 
+A leaked seed cannot be bridged, because a signature made with it proves nothing. The release that replaces it embeds
+only the new public key and is signed with the new seed. The previous release's CLIs cannot verify it, so `kedgr update`
+refuses it and operators install that release by hand, as its release notes must say. The publish step that checks the
+previous release's keys fails for that release by design. The commit that replaces the key also removes that step for
+that one release, in the same reviewed change. The next release restores it.
+
 A key pair whose seed was ever pasted into a file, a commit, an issue or a log is discarded: generate a new pair and replace
-both the secret and the embedded key. Never move a leaked or swapped seed back into the secret.
+both the secret and the embedded key using the procedure above. Never move a leaked or swapped seed back into the secret.
 
 Before every release tag: the tag points only at a reviewed commit on `main` that contains the signing workflow and the
 embedded public key. GitHub runs the workflow file of the tagged commit, so a tag on an older commit would publish through
