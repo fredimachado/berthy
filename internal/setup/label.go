@@ -120,5 +120,8 @@ func nodeCheckStep(ctx context.Context, s *Session) (string, string, error) {
 	if s.binaryErr != nil && !s.DryRun {
 		return "", "", s.binaryErr
 	}
+	if err := checkAgentProtocol(ctx, s); err != nil {
+		return "", "", err
+	}
 	return StatusOK, fmt.Sprintf("linux %s, systemd, %s assigned", arch, ip), nil
 }

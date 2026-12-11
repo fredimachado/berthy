@@ -58,7 +58,7 @@ func withMultiSetupRunners(t *testing.T, servers map[string]*setupServer) *[]str
 	isolatedUserConfig(t)
 	var allNodes []string
 	for _, k := range slices.Sorted(maps.Keys(servers)) {
-		allNodes = append(allNodes, "node-"+servers[k].target)
+		allNodes = append(allNodes, fakeNodeID(servers[k].target))
 	}
 	for _, s := range servers {
 		if len(s.nodes) == 0 {
@@ -286,7 +286,7 @@ func TestMultiServerRunOrder(t *testing.T) {
 		pg := freshServerAt(t, "ops@pg", "172.31.250.10")
 		api1 := freshServerAt(t, "ops@api1", "172.31.250.11")
 		api1.probe = strings.ReplaceAll(api1.probe, "swarm=active true", "swarm=active false")
-		pg.nodes = []string{"node-ops@pg", "node-ops@api2"} // api1's node ID is absent -> "in another Swarm"
+		pg.nodes = []string{fakeNodeID("ops@pg"), fakeNodeID("ops@api2")} // api1's node ID is absent -> "in another Swarm"
 		api2 := freshServerAt(t, "ops@api2", "172.31.250.12")
 		order := withMultiSetupRunners(t, map[string]*setupServer{
 			"ops@pg":   pg,
@@ -519,7 +519,7 @@ func TestSetupJSONLinesPerServer(t *testing.T) {
 		for _, st := range second.Steps {
 			nodeSteps = append(nodeSteps, st.Step)
 		}
-		wantNode := []string{"connect", "check", "docker", "user", "binary", "cluster", "preflight", "placement", "swarm", "label", "rotate"}
+		wantNode := []string{"connect", "check", "docker", "user", "binary", "cluster", "preflight", "placement", "swarm", "label", "rotate", "node", "verify"}
 		if !slices.Equal(nodeSteps, wantNode) {
 			t.Fatalf("non-agent steps = %v, want %v", nodeSteps, wantNode)
 		}

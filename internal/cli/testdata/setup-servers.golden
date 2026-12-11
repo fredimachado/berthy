@@ -27,6 +27,8 @@ api1
   ✓ swarm       worker in this cluster
   ✓ label       kedgr.server=api1
   ✓ rotate      no join token was used
+  ✓ node        kedgr-node is current
+  ✓ verify      the agent sees api1: ready, active, node current
 setup of todo/prod on pg, api1: done
 
 next steps:

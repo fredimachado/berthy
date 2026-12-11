@@ -44,6 +44,30 @@ func (s *Session) joinRole() string {
 	return "worker"
 }
 
+// ensureAgentProbe opens, connects and probes the second Runner to the agent's server once per Session.
+func (s *Session) ensureAgentProbe(ctx context.Context) (Runner, *Facts, error) {
+	if s.agentR != nil && s.agentFacts != nil {
+		return s.agentR, s.agentFacts, nil
+	}
+	ar, err := s.Opts.NewAgentRunner()
+	if err != nil {
+		return nil, nil, err
+	}
+	if s.Log != nil {
+		ar = Recording(ar, s.Log)
+	}
+	if _, err := Connect(ctx, ar); err != nil {
+		return nil, nil, err
+	}
+	af, err := Probe(ctx, ar, s.Opts.Network)
+	if err != nil {
+		return nil, nil, err
+	}
+	s.agentR = ar
+	s.agentFacts = af
+	return ar, af, nil
+}
+
 // nodeClusterStep verifies on the agent's server (through a second Runner) that it is a Swarm manager
 // running the agent for this project/environment, and caches that Runner and /etc/kedgr/agent.json for
 // the remaining join steps.
@@ -51,17 +75,7 @@ func nodeClusterStep(ctx context.Context, s *Session) (string, string, error) {
 	if s.Opts.NewAgentRunner == nil || s.Opts.AgentServer == "" || s.Opts.AgentAddress == "" {
 		return "", "", errors.New(agentNotSetUpError)
 	}
-	ar, err := s.Opts.NewAgentRunner()
-	if err != nil {
-		return "", "", err
-	}
-	if s.Log != nil {
-		ar = Recording(ar, s.Log)
-	}
-	if _, err := Connect(ctx, ar); err != nil {
-		return "", "", err
-	}
-	af, err := Probe(ctx, ar, s.Opts.Network)
+	ar, af, err := s.ensureAgentProbe(ctx)
 	if err != nil {
 		return "", "", err
 	}

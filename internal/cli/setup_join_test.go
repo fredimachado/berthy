@@ -370,7 +370,7 @@ func TestJoinNeverSendsTheTokenInClear(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &report); err != nil {
 		t.Fatalf("decode report: %v\n%s", err, out)
 	}
-	wantSteps := []string{"connect", "check", "docker", "user", "binary", "cluster", "preflight", "placement", "swarm", "label", "rotate"}
+	wantSteps := []string{"connect", "check", "docker", "user", "binary", "cluster", "preflight", "placement", "swarm", "label", "rotate", "node", "verify"}
 	var gotSteps []string
 	byName := map[string]setup.StepResult{}
 	for _, st := range report.Steps {

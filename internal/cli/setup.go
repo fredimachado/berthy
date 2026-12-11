@@ -54,6 +54,9 @@ var setupBuild = func() setup.Build {
 // setupDoctor asks the new agent for its doctor from this machine. Nil sends an HTTP request; tests replace it.
 var setupDoctor setup.DoctorFunc
 
+// setupServers asks the agent for GET servers from this machine. Nil sends an HTTP request; tests replace it.
+var setupServers setup.ServersFunc
+
 var errNoKeyHome = errors.New("no home folder")
 
 // KeyHome finds the home for key copies; only the executable enables it.
@@ -217,7 +220,7 @@ func runSetupWithContext(ctx context.Context, args []string, out, errout io.Writ
 			fmt.Fprintln(out, terminalSafe(target.server))
 			indent = "  "
 		}
-		report, session := runSetupTarget(ctx, f, from, target, progress, indent, words, out, errout)
+		report, session := runSetupTarget(ctx, f, from, target, agentSession, progress, indent, words, out, errout)
 		lastReport = report
 		if !target.isNode {
 			agentSession, agentReport = session, report
@@ -260,7 +263,7 @@ func runSetupWithContext(ctx context.Context, args []string, out, errout io.Writ
 	return writeSetupReport(ctx, f, from, summary, agentSession, out, errout)
 }
 
-func runSetupTarget(ctx context.Context, f setupFlags, from setupFrom, target setupTarget, progress *progressLine, indent string, words bool, out, errout io.Writer) (setupReport, *setup.Session) {
+func runSetupTarget(ctx context.Context, f setupFlags, from setupFrom, target setupTarget, agentSession *setup.Session, progress *progressLine, indent string, words bool, out, errout io.Writer) (setupReport, *setup.Session) {
 	var preflightErr error
 	var steps []setup.Step
 	opts := setup.Options{Local: target.local, Env: f.env, Project: from.project, CLIConfig: f.config}
@@ -277,6 +280,12 @@ func runSetupTarget(ctx context.Context, f setupFlags, from setupFrom, target se
 		opts.AgentAddress = target.agentAddress
 		opts.NewAgentRunner = func() (setup.Runner, error) {
 			return newSetupRunner(target.agentHost, false)
+		}
+		opts.CheckAgentProtocol = f.serverGiven
+		opts.Servers = setupServers
+		opts.Tokens = agentclient.Tokens(ctx)
+		if agentSession != nil {
+			opts.AdminToken = agentSession.AdminToken()
 		}
 		opts.DefaultListenIP = target.defaultListenIP
 		opts.Binary, opts.NoInstallDocker = f.binary, f.noInstall

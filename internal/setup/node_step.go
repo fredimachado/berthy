@@ -1,0 +1,505 @@
+package setup
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+
+	"kedgr/deploy/systemd"
+	"kedgr/internal/agentclient"
+	"kedgr/internal/api"
+	"kedgr/internal/node"
+	"kedgr/internal/nodeproto"
+	"kedgr/internal/scope"
+	"kedgr/internal/strictjson"
+)
+
+const (
+	nodeConfigPath       = "/etc/kedgr/node.json"
+	nodeUnitPath         = "/etc/systemd/system/kedgr-node.service"
+	nodeUnitName         = "kedgr-node"
+	nodeDefaultPort      = 7711
+	nodeConfirmTimeout   = 60 * time.Second
+	nodeConfirmInterval  = 1 * time.Second
+	wantNodeConfigStat   = "root:kedgr 640"
+	olderProtocolRefusal = "the agent runs an older node protocol; set up the agent's server first"
+)
+
+func nodeUnitContent() []byte {
+	return bytes.ReplaceAll(systemd.NodeUnit, []byte("\r\n"), []byte("\n"))
+}
+
+const probeNodeBoxScript = `# probe kedgr-node
+set -f
+u=` + nodeUnitPath + `
+[ -f "$u" ] && echo "node_unit_sha=$(sha256sum "$u" 2>/dev/null | cut -d' ' -f1)" || echo "node_unit_sha="
+echo "node_active=$(systemctl is-active ` + nodeUnitName + ` 2>/dev/null)"
+echo "node_enabled=$(systemctl is-enabled ` + nodeUnitName + ` 2>/dev/null)"
+c=` + nodeConfigPath + `
+if [ -f "$c" ]; then
+  echo "node_config=yes"
+  echo "node_config_stat=$(stat -c '%U:%G %a' "$c" 2>/dev/null)"
+else
+  echo "node_config="
+  echo "node_config_stat="
+fi
+`
+
+type nodeBoxState struct {
+	unitSHA    string
+	active     bool
+	enabled    bool
+	hasConfig  bool
+	configStat string
+	cfg        *node.File
+}
+
+func probeNodeBox(ctx context.Context, r Runner) (nodeBoxState, error) {
+	res, err := r.Run(ctx, probeNodeBoxScript, nil)
+	if err != nil {
+		return nodeBoxState{}, err
+	}
+	var st nodeBoxState
+	for _, line := range nonEmptyLines(res.Stdout) {
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "node_unit_sha":
+			st.unitSHA = strings.TrimSpace(v)
+		case "node_active":
+			st.active = strings.TrimSpace(v) == "active"
+		case "node_enabled":
+			st.enabled = strings.TrimSpace(v) == "enabled"
+		case "node_config":
+			st.hasConfig = strings.TrimSpace(v) == "yes"
+		case "node_config_stat":
+			st.configStat = strings.TrimSpace(v)
+		}
+	}
+	if st.hasConfig {
+		cfgRes, err := r.Run(ctx, "cat "+nodeConfigPath, nil)
+		if err != nil {
+			return nodeBoxState{}, err
+		}
+		if cfgRes.Code == 0 {
+			var parsed node.File
+			if strictjson.Unmarshal(cfgRes.Stdout, &parsed) == nil {
+				st.cfg = &parsed
+			}
+		}
+	}
+	return st, nil
+}
+
+func readServerDigest(ctx context.Context, r Runner, nodeID string) (string, error) {
+	script := "# check server digest\nexec setpriv --reuid=kedgr --regid=kedgr --clear-groups " + binPath + " agent server-digest " + shellQuote(nodeID)
+	res, err := r.Run(ctx, script, nil)
+	var transport *SSHTransportError
+	if errors.As(err, &transport) {
+		return "", err
+	}
+	if err != nil || res.Code != 0 {
+		return "", errors.New("could not read the server's registration digest on the agent's server")
+	}
+	if string(res.Stdout) == "none\n" {
+		return "", nil
+	}
+	digest, ok := digestLine(res.Stdout)
+	if !ok {
+		return "", errors.New("could not read the server's registration digest on the agent's server")
+	}
+	return digest, nil
+}
+
+// checkAgentProtocol verifies before any script mutates a joining box that the agent's server speaks a
+// node protocol at least as new as this CLI's nodeproto.Protocol. When the agent's server is not set up
+// yet, it defers to nodeClusterStep so setup reports the unset-up refusal there.
+func checkAgentProtocol(ctx context.Context, s *Session) error {
+	if !s.Opts.CheckAgentProtocol || s.Opts.NewAgentRunner == nil {
+		return nil
+	}
+	ar, af, err := s.ensureAgentProbe(ctx)
+	if err != nil {
+		return err
+	}
+	if !af.AgentConfig || !af.ServiceActive || af.SwarmState != "active" || !af.SwarmManager {
+		return nil
+	}
+	res, err := ar.Run(ctx, shellQuote(binPath)+" agent node-protocol", nil)
+	var transport *SSHTransportError
+	if errors.As(err, &transport) {
+		return err
+	}
+	if err != nil || res.Code != 0 {
+		return errors.New(olderProtocolRefusal)
+	}
+	proto, err := strconv.Atoi(strings.TrimSpace(string(res.Stdout)))
+	if err != nil || proto < nodeproto.Protocol {
+		return errors.New(olderProtocolRefusal)
+	}
+	return nil
+}
+
+func nodeActivateScript() string {
+	return "set -e\n" +
+		"prev_bin=no\n" +
+		"if [ -e " + binPath + " ]; then\n" +
+		"  mv -f " + binPath + " " + binPath + ".prev\n" +
+		"  prev_bin=yes\n" +
+		"else\n" +
+		"  rm -f " + binPath + ".prev\n" +
+		"fi\n" +
+		"mv -f " + binPath + ".new " + binPath + "\n" +
+		"echo \"prev_bin=$prev_bin\"\n"
+}
+
+func nodeRollbackScript() string {
+	return "set -e\n" +
+		"mv -f " + binPath + ".prev " + binPath + "\n" +
+		"systemctl restart " + nodeUnitName + " 2>&1\n"
+}
+
+func nodeConfigWriteScript() string {
+	return "set -e\n" +
+		"install -d -o root -g kedgr -m 0750 /etc/kedgr\n" +
+		"umask 027\n" +
+		"tmp=$(mktemp " + nodeConfigPath + ".XXXXXX)\n" +
+		"trap 'rm -f \"$tmp\"' EXIT\n" +
+		"cat > \"$tmp\"\n" +
+		"chown root:kedgr \"$tmp\"\n" +
+		"chmod 0640 \"$tmp\"\n" +
+		"mv -f \"$tmp\" " + nodeConfigPath + "\n"
+}
+
+func nodeUnitWriteScript() string {
+	return "set -e\numask 022\n" +
+		"tmp=$(mktemp " + nodeUnitPath + ".XXXXXX)\n" +
+		"trap 'rm -f \"$tmp\"' EXIT\n" +
+		"cat > \"$tmp\"\n" +
+		"chmod 0644 \"$tmp\"\n" +
+		"mv -f \"$tmp\" " + nodeUnitPath + "\n" +
+		"systemctl daemon-reload\n"
+}
+
+func buildNodeConfig(addr netip.AddrPort, digest string, existing *node.File) ([]byte, error) {
+	cfg := node.File{
+		Listen:       addr.String(),
+		DockerSocket: node.DefaultDockerSocket,
+		TokenDigest:  digest,
+	}
+	if existing != nil {
+		if existing.DockerSocket != "" {
+			cfg.DockerSocket = existing.DockerSocket
+		}
+		if len(existing.ComposeCommand) > 0 {
+			cfg.ComposeCommand = existing.ComposeCommand
+		}
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, errors.New("could not encode node.json")
+	}
+	return append(raw, '\n'), nil
+}
+
+// nodeAdminToken finds the environment's admin token for GET servers: first the token carried from the
+// agent server's run in this invocation, else from the CLI config / environment / credential store.
+func (s *Session) nodeAdminToken() (string, error) {
+	if s.Opts.AdminToken != "" {
+		return s.Opts.AdminToken, nil
+	}
+	project, env := s.Opts.Project, s.Opts.Env
+	var entry agentclient.Environment
+	store := s.Opts.Tokens
+	if path, err := agentclient.ConfigPath(s.Opts.CLIConfig); err == nil {
+		if c, err := ReadCLIConfig(path); err == nil {
+			entry = c.Projects[project].Environments[env]
+		}
+	}
+	if entry.TokenEnv == "" {
+		entry.TokenEnv = DefaultTokenEnv(project, env)
+	}
+	if !agentclient.StoreUsable(project, env, entry) {
+		store = nil
+	}
+	token, _, err := agentclient.FindToken(s.Opts.getenv, store, project, env, entry)
+	var missing *agentclient.MissingTokenError
+	if errors.As(err, &missing) {
+		return "", nil
+	}
+	return token, err
+}
+
+func (s *Session) listAgentServers(ctx context.Context, token string) ([]api.Server, error) {
+	listen := ""
+	if s.agentCfg != nil {
+		listen = s.agentCfg.Listen
+	}
+	if listen == "" && s.Opts.AgentAddress != "" {
+		listen = fmt.Sprintf("%s:%d", s.Opts.AgentAddress, DefaultListenPort)
+	}
+	base := agentURL(listen)
+	fn := s.Opts.Servers
+	if fn == nil {
+		fn = httpServers
+	}
+	rows, err := fn(ctx, base, s.Opts.Project, s.Opts.Env, token)
+	if err == nil {
+		return rows, nil
+	}
+	if !errors.Is(err, ErrUnreachable) || s.agentR == nil {
+		return nil, err
+	}
+	return s.serversOnAgent(ctx, listen, token)
+}
+
+func (s *Session) serversOnAgent(ctx context.Context, listen, token string) ([]api.Server, error) {
+	id := scope.ID{Project: s.Opts.Project, Environment: s.Opts.Env}
+	script := selectProbeScript(Staged{}) + "exec " + probeAsAgent + "\"$probe_bin\" agent setup-probe servers --listen " +
+		shellQuote(listen) + " --scope " + shellQuote(id.String())
+	res, err := s.agentR.Run(ctx, script, strings.NewReader(token+"\n"))
+	if err != nil {
+		return nil, err
+	}
+	if res.Code != 0 {
+		return nil, errors.New(failureText(Result{Stderr: []byte(redactDoctor(string(res.Stderr), token)), Code: res.Code}))
+	}
+	return parseServers(res.Stdout)
+}
+
+func findServerRow(rows []api.Server, name string) (api.Server, bool) {
+	for _, r := range rows {
+		if r.Name == name {
+			return r, true
+		}
+	}
+	return api.Server{}, false
+}
+
+func confirmNodeUp(ctx context.Context, s *Session, token string) bool {
+	deadline := time.Now().Add(nodeConfirmTimeout)
+	for {
+		if rows, err := s.listAgentServers(ctx, token); err == nil {
+			if row, ok := findServerRow(rows, s.Opts.Server); ok && (row.Node == "current" || row.Node == "behind") {
+				return true
+			}
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return false
+		}
+		wait := min(nodeConfirmInterval, remaining)
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+	}
+}
+
+func nodeStep(ctx context.Context, s *Session) (string, string, error) {
+	addr, err := netip.ParseAddr(s.nodeAdvertiseAddr())
+	if err != nil {
+		return "", "", errors.New("this server has no valid address in the manifest")
+	}
+	wantAddr := netip.AddrPortFrom(addr.Unmap(), nodeDefaultPort)
+	box, err := probeNodeBox(ctx, s.R)
+	if err != nil {
+		return "", "", err
+	}
+	nodeID := s.joinedNodeID
+	if nodeID == "" && !s.DryRun {
+		nodeID, err = readSwarmNodeID(ctx, s.R)
+		if err != nil {
+			return "", "", err
+		}
+	}
+	var regDigest string
+	if nodeID != "" {
+		regDigest, err = readServerDigest(ctx, s.agentR, nodeID)
+		if err != nil {
+			return "", "", err
+		}
+	}
+	unit := nodeUnitContent()
+	needRegister := regDigest == "" || box.cfg == nil || box.cfg.TokenDigest != regDigest || box.cfg.Listen != wantAddr.String()
+	nodeConfigChanged := needRegister || box.cfg == nil || box.cfg.Listen != wantAddr.String() || box.cfg.TokenDigest != regDigest || box.configStat != wantNodeConfigStat
+	unitChanged := box.unitSHA != sha256Hex(unit)
+	needEnable := !box.enabled || unitChanged
+	binaryChanged := s.staged.Binary
+
+	if !binaryChanged && !needRegister && !nodeConfigChanged && !unitChanged && !needEnable && box.active {
+		if s.DryRun {
+			return StatusOK, "kedgr-node is current", nil
+		}
+		token, err := s.nodeAdminToken()
+		if err != nil {
+			return "", "", err
+		}
+		if rows, err := s.listAgentServers(ctx, token); err == nil {
+			if row, ok := findServerRow(rows, s.Opts.Server); ok && row.Node == "current" {
+				return StatusOK, "kedgr-node is current", nil
+			}
+		}
+		if confirmNodeUp(ctx, s, token) {
+			return StatusOK, "kedgr-node is current", nil
+		}
+		return "", "", errors.New("kedgr-node did not come up")
+	}
+
+	if s.DryRun {
+		return nodeStepDryRun(s, binaryChanged, needRegister, nodeConfigChanged, unitChanged, needEnable, box.active)
+	}
+
+	token, err := s.nodeAdminToken()
+	if err != nil {
+		return "", "", err
+	}
+
+	// 1. Activate staged binary (kedgr -> kedgr.prev, kedgr.new -> kedgr) in one script.
+	hadPrevBinary := s.F != nil && s.F.BinSHA != ""
+	if binaryChanged {
+		res, err := s.change(ctx, "activating "+binPath, nodeActivateScript())
+		if err != nil {
+			return "", "", err
+		}
+		if strings.Contains(string(res.Stdout), "prev_bin=yes") {
+			hadPrevBinary = true
+		}
+		s.staged.Binary = false
+	}
+
+	// 2. Register on the agent's server when needed.
+	digest := regDigest
+	if needRegister {
+		digest, err = RegisterServer(ctx, s.agentR, nodeID, wantAddr)
+		if err != nil {
+			return "", "", err
+		}
+	}
+
+	// 3. Write /etc/kedgr/node.json and kedgr-node.service when changed.
+	if nodeConfigChanged {
+		cfgBytes, err := buildNodeConfig(wantAddr, digest, box.cfg)
+		if err != nil {
+			return "", "", err
+		}
+		res, err := s.R.Run(ctx, nodeConfigWriteScript(), bytes.NewReader(cfgBytes))
+		if err != nil {
+			return "", "", fmt.Errorf("writing %s: %w", nodeConfigPath, err)
+		}
+		if res.Code != 0 {
+			return "", "", fmt.Errorf("writing %s: %s", nodeConfigPath, failureText(res))
+		}
+	}
+	if unitChanged {
+		res, err := s.R.Run(ctx, nodeUnitWriteScript(), bytes.NewReader(unit))
+		if err != nil {
+			return "", "", fmt.Errorf("installing %s: %w", nodeUnitPath, err)
+		}
+		if res.Code != 0 {
+			return "", "", fmt.Errorf("installing %s: %s", nodeUnitPath, failureText(res))
+		}
+	}
+
+	// 4. Enable, then start (when not active) or restart (when binary, node.json or unit changed).
+	if needEnable {
+		if _, err := s.change(ctx, "enabling "+nodeUnitName, "systemctl enable "+nodeUnitName+" 2>&1"); err != nil {
+			return "", "", err
+		}
+	}
+	if !box.active {
+		if _, err := s.change(ctx, "starting "+nodeUnitName, "systemctl start "+nodeUnitName+" 2>&1"); err != nil {
+			return "", "", err
+		}
+	} else if binaryChanged || nodeConfigChanged || unitChanged {
+		if _, err := s.change(ctx, "restarting "+nodeUnitName, "systemctl restart "+nodeUnitName+" 2>&1"); err != nil {
+			return "", "", err
+		}
+	}
+
+	// 5. Confirm within 60 s that the agent sees this server as current or behind.
+	if !confirmNodeUp(ctx, s, token) {
+		// 6. Rollback after a binary upgrade, or stop unit on first install (keeping registration).
+		if binaryChanged && hadPrevBinary {
+			_, _ = s.R.Run(ctx, nodeRollbackScript(), nil) //nolint:errcheck // The failed confirmation already determines the step failure; rollback is best-effort.
+			return "", "", errors.New("the new kedgr node did not come up; the previous one was put back")
+		}
+		if !hadPrevBinary {
+			_, _ = s.R.Run(ctx, "systemctl stop "+nodeUnitName+" 2>&1", nil) //nolint:errcheck // The failed confirmation already determines the step failure; stopping is best-effort.
+		}
+		return "", "", errors.New("kedgr-node did not come up")
+	}
+
+	switch {
+	case needRegister:
+		return StatusChanged, "registered and started kedgr-node", nil
+	case binaryChanged:
+		return StatusChanged, "upgraded kedgr-node", nil
+	case !box.active:
+		return StatusChanged, "started kedgr-node", nil
+	default:
+		return StatusChanged, "restarted kedgr-node", nil
+	}
+}
+
+func nodeStepDryRun(s *Session, binaryChanged, needRegister, nodeConfigChanged, unitChanged, needEnable, active bool) (string, string, error) {
+	if binaryChanged {
+		s.Log.Would(nodeActivateScript())
+	}
+	if nodeConfigChanged {
+		s.Log.Would(nodeConfigWriteScript())
+	}
+	if unitChanged {
+		s.Log.Would(nodeUnitWriteScript())
+	}
+	if needEnable {
+		s.Log.Would("systemctl enable " + nodeUnitName + " 2>&1")
+	}
+	if !active {
+		s.Log.Would("systemctl start " + nodeUnitName + " 2>&1")
+	} else if binaryChanged || nodeConfigChanged || unitChanged {
+		s.Log.Would("systemctl restart " + nodeUnitName + " 2>&1")
+	}
+	switch {
+	case needRegister:
+		return StatusWouldChange, "would register and start kedgr-node", nil
+	case binaryChanged:
+		return StatusWouldChange, "would upgrade kedgr-node", nil
+	default:
+		return StatusWouldChange, "would update kedgr-node", nil
+	}
+}
+
+func nodeVerifyStep(ctx context.Context, s *Session) (string, string, error) {
+	if s.DryRun {
+		return StatusSkipped, "would check that the agent sees " + s.Opts.Server, nil
+	}
+	token, err := s.nodeAdminToken()
+	if err != nil {
+		return "", "", err
+	}
+	rows, err := s.listAgentServers(ctx, token)
+	if err != nil {
+		return "", "", errors.New(redactDoctor(err.Error(), token))
+	}
+	row, ok := findServerRow(rows, s.Opts.Server)
+	if !ok {
+		return "", "", fmt.Errorf("the agent does not see %s", s.Opts.Server)
+	}
+	if row.Node != "current" {
+		return "", "", fmt.Errorf("the agent sees %s with node %s", s.Opts.Server, redactDoctor(clean(row.Node), token))
+	}
+	detail := fmt.Sprintf("the agent sees %s: %s, %s, node %s", s.Opts.Server, clean(row.State), clean(row.Availability), clean(row.Node))
+	return StatusOK, redactDoctor(detail, token), nil
+}

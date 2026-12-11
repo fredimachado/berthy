@@ -67,7 +67,10 @@ type Options struct {
 	AgentServer  string
 	AgentAddress string
 	// NewAgentRunner opens a second Runner to the cluster's agent server for a non-agent server's join steps.
-	NewAgentRunner     func() (Runner, error)
+	NewAgentRunner func() (Runner, error)
+	// CheckAgentProtocol enforces that the agent's server speaks at least this CLI's nodeproto.Protocol before
+	// mutating a joining box (used by --server <node>).
+	CheckAgentProtocol bool
 	Protected          bool
 	NoInstallDocker    bool
 	ClusterAlertsGiven bool
@@ -95,6 +98,10 @@ type Options struct {
 	Getenv func(string) string
 	// Doctor asks the agent for its doctor from this machine. Nil means an HTTP request.
 	Doctor DoctorFunc
+	// Servers asks the agent for GET servers from this machine. Nil means an HTTP request.
+	Servers ServersFunc
+	// AdminToken carries an admin token already obtained by the agent server's run in the same invocation.
+	AdminToken string
 	// Tokens is the credential store of this machine, already bounded by the run's context. Nil means none.
 	Tokens credstore.Store
 }
@@ -191,7 +198,8 @@ type Session struct {
 	// listenFromManifest is set when resolveListen took DefaultListenIP because there was no --listen and no agent config.
 	listenFromManifest bool
 
-	agentR       Runner      // second Runner to the agent's server, opened by nodeClusterStep
+	agentR       Runner      // second Runner to the agent's server, opened by nodeCheckStep or nodeClusterStep
+	agentFacts   *Facts      // cached Probe facts of the agent's server
 	agentCfg     *agent.File // decoded /etc/kedgr/agent.json on the agent's server
 	joinedNodeID string      // this server's Swarm node ID, recorded by nodeSwarmStep
 	joinedSwarm  bool        // true when nodeSwarmStep joined the Swarm in this run
@@ -243,6 +251,8 @@ func NodeSteps() []Step {
 		{"swarm", nodeSwarmStep},
 		{"label", nodeLabelStep},
 		{"rotate", nodeRotateStep},
+		{"node", nodeStep},
+		{"verify", nodeVerifyStep},
 	}
 }
 

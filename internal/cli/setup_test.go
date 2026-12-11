@@ -28,6 +28,7 @@ import (
 	"kedgr/internal/dialtest"
 	"kedgr/internal/keywrap"
 	"kedgr/internal/manifest"
+	"kedgr/internal/nodeproto"
 	"kedgr/internal/scope"
 	"kedgr/internal/setup"
 	"kedgr/internal/setuptest"
@@ -39,17 +40,19 @@ const requestedNetwork = "__requested_network__"
 
 // setupServer is a Runner for a server that is already set up, or lacks Docker or the agent.
 type setupServer struct {
-	key          []byte
-	keyAnswer    func(context.Context, []byte) (setup.Result, error)
-	labelAnswer  func(context.Context, []byte) (setup.Result, error)
-	probe        string
-	config       string // what reading the agent's configuration returns
-	stagedConfig string // written to agent.json.new, promoted on activation
-	nodes        []string
-	scripts      []string
-	stdins       [][]byte
-	target       string
-	waits        []int // exit codes of the restart-and-wait scripts
+	key           []byte
+	keyAnswer     func(context.Context, []byte) (setup.Result, error)
+	labelAnswer   func(context.Context, []byte) (setup.Result, error)
+	probe         string
+	config        string // what reading the agent's configuration returns
+	stagedConfig  string // written to agent.json.new, promoted on activation
+	nodeConfig    string // what reading /etc/kedgr/node.json returns
+	nodeInstalled bool
+	nodes         []string
+	scripts       []string
+	stdins        [][]byte
+	target        string
+	waits         []int // exit codes of the restart-and-wait scripts
 	// probes, when set, are the probe's answers in turn: the server changes as setup changes it. The last one repeats.
 	probes     []string
 	probeReads int
@@ -112,6 +115,26 @@ func (s *setupServer) Run(ctx context.Context, script string, stdin io.Reader) (
 		return setup.Result{Stdout: []byte(out)}, nil
 	case strings.Contains(script, "agent setup-probe doctor"):
 		return setup.Result{Stdout: []byte(`{"checks":[{"name":"agent","ok":true,"critical":true,"detail":"v0.0.1-test"}]}`)}, nil
+	case strings.Contains(script, "agent setup-probe servers"):
+		return setup.Result{Stdout: []byte(`[{"name":"pg","role":"manager","agent":true,"state":"ready","availability":"active","node":"agent"},{"name":"api1","role":"worker","state":"ready","availability":"active","node":"current"},{"name":"api2","role":"worker","state":"ready","availability":"active","node":"current"}]`)}, nil
+	case strings.Contains(script, " agent node-protocol"):
+		return setup.Result{Stdout: []byte(fmt.Sprintf("%d\n", nodeproto.Protocol))}, nil
+	case strings.Contains(script, " agent server-digest "):
+		return setup.Result{Stdout: []byte("sha256:" + testNodeDigest + "\n")}, nil
+	case strings.Contains(script, " agent server-register "):
+		return setup.Result{Stdout: []byte("sha256:" + testNodeDigest + "\n")}, nil
+	case strings.HasPrefix(script, "# probe kedgr-node"):
+		if s.nodeInstalled {
+			return setup.Result{Stdout: []byte("node_unit_sha=" + nodeUnitSHA() + "\nnode_active=active\nnode_enabled=enabled\nnode_config=yes\nnode_config_stat=root:kedgr 640\n")}, nil
+		}
+		return setup.Result{Stdout: []byte("node_unit_sha=\nnode_active=inactive\nnode_enabled=disabled\nnode_config=\nnode_config_stat=\n")}, nil
+	case script == "cat /etc/kedgr/node.json":
+		if s.nodeConfig == "" {
+			return setup.Result{Code: 1, Stderr: []byte("No such file\n")}, nil
+		}
+		return setup.Result{Stdout: []byte(s.nodeConfig)}, nil
+	case strings.Contains(script, "mv -f /usr/local/bin/kedgr.new /usr/local/bin/kedgr"):
+		return setup.Result{Stdout: []byte("prev_bin=no\n")}, nil
 	case script == "cat /etc/kedgr/agent.json":
 		return setup.Result{Stdout: []byte(s.config)}, nil
 	case strings.Contains(script, "cat > /etc/kedgr/agent.json.new"):
@@ -135,11 +158,11 @@ func (s *setupServer) Run(ctx context.Context, script string, stdin io.Reader) (
 	case strings.Contains(script, " agent applied-placements "):
 		return setup.Result{Stdout: []byte("{\"apps\":[]}\n")}, nil
 	case strings.Contains(script, "docker info --format '{{.Swarm.NodeID}}'"):
-		return setup.Result{Stdout: []byte("node-" + s.target + "\n")}, nil
+		return setup.Result{Stdout: []byte(fakeNodeID(s.target) + "\n")}, nil
 	case strings.Contains(script, "docker node ls --format '{{.ID}}'"):
 		nodes := s.nodes
 		if len(nodes) == 0 {
-			nodes = []string{"node-" + s.target}
+			nodes = []string{fakeNodeID(s.target)}
 		}
 		return setup.Result{Stdout: []byte(strings.Join(nodes, "\n") + "\n")}, nil
 	case strings.Contains(script, "cat > /usr/local/bin/kedgr.new"):
@@ -220,17 +243,28 @@ func elfBinary(t *testing.T) string {
 
 func sha(b []byte) string { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]) }
 
+// fakeNodeID returns a deterministic valid 25-character Swarm node ID for a test target.
+func fakeNodeID(target string) string {
+	sum := sha256.Sum256([]byte("node:" + target))
+	return hex.EncodeToString(sum[:])[:25]
+}
+
 // withSetupBuild makes setup see a Linux amd64 CLI that is the executable at exe.
 func withSetupBuild(t *testing.T, exe string) {
 	t.Helper()
-	saved, savedDoctor, savedClock := setupBuild, setupDoctor, keyCopyNow
-	t.Cleanup(func() { setupBuild, setupDoctor, keyCopyNow = saved, savedDoctor, savedClock })
+	saved, savedDoctor, savedServers, savedClock := setupBuild, setupDoctor, setupServers, keyCopyNow
+	t.Cleanup(func() {
+		setupBuild, setupDoctor, setupServers, keyCopyNow = saved, savedDoctor, savedServers, savedClock
+	})
 	keyCopyNow = func() time.Time { return time.Date(2026, 11, 22, 15, 30, 12, 0, time.UTC) }
 	setupBuild = func() setup.Build {
 		return setup.Build{OS: "linux", Arch: "amd64", Path: exe, Version: "v0.0.1-test"}
 	}
 	setupDoctor = func(context.Context, string, string, string, string) ([]api.Check, error) {
 		return []api.Check{{Name: "agent", OK: true, Critical: true, Detail: "v0.0.1-test"}}, nil
+	}
+	setupServers = func(context.Context, string, string, string, string) ([]api.Server, error) {
+		return nil, setup.ErrUnreachable
 	}
 	t.Setenv("KEDGR_SHOP_P5_TOKEN", "")
 	t.Setenv("KEDGR_RELEASE_URL", "")
