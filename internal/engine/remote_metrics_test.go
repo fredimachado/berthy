@@ -79,3 +79,58 @@ func TestRemoteMetricsReadTheServersNode(t *testing.T) {
 		}
 	})
 }
+
+// Remote metrics include Compose containers that the node owns (carrying only com.docker.compose.project and
+// com.docker.compose.service, without kedgr.* labels) and hide foreign Compose projects that the node refuses with
+// 403 scope. A failed ownership inspect fails Containers instead of silently dropping or showing containers.
+func TestRemoteMetricsComposeVisibility(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		handler := func(nodeID string, failInspect bool) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case nodeproto.HelloPath:
+					io.WriteString(w, `{"protocol":1,"node_id":"`+nodeID+`"}`) //nolint:errcheck // The agent's decode determines the result.
+				case "/v1.44/containers/json":
+					io.WriteString(w, `[{"Id":"c9","Labels":{"kedgr.project":"demo","kedgr.environment":"lab"}},`+ //nolint:errcheck // The agent's decode determines the result.
+						`{"Id":"k2","Labels":{"com.docker.compose.project":"shop","com.docker.compose.service":"db"}},`+
+						`{"Id":"f9","Labels":{"com.docker.compose.project":"theirs","com.docker.compose.service":"db"}},`+
+						`{"Id":"u1","Labels":{"other":"x"}}]`)
+				case "/v1.44/containers/k2/json":
+					if failInspect {
+						http.Error(w, "{}", http.StatusInternalServerError)
+						return
+					}
+					io.WriteString(w, `{"Id":"k2"}`) //nolint:errcheck // The agent's decode determines the result.
+				case "/v1.44/containers/f9/json":
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusForbidden)
+					io.WriteString(w, `{"fault":"scope"}`) //nolint:errcheck // The agent's decode determines the result.
+				default:
+					http.Error(w, "{}", http.StatusInternalServerError)
+				}
+			})
+		}
+		okNode, badNode := newPipeListener(), newPipeListener()
+		serveOn(t, okNode, handler("n2", false))
+		serveOn(t, badNode, handler("n3", true))
+		hs := metricsHosts(t, map[string]*daemon{
+			"n2": newRemoteHost(Remote{NodeID: "n2", Token: nodeToken}, okNode.connect),
+			"n3": newRemoteHost(Remote{NodeID: "n3", Token: nodeToken}, badNode.connect),
+		})
+		sources := hs.RemoteMetrics()
+		refs, err := sources["n2"].Docker.Containers(t.Context())
+		if err != nil {
+			t.Fatalf("n2 Containers: %v", err)
+		}
+		var ids []string
+		for _, r := range refs {
+			ids = append(ids, r.ID)
+		}
+		if len(ids) != 2 || ids[0] != "c9" || ids[1] != "k2" {
+			t.Fatalf("n2 containers = %v, want [c9 k2] (hiding foreign f9 and u1)", ids)
+		}
+		if refs, err := sources["n3"].Docker.Containers(t.Context()); err == nil {
+			t.Fatalf("n3 Containers = %v, nil, want error on failed Compose ownership inspect", refs)
+		}
+	})
+}

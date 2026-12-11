@@ -211,11 +211,30 @@ func scopeRefusal(body io.Reader) bool {
 	return err == nil && len(b) <= maxRefusal && strictjson.Unmarshal(b, &refusal) == nil && refusal.Fault == nodeproto.FaultScope
 }
 
-// shows reports whether a reader of this client lists a container with labels. The agent's own daemon shows every
-// container. A registered server's node refuses to show one that is not Kedgr's, so its readers skip a container without
-// Kedgr's scope labels rather than ask for it and be refused.
-func (e *client) shows(labels map[string]string) bool {
-	return e.token == nil || nodeproto.Kedgrs(labels)
+// showsContainer reports whether a reader of this client lists container c. The agent's own daemon shows every container.
+// A registered server's node forwards GET /containers/json unfiltered (PublishedPorts inspects every host container), so
+// containers carrying Kedgr's scope labels are shown directly and Compose-labelled containers without them are checked
+// through the node's own ScopeContainer inspect so the node's committed-project rule stays the single source of truth.
+// A 403 scope refusal or 404 hides the container; any other inspect error fails the listing.
+func (e *client) showsContainer(ctx context.Context, c container) (bool, error) {
+	if e.token == nil || nodeproto.Kedgrs(c.Labels) {
+		return true, nil
+	}
+	if !ValidComposeProject(c.Labels["com.docker.compose.project"]) || !nodeproto.ValidID(nodeproto.ScopeContainer, c.ID) {
+		return false, nil
+	}
+	var d *inspect
+	if err := e.get(ctx, "/containers/"+url.PathEscape(c.ID)+"/json", &d); err != nil {
+		var status *StatusError
+		if errors.As(err, &status) && (status.Code == 404 || status.NotKedgrs) {
+			return false, nil
+		}
+		return false, err
+	}
+	if d == nil || d.ID != c.ID {
+		return false, &remoteError{message: errInvalidResponse.Error(), cause: errInvalidResponse}
+	}
+	return true, nil
 }
 
 func (e *StatusError) Error() string { return fmt.Sprintf("Docker API status %d", e.Code) }
@@ -584,7 +603,17 @@ func (e *daemon) ReplicaInventory(ctx context.Context) (HostReplicas, error) {
 	apps := map[string]*api.App{}
 	var projects []string
 	for _, c := range cs {
-		if !e.shows(c.Labels) {
+		if e.token != nil && !nodeproto.Kedgrs(c.Labels) {
+			p, n := c.Labels["com.docker.compose.project"], c.Labels["com.docker.compose.service"]
+			if p == "" || n == "" || c.Labels["com.docker.compose.oneoff"] == "True" || c.Labels["com.docker.compose.oneoff"] == "true" {
+				continue
+			}
+		}
+		ok, err := e.showsContainer(ctx, c)
+		if err != nil {
+			return HostReplicas{}, err
+		}
+		if !ok {
 			continue
 		}
 		if id := c.Labels["com.docker.swarm.task.id"]; id != "" {
@@ -699,7 +728,11 @@ func (e *daemon) Containers(ctx context.Context) ([]metrics.ContainerRef, error)
 	}
 	out := make([]metrics.ContainerRef, 0, len(cs))
 	for _, c := range cs {
-		if e.shows(c.Labels) {
+		ok, err := e.showsContainer(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
 			out = append(out, metrics.ContainerRef{ID: c.ID, Labels: c.Labels})
 		}
 	}

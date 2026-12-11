@@ -35,13 +35,15 @@ func appsCluster() *recordedDocker {
 	}}
 }
 
-// api2Node is the node of api2: its hello, its containers (web's T2 and shop's db), and their inspects. A path in fail
-// answers 500; c2, when set, is the answer to c2's inspect, and "404" a 404.
+// api2Node is the node of api2: its hello, its containers (web's T2, shop's db with only Compose labels, and a foreign
+// Compose container f9 the node refuses with 403 scope), and their inspects. A path in fail answers 500; c2, when set,
+// is the answer to c2's inspect, and "404" a 404.
 func api2Node(fail, c2 string) http.Handler {
 	bodies := map[string]string{
 		nodeproto.HelloPath: `{"protocol":1,"node_id":"n2"}`,
 		"/v1.44/containers/json": `[{"Id":"c2","Labels":{"kedgr.project":"demo","kedgr.environment":"lab","com.docker.swarm.task.id":"T2"}},` +
-			`{"Id":"k2","Image":"img","State":"running","Labels":{"kedgr.project":"demo","kedgr.environment":"lab","com.docker.compose.project":"shop","com.docker.compose.service":"db"}}]`,
+			`{"Id":"k2","Image":"img","State":"running","Labels":{"com.docker.compose.project":"shop","com.docker.compose.service":"db"}},` +
+			`{"Id":"f9","Image":"img","State":"running","Labels":{"com.docker.compose.project":"theirs","com.docker.compose.service":"db"}}]`,
 		"/v1.44/containers/c2/json": `{"Id":"c2","RestartCount":4,"State":{"Health":{"Status":"healthy"}}}`,
 		"/v1.44/containers/k2/json": `{"Id":"k2","State":{}}`,
 	}
@@ -49,12 +51,22 @@ func api2Node(fail, c2 string) http.Handler {
 		bodies["/v1.44/containers/c2/json"] = c2
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == fail {
+			http.Error(w, "{}", http.StatusInternalServerError)
+			return
+		}
+		if r.URL.Path == "/v1.44/containers/f9/json" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, `{"fault":"scope"}`) //nolint:errcheck // The agent's decode determines the result.
+			return
+		}
 		body, ok := bodies[r.URL.Path]
 		if body == "404" {
 			http.NotFound(w, r)
 			return
 		}
-		if !ok || r.URL.Path == fail {
+		if !ok {
 			http.Error(w, "{}", http.StatusInternalServerError)
 			return
 		}
@@ -104,6 +116,7 @@ func TestAppsSurvivesAnUnreachableServer(t *testing.T) {
 		{"api2 unreachable", false, "", "", degraded},
 		{"api2's inventory fails", true, "/v1.44/containers/json", "", degraded},
 		{"api2's inspect fails", true, "/v1.44/containers/c2/json", "", degraded},
+		{"api2's Compose ownership inspect fails", true, "/v1.44/containers/k2/json", "", degraded},
 		{"api2's inspect is null", true, "", "null", degraded},
 		{"api2's inspect names another container", true, "", `{"Id":"k2","RestartCount":4,"State":{"Health":{"Status":"healthy"}}}`, degraded},
 		{"api2 has no record of c2", true, "", "404", map[string]string{"web/T1": "agent healthy 1", "web/T2": "api2 unknown -",
