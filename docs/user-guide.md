@@ -1034,9 +1034,7 @@ services:
 
 With the example values, Docker marks a container that never becomes healthy as unhealthy after about 75 to 90 seconds, within one 120-second progress window.
 
-Each role gets a full `deploy_timeout` when it starts, including the time to record and apply the service change and inspect the result. Only a new high count of distinct healthy replica slots of the new version renews that window. Once all replicas are healthy, they must stay healthy at each observation for five seconds. The confirmation poll must begin at or after the end of the hold and finish by the last startup cutoff plus five seconds and 15 seconds of grace. If the hold resets, the role has until the last startup cutoff to regain coverage.
-
-For an update, confirmation starts a separate `drain_timeout` plus 15 seconds for Swarm to finish the update, old tasks to drain, and Kedgr to record the role as verified. Kedgr records a newly created role as verified by its confirmation deadline. After verification, the next role starts with a full window. After the last role, the final service, health, and drain checks and the record of the switch share a fresh `deploy_timeout` plus 15 seconds.
+> **Good to know.** [What an image deploy does](#what-an-image-deploy-does) shows how a rollout spends these windows: the five-second hold once every replica is healthy, and the separate drain window. The spec's [Timing settings](spec-v1.md#timing-settings) has the exact deadlines.
 
 #### Hooks and migrations
 
@@ -1630,7 +1628,9 @@ kedgr deploy api -e prod --version 1.4.2 --dry-run
 kedgr deploy api -e prod --version 1.4.2
 ```
 
-`versions` prints one tag per line. Add `--json` for one document with `repository` and `tags`. A denied lookup asks for a human admin token. The CLI never falls back to local Docker credentials. For a private registry the agent also needs the named password secret bound with `--registry` to that image host. Listing and resolution share one registry trust policy. They talk to the registry over HTTPS, or loopback HTTP, with no redirects. A Bearer realm must match that exact origin, except Docker Hub's documented `https://auth.docker.io/token` for the standard Hub hostnames. Resolution uses a manifest HEAD, accepts the usual OCI and Docker manifest and index types, and needs one canonical `sha256:` digest. That scoped lookup does not hand credentials to Docker. Ordinary pulls stay on the deploy path.
+`versions` prints one tag per line. Add `--json` for one document with `repository` and `tags`. A denied lookup asks for a human admin token. The CLI never falls back to local Docker credentials. For a private registry the agent also needs the named password secret bound with `--registry` to that image host.
+
+> **Good to know.** Listing and resolution talk to the registry over HTTPS, or loopback HTTP, with no redirects. They accept a token service (Bearer realm) only on that exact origin, except Docker Hub's own. The lookup does not hand credentials to Docker, and ordinary pulls stay on the deploy path. The spec's [Registries](spec-v1.md#registries) has the exact rules.
 
 `--dry-run` and `--dry-run --json` return the pinned preview and admit nothing. The preview may already have called the agent for a plan. `--json` alone, a redirected preview or piped consent cannot authorize admission. After you confirm, moving the tag leaves the plan, the admitted request, Swarm and the applied release on the digest you saw.
 
@@ -1749,7 +1749,7 @@ The release is recorded as not clean, and `history` shows it next to the commit:
 
 #### All the apps in one command
 
-Deploying app by app shows what each deploy does. Once the project is set up, one command deploys every app of the manifest, in the order `depends_on` gives: an app after the apps it depends on, and among the apps that are ready, the first by name. Here that is `postgres`, `redis`, then `api`. The todo manifest has one image app, so a plain `--version` names its version. Checkout identity is captured first. That capture compares the frozen identity, not a later working-tree status. A revision or worktree change during the capture is refused before resolution or mutation. Compose files are frozen with it. Only protected mutable tags are resolved. For an interactive protected selection, including `--dry-run`, every plan is fetched and checked before admission, then one default-no confirmation covers the batch. A plain or digest batch still submits in dependency order after local and kept-version preflight.
+Deploying app by app shows what each deploy does. Once the project is set up, one command deploys every app of the manifest, in the order `depends_on` gives: an app after the apps it depends on, and among the apps that are ready, the first by name. Here that is `postgres`, `redis`, then `api`. The todo manifest has one image app, so a plain `--version` names its version.
 
 ```bash
 kedgr deploy -e prod --version 1.4.2 --dry-run
@@ -1772,7 +1772,7 @@ redis  succeeded
 api  succeeded
 ```
 
-- **Everything is prepared first.** The CLI captures checkout identity, freezes the manifest and Compose bytes, and refuses a switched checkout before any registry lookup. That capture compares the frozen identity, not a later working-tree status. Protected mutable tags are resolved next. An interactive protected selection, including `--dry-run`, fetches and checks every plan before admission. A plain or digest batch submits in dependency order after local and kept-version preflight. A missing Compose file or a bad version for the last app leaves the first apps undeployed.
+- **Everything is prepared first.** The CLI captures checkout identity, freezes the manifest and Compose bytes, and refuses a switched checkout before any registry lookup. Only protected mutable tags are resolved, and they come next. An interactive protected selection, including `--dry-run`, fetches and checks every plan before admission. `--dry-run` stops there; a live batch then asks once for the whole batch, and the default answer is no. A missing Compose file or a bad version for the last app leaves the first apps undeployed.
 - **It stops at the first failure.** The command exits with that app's code, prints `deploy stopped at <app>; not run: <the apps after it>` and runs nothing more. With `--dry-run` it plans every app, goes on past a plan that fails, and exits `1` if any failed.
 - **Versions.** A plain `--version` is for a manifest with exactly one image app. With several, name each one: `--version api=sha256:...`, once for each app. A plain version together with `app=version`, an `app=` that names an unknown app or a Compose app, and a repeated app are refused with exit `2` before anything is sent.
 - **An image app given no version keeps the one it runs now.** Kedgr deploys the digest of its last release, and the tag it was deployed with, and applies the new manifest, migrations and hooks as in any deploy. This is how a change to the manifest alone reaches every app. An app that was never deployed has no version to keep: the command refuses it with `image app api is not deployed yet: give --version api=REF` and exit `2`, before anything is deployed. A first deploy names a version for every image app. The command reads each version before it deploys anything. On a plain or digest-only batch it sends that reading along as a keep, so a digest that changed since it was read is refused with `app api changed since its version was read: it runs sha256:… now, not sha256:…; deploy it again`, and that app is not deployed. On an interactive protected batch that also names a tag, a kept image is pinned to the release id, digest and tag already read. A change of that release id, including only the tag while the digest stays the same, conflicts at that app's preview or admission. Earlier apps in the batch may already have run.
@@ -3059,7 +3059,7 @@ Recovery starts from the backup's capture time. Anything written after the last 
 
 #### Back up the agent's state
 
-The agent's SQLite file holds its releases, history, audit log, checks and **secrets**. The agent can upload a copy of it daily. That upload is a SQLite snapshot that contains sealed secret values, with a separate metadata sidecar. Secret values stay sealed, and the key file is not uploaded, but SQLite metadata such as operation actors and secret names can still be read without the key. Remote setup's `cli_key` reads the configured key under the existing reader rules. Add this to the prod overlay:
+The agent's SQLite file holds its releases, history, audit log, checks and **secrets**. The agent can upload a copy of it daily. That upload is a SQLite snapshot that contains sealed secret values, with a separate metadata sidecar. Secret values stay sealed, and the key file is not uploaded, but SQLite metadata such as operation actors and secret names can still be read without the key. `kedgr state-restore` needs the key copy whose ID matches the `key_id` in the snapshot's sidecar; after a key rotation that can be an older copy (see [Save three things](#save-three-things)). Add this to the prod overlay:
 
 ```yaml
 state_backup:
