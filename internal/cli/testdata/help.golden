@@ -1,6 +1,7 @@
 usage: kedgr <command> [arguments]
   help           List commands and their summaries
   version        Print the CLI version and platform
+  update         Replace this CLI with the latest release
   docs           Print the manifest reference
   skill          Print or install the Kedgr skill
   mcp            Run the MCP server on standard input and output

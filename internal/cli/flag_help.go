@@ -2,6 +2,8 @@ package cli
 
 // Command-specific descriptions use the help key followed by the flag name.
 var flagHelp = map[string]string{
+	"update --check":      "Report whether a newer release exists and change nothing",
+	"update --version":    "Install this release instead of the latest",
 	"-e":                  "Select the environment (defaults to KEDGR_ENV)",
 	"-h, --help":          "Show this help",
 	"--adopt":             "Take over an existing service or Compose project (admin)",

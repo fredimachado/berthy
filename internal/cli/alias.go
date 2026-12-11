@@ -23,7 +23,7 @@ var deploymentCommands = []string{"config", "versions", "promote", "deploy", "ap
 var readCommandNames = []string{"ps", "describe", "stats", "logs", "df", "doctor", "checks", "jobs", "server", "agent-info"}
 
 // localCommands are the public built-ins that never call the agent through a manifest alias: they serve, set up or print locally.
-var localCommands = []string{"help", "version", "docs", "skill", "mcp", "ui", "setup", "migrate", "context", "state-restore", "agent", "node"}
+var localCommands = []string{"help", "version", "update", "docs", "skill", "mcp", "ui", "setup", "migrate", "context", "state-restore", "agent", "node"}
 
 // helperCommands are internal entry points. They stay in builtinCommands so aliases cannot take their names, but bare usage omits them.
 var helperCommands = []string{"probe-helper", "volume-archive", "volume-extract"}
@@ -36,6 +36,7 @@ var publicCommands = slices.Concat(localCommands, agentCommands)
 
 var commandSummaries = map[string]string{
 	"help":          "List commands and their summaries",
+	"update":        "Replace this CLI with the latest release",
 	"version":       "Print the CLI version and platform",
 	"docs":          "Print the manifest reference",
 	"skill":         "Print or install the Kedgr skill",
