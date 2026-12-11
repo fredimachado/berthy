@@ -366,6 +366,15 @@ func runServerMutation(args []string, out, errout io.Writer) (code int) {
 			return finish("", fmt.Sprintf("removed %s from Swarm, but could not read its node ID to unregister it from the agent; check kedgr.service and server list on the agent's server", name), 1)
 		}
 		if err := setup.UnregisterServer(ctx, runner, nodeID); err != nil {
+			var ue *setup.UnregisterError
+			if errors.As(err, &ue) {
+				switch ue.Outcome {
+				case setup.UnregisterRestartFailed:
+					return finish("", fmt.Sprintf("removed %s from Swarm and unregistered it from the agent, but kedgr.service did not come up. Check and restart kedgr.service on the agent's server", name), 1)
+				case setup.UnregisterUnconfirmed:
+					return finish("", fmt.Sprintf("removed %s from Swarm, but could not confirm whether it was unregistered from the agent or whether kedgr.service came up. Check kedgr.service and the cluster state on the agent's server before cleaning up any stale registration", name), 1)
+				}
+			}
 			return finish("", fmt.Sprintf("removed %s from Swarm, but could not unregister it from the agent: %s. Check kedgr.service on the agent's server and remove the stale registration from the cluster state", name, err.Error()), 1)
 		}
 		return finish("removed "+name, "", 0)

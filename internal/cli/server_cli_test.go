@@ -330,6 +330,64 @@ func TestServerRemovePartialOutcome(t *testing.T) {
 		}
 	})
 
+	t.Run("exit 23 unregistered but kedgr.service did not come up", func(t *testing.T) {
+		saved := newSetupRunner
+		t.Cleanup(func() { newSetupRunner = saved })
+		r := &fakeServerCLIRunner{
+			target:    "ops@s1",
+			opResult:  setup.Result{Stdout: []byte("removed api2 node " + opAPI2NodeID + "\n")},
+			unregCode: 23,
+		}
+		newSetupRunner = func(host string, local bool) (setup.Runner, error) { return r, nil }
+
+		var out, errs bytes.Buffer
+		code := Run([]string{"server", "remove", "api2", "-e", "prod", "--manifest-dir", mdir}, &out, &errs)
+		want := "removed api2 from Swarm and unregistered it from the agent, but kedgr.service did not come up. Check and restart kedgr.service on the agent's server"
+		if code != 1 || out.Len() != 0 || !strings.Contains(errs.String(), want) {
+			t.Fatalf("exit 23 remove: code=%d out=%q err=%q, want %q", code, out.String(), errs.String(), want)
+		}
+		for _, forbidden := range []string{"could not unregister", "stale registration", "sudo ", "systemctl ", "server-unregister", opAPI2NodeID} {
+			if strings.Contains(errs.String(), forbidden) {
+				t.Errorf("exit 23 stderr contains forbidden text %q: %q", forbidden, errs.String())
+			}
+		}
+	})
+
+	t.Run("unconfirmed unregister directs verification before cleanup", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			code int
+			err  error
+		}{
+			{"transport drop", 0, errors.New("ssh dropped")},
+			{"unknown exit", 1, nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				saved := newSetupRunner
+				t.Cleanup(func() { newSetupRunner = saved })
+				r := &fakeServerCLIRunner{
+					target:    "ops@s1",
+					opResult:  setup.Result{Stdout: []byte("removed api2 node " + opAPI2NodeID + "\n")},
+					unregCode: tc.code,
+					unregErr:  tc.err,
+				}
+				newSetupRunner = func(host string, local bool) (setup.Runner, error) { return r, nil }
+
+				var out, errs bytes.Buffer
+				code := Run([]string{"server", "remove", "api2", "-e", "prod", "--manifest-dir", mdir}, &out, &errs)
+				want := "removed api2 from Swarm, but could not confirm whether it was unregistered from the agent or whether kedgr.service came up. Check kedgr.service and the cluster state on the agent's server before cleaning up any stale registration"
+				if code != 1 || out.Len() != 0 || !strings.Contains(errs.String(), want) {
+					t.Fatalf("unconfirmed remove: code=%d out=%q err=%q, want %q", code, out.String(), errs.String(), want)
+				}
+				for _, forbidden := range []string{"could not unregister", "sudo ", "systemctl ", "server-unregister", opAPI2NodeID} {
+					if strings.Contains(errs.String(), forbidden) {
+						t.Errorf("unconfirmed stderr contains forbidden text %q: %q", forbidden, errs.String())
+					}
+				}
+			})
+		}
+	})
+
 	t.Run("node deleted but malformed node ID refuses unregister", func(t *testing.T) {
 		saved := newSetupRunner
 		t.Cleanup(func() { newSetupRunner = saved })
