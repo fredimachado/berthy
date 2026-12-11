@@ -153,6 +153,9 @@ func runIn(args []string, out, errout io.Writer, dir string, intent *aliasIntent
 		// Local: it serves this server's Docker to the control agent from node.json.
 		return runNode(args, out, errout)
 	}
+	if cmd == "agent" && len(args) > 0 && swarmJoinUsage[args[0]] != "" {
+		return runSwarmJoinCommand(args[0], args[1:], os.Stdin, out, errout)
+	}
 	if cmd == "agent" && len(args) > 0 && args[0] == "key-wrap" {
 		return runKeyWrap(args[1:], os.Stdin, out, errout)
 	}

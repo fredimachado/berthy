@@ -5,85 +5,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"kedgr/internal/keywrap"
 	"kedgr/internal/setup"
+	"kedgr/internal/swarmjoin/swarmjointest"
 )
 
-type pipeListener struct {
-	conns chan net.Conn
-	done  chan struct{}
-	once  sync.Once
-}
-
-func (l *pipeListener) Accept() (net.Conn, error) {
-	select {
-	case c := <-l.conns:
-		return c, nil
-	case <-l.done:
-		return nil, net.ErrClosed
-	}
-}
-
-func (l *pipeListener) Close() error {
-	l.once.Do(func() { close(l.done) })
-	return nil
-}
-
-func (l *pipeListener) Addr() net.Addr { return &net.UnixAddr{Name: "pipe", Net: "pipe"} }
-
-func (l *pipeListener) dial(ctx context.Context) (net.Conn, error) {
-	a, b := net.Pipe()
-	select {
-	case l.conns <- b:
-		return a, nil
-	case <-l.done:
-	case <-ctx.Done():
-	}
-	// No server accepted the pair on these paths.
-	_ = a.Close()
-	_ = b.Close()
-	return nil, errors.New("pipe dial canceled")
-}
-
-type dockerCall struct {
-	method, path string
-	body         []byte
-}
+type dockerCall = swarmjointest.Call
 
 func fakeDocker(t *testing.T, calls chan<- dockerCall) *Client {
 	t.Helper()
-	l := &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})}
-	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, "read failed", http.StatusBadRequest)
-			return
-		}
-		calls <- dockerCall{r.Method, r.URL.RequestURI(), body}
-		if r.Method == "GET" && r.URL.Path == "/swarm" {
-			_, _ = io.WriteString(w, `{"Version":{"Index":7},"Spec":{"Name":"kept"},"JoinTokens":{"Worker":"SWMTKN-1-test-worker","Manager":"SWMTKN-1-test-manager"}}`)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	if err := s.Listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	s.Listener = l
-	s.Start()
-	t.Cleanup(s.Close)
-	return New(l.dial)
+	return New(swarmjointest.Docker(t, calls))
 }
 
 func mustKey(t *testing.T, path string) []byte {
@@ -127,7 +65,7 @@ func TestSwarmJoinCommitsOnlyACompleteValue(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if call := takeCall(t, calls); call.method != "GET" || call.path != "/swarm" {
+			if call := takeCall(t, calls); call.Method != "GET" || call.Path != "/swarm" {
 				t.Fatal("join-token did not read the manager")
 			}
 			wire := append(bytes.TrimSuffix(wrapped, []byte("\n")), []byte(ending+setup.ClusterSecretEnd)...)
@@ -140,10 +78,10 @@ func TestSwarmJoinCommitsOnlyACompleteValue(t *testing.T) {
 				ListenAddr, AdvertiseAddr, DataPathAddr, JoinToken string
 				RemoteAddrs                                        []string
 			}
-			if err := json.Unmarshal(call.body, &body); err != nil {
+			if err := json.Unmarshal(call.Body, &body); err != nil {
 				t.Fatal(err)
 			}
-			if call.method != "POST" || call.path != "/swarm/join" || body.JoinToken != "SWMTKN-1-test-worker" || body.ListenAddr != "10.0.0.2" || body.AdvertiseAddr != "10.0.0.2" || body.DataPathAddr != "10.0.0.2" || len(body.RemoteAddrs) != 1 || body.RemoteAddrs[0] != "10.0.0.1:2377" {
+			if call.Method != "POST" || call.Path != "/swarm/join" || body.JoinToken != "SWMTKN-1-test-worker" || body.ListenAddr != "10.0.0.2" || body.AdvertiseAddr != "10.0.0.2" || body.DataPathAddr != "10.0.0.2" || len(body.RemoteAddrs) != 1 || body.RemoteAddrs[0] != "10.0.0.1:2377" {
 				t.Fatal("join request did not preserve the addresses and token")
 			}
 		})
@@ -228,7 +166,7 @@ func TestJoinKeyLivesOneRun(t *testing.T) {
 		t.Fatal("consumed join key was reused")
 	}
 	takeCall(t, calls)
-	if call := takeCall(t, calls); !bytes.Contains(call.body, []byte(`"JoinToken":"SWMTKN-1-test-manager"`)) {
+	if call := takeCall(t, calls); !bytes.Contains(call.Body, []byte(`"JoinToken":"SWMTKN-1-test-manager"`)) {
 		t.Fatal("manager join did not use the manager token")
 	}
 }
@@ -246,14 +184,14 @@ func TestSwarmMaintenance(t *testing.T) {
 		if role == "manager" {
 			flag = "rotateManagerToken"
 		}
-		if call.method != "POST" || call.path != "/swarm/update?version=7&"+flag+"=true" || string(call.body) != `{"Name":"kept"}` {
+		if call.Method != "POST" || call.Path != "/swarm/update?version=7&"+flag+"=true" || string(call.Body) != `{"Name":"kept"}` {
 			t.Fatal("rotation did not preserve the Swarm spec and version")
 		}
 	}
 	if err := c.Leave(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if call := takeCall(t, calls); call.method != "POST" || call.path != "/swarm/leave" {
+	if call := takeCall(t, calls); call.Method != "POST" || call.Path != "/swarm/leave" {
 		t.Fatal("leave used force or the wrong endpoint")
 	}
 	if err := c.Rotate(t.Context(), "bogus"); err == nil || len(calls) != 0 {
