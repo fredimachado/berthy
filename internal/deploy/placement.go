@@ -226,6 +226,16 @@ func (c *Controller) checkPlacementIn(ctx context.Context, pc placementView, m m
 				roles = append(roles, role)
 			}
 			sort.Strings(roles)
+			dataServers := map[string]bool{}
+			for _, role := range roles {
+				if len(m.RoleVolumes(app, role)) > 0 {
+					if s, pinned := m.RoleWhere(app, role).(manifest.OnServer); pinned {
+						dataServers[s.Server] = true
+					} else {
+						dataServers[pc.agent] = true
+					}
+				}
+			}
 			for _, role := range roles {
 				if !placementName.MatchString(role) {
 					return errPlacementCheck
@@ -234,7 +244,7 @@ func (c *Controller) checkPlacementIn(ctx context.Context, pc placementView, m m
 					return err
 				}
 				for _, v := range m.RoleVolumes(app, role) {
-					if err := pc.volumeStays(ctx, app, m.VolumeName(c.Environment, v), m.RoleWhere(app, role)); err != nil {
+					if err := c.volumeStays(ctx, pc, app, m.VolumeName(c.Environment, v), m.RoleWhere(app, role), dataServers); err != nil {
 						return err
 					}
 				}
@@ -348,7 +358,7 @@ func (c *Controller) dataStays(ctx context.Context, m manifest.Manifest, app str
 			return err
 		}
 		for _, v := range volumes {
-			if err := pc.volumeStays(ctx, app, m.VolumeName(c.Environment, v), where); err != nil {
+			if err := c.volumeStays(ctx, pc, app, m.VolumeName(c.Environment, v), where, nil); err != nil {
 				return err
 			}
 		}
@@ -411,12 +421,42 @@ func refuseMove(app, from, to string) error {
 	return Refusal("app " + app + " keeps its data on server " + from + "; moving it to " + to + " is not supported. Back up its volumes, remove the app with its volumes, then deploy it on " + to + " and restore")
 }
 
+// retainedDataStays refuses placing app's data away from any server recorded in retained_data, whether or not that
+// server is still a Swarm member. allowedServers holds the servers covered by other volume-bearing roles of the same
+// image app in the proposed manifest.
+func (c *Controller) retainedDataStays(ctx context.Context, pc placementView, app string, where manifest.Where, allowedServers map[string]bool) error {
+	if c.Store == nil {
+		return nil
+	}
+	retained, err := c.Store.RetainedData(ctx, app)
+	if err != nil {
+		return placementFailure{err}
+	}
+	if len(retained) == 0 {
+		return nil
+	}
+	to := pc.agent
+	if s, pinned := where.(manifest.OnServer); pinned {
+		to = s.Server
+	}
+	for _, r := range retained {
+		if r.Server != to && !allowedServers[r.Server] {
+			return refuseMove(app, r.Server, to)
+		}
+	}
+	return nil
+}
+
 // volumeStays refuses a role whose volume, by its Docker name, is on another server than the one its placement names, in
-// a cluster of several nodes. Every server is asked, because absence needs a complete answer: a listed node with no server
+// a cluster of several nodes, or whose app has retained_data recorded on another server (even if that server has left
+// the cluster). Every server is asked, because absence needs a complete answer: a listed node with no server
 // name fails the check, and a server that cannot answer refuses with its ServerError text. A server's node refuses an unlabelled volume with its scope fault. On the proposed
 // server that volume is never mounted; on another one it may be this role's data from before placement, so the deploy is
 // refused and the volume is never treated as absent.
-func (pc placementView) volumeStays(ctx context.Context, app, name string, where manifest.Where) error {
+func (c *Controller) volumeStays(ctx context.Context, pc placementView, app, name string, where manifest.Where, allowedServers map[string]bool) error {
+	if err := c.retainedDataStays(ctx, pc, app, where, allowedServers); err != nil {
+		return err
+	}
 	to, pinned := where.(manifest.OnServer)
 	if !pinned || len(pc.nodes) < 2 {
 		return nil
@@ -492,6 +532,9 @@ func (c *Controller) composeDataStays(ctx context.Context, pc placementView, m m
 			return refuseMove(app, from, to)
 		}
 		return nil
+	}
+	if err := c.retainedDataStays(ctx, pc, app, where, nil); err != nil {
+		return err
 	}
 	if len(pc.nodes) < 2 {
 		return nil
