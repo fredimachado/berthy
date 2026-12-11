@@ -185,7 +185,7 @@ func runAgentReach(target string, errout io.Writer) (code int) {
 		fmt.Fprintln(errout, "reach: not reachable")
 		return 1
 	}
-	_ = conn.Close()
+	_ = conn.Close() //nolint:errcheck // The completed TCP dial determines reachability; close releases the socket.
 	return 0
 }
 
