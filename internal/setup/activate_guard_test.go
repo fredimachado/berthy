@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -217,5 +218,12 @@ func TestGuardMessageOnUnresolvedActivation(t *testing.T) {
 		if err == nil || strings.Contains(err.Error(), "62 seconds") {
 			t.Fatalf("completed rollback: %v", err)
 		}
+	}
+}
+
+func TestAgentMarkers(t *testing.T) {
+	want := []string{"/etc/systemd/system/kedgr.service", "/etc/kedgr", "/var/lib/kedgr"}
+	if got := AgentMarkers(); !slices.Equal(got, want) {
+		t.Fatalf("AgentMarkers() = %v, want %v", got, want)
 	}
 }
