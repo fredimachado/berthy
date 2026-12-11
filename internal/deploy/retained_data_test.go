@@ -2,6 +2,10 @@ package deploy
 
 import (
 	"context"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -20,6 +24,7 @@ type retainedHost struct {
 	downs          []engine.ComposeRun
 	keepVolsOnDown bool
 	postDownVolErr error
+	postDownVolFn  func(ctx context.Context, project string) ([]string, error)
 	downRan        bool
 }
 
@@ -45,7 +50,11 @@ func (h *retainedHost) ProjectVolumes(ctx context.Context, project string) ([]st
 	h.mu.Lock()
 	downRan := h.downRan
 	err := h.postDownVolErr
+	fn := h.postDownVolFn
 	h.mu.Unlock()
+	if downRan && fn != nil {
+		return fn(ctx, project)
+	}
 	if downRan && err != nil {
 		return nil, err
 	}
@@ -608,4 +617,87 @@ func TestRetainedData521RenamedAppReusingVolumeKeyRefused(t *testing.T) {
 	if got, err := c.Store.RetainedData(ctx, ""); err != nil || len(got) != 0 {
 		t.Fatalf("RetainedData after renamed deploy on b = %+v, err=%v, want empty", got, err)
 	}
+}
+
+func TestComposeRemoveRefusesEmptyObjectVolumeInventory(t *testing.T) {
+	// Exercise {} through the real engine ProjectVolumes reader on both removal paths (without --volumes and --volumes).
+	newEmptyObjEngineHost := func(t *testing.T) engine.Host {
+		t.Helper()
+		dir, err := os.MkdirTemp("", "kedgr-k4-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sock := filepath.Join(dir, "docker.sock")
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			t.Fatal(err)
+		}
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		})}
+		done := make(chan struct{})
+		go func() { defer close(done); _ = srv.Serve(ln) }()
+		t.Cleanup(func() { _ = srv.Close(); <-done; _ = os.RemoveAll(dir) })
+		hosts := engine.New(sock, "a", nil).Hosts()
+		h, err := hosts.Host(context.Background(), "a")
+		if err != nil {
+			t.Fatalf("Host(a): %v", err)
+		}
+		return h
+	}
+
+	t.Run("remove without --volumes fails closed on {}", func(t *testing.T) {
+		ctx := context.Background()
+		c, _, hs := newRetainedCluster(t)
+		hs.projectVolumes = map[string]map[string][]string{"b": {"shop-test-db": {"shop-test-db_data"}}}
+		realHost := newEmptyObjEngineHost(t)
+		h, err := hs.Host(ctx, "b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rh := h.(*retainedHost)
+		rh.postDownVolFn = func(ctx context.Context, project string) ([]string, error) {
+			return realHost.ProjectVolumes(ctx, project)
+		}
+		seedComposeRelease(t, c.Store, placedCompose(onServer("b")))
+
+		op := runRemoveReq(t, c, "k4-rm-keep", "db", false)
+		if op.State != "failed" {
+			t.Fatalf("remove without --volumes on {} volume inventory: state=%s err=%q, want failed", op.State, op.Err)
+		}
+		if _, err := c.Store.Applied(ctx, "db"); err != nil {
+			t.Fatalf("app should remain applied after {} inventory failure: %v", err)
+		}
+	})
+
+	t.Run("remove --volumes fails closed on {} and preserves retained_data", func(t *testing.T) {
+		ctx := context.Background()
+		c, _, hs := newRetainedCluster(t)
+		hs.projectVolumes = map[string]map[string][]string{"b": {"shop-test-db": {"shop-test-db_data"}}}
+		seedComposeRelease(t, c.Store, placedCompose(onServer("b")))
+		if op := runRemoveReq(t, c, "k4-seed-keep", "db", false); op.State != "succeeded" {
+			t.Fatalf("seed keep: state=%s err=%q", op.State, op.Err)
+		}
+		realHost := newEmptyObjEngineHost(t)
+		h, err := hs.Host(ctx, "b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rh := h.(*retainedHost)
+		rh.downRan = false
+		rh.postDownVolFn = func(ctx context.Context, project string) ([]string, error) {
+			return realHost.ProjectVolumes(ctx, project)
+		}
+
+		op := runRemoveReq(t, c, "k4-rm-vols", "db", true)
+		if op.State != "failed" {
+			t.Fatalf("remove --volumes on {} volume inventory: state=%s err=%q, want failed", op.State, op.Err)
+		}
+		want := []state.RetainedData{{App: "db", Volume: "shop-test-db_data", Server: "b", Kind: "compose", Project: "shop-test-db"}}
+		if got, err := c.Store.RetainedData(ctx, "db"); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("RetainedData after {} inventory = %+v, err=%v, want %+v", got, err, want)
+		}
+	})
 }

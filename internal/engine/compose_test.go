@@ -438,6 +438,31 @@ func TestProjectVolumesRefusesPartialInventoryWarnings(t *testing.T) {
 	}
 }
 
+func TestProjectVolumesRequiresVolumesMember(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		wantErr    bool
+	}{
+		{"empty object", `{}`, true},
+		{"warnings only", `{"Warnings":[]}`, true},
+		{"wrong case key", `{"volumes":[]}`, true},
+		{"empty array", `{"Volumes":[]}`, false},
+		{"null volumes", `{"Volumes":null,"Warnings":null}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := fakeEngine(func(*http.Request) (*http.Response, error) { return response(200, tc.body), nil })
+			got, err := e.ProjectVolumes(context.Background(), "shop-db")
+			if tc.wantErr {
+				if err == nil || err.Error() != "volume inventory unavailable" || got != nil {
+					t.Fatalf("%s: got (%v, %v), want volume inventory unavailable", tc.name, got, err)
+				}
+			} else if err != nil || len(got) != 0 {
+				t.Fatalf("%s: got (%v, %v), want empty slice and nil error", tc.name, got, err)
+			}
+		})
+	}
+}
+
 func TestComposeContainersReportLabelsMountsAndNetworks(t *testing.T) {
 	e := fakeEngine(func(r *http.Request) (*http.Response, error) {
 		return response(200, `[{"Id":"abc123","State":"running","Labels":{"com.docker.compose.service":"db","com.docker.compose.image":"sha256:img","com.docker.compose.image-volume-digest":"/seed=sha256:seed"},`+

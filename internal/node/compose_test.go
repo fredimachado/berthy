@@ -540,3 +540,53 @@ func TestComposeDownVolumesKeepsOwnershipWhileVolumeRemains(t *testing.T) {
 		t.Fatalf("after confirmed down --volumes: shop_data status = %d, want 403", got)
 	}
 }
+
+func TestComposeRemovalRefusesEmptyObjectVolumeInventory(t *testing.T) {
+	root := t.TempDir()
+	docker := newFakeDocker(t)
+	docker.addVolume("shop_data", map[string]string{"com.docker.compose.project": "shop"})
+	h := composeHandler(t, docker, root)
+	dir := filepath.Join(root, "shop")
+
+	run := func(command nodeproto.ComposeCommand) (int, nodeproto.ComposeResult, []byte) {
+		t.Helper()
+		return runCompose(t, h, nodeproto.ComposeRequest{Project: "shop", Command: command, Files: composeFiles()})
+	}
+
+	if code, res, body := run(nodeproto.ComposeCommand{Kind: "up", Mode: "replace"}); code != http.StatusOK || res.Exit != 0 {
+		t.Fatalf("up: %d %+v %s", code, res, body)
+	}
+
+	// Path 1: down Forget:true (ordinary removal without --volumes) must fail closed on {} and keep project ownership.
+	docker.mu.Lock()
+	docker.volumesRaw = `{}`
+	docker.mu.Unlock()
+	if code, _, _ := run(nodeproto.ComposeCommand{Kind: "down", Forget: true}); code == http.StatusOK {
+		t.Fatalf("forget down with {} volume inventory: code = %d, want non-200 failure", code)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("forget down with {} removed project dir: %v", err)
+	}
+
+	// Establish retained .volumes via normal forget-down.
+	docker.mu.Lock()
+	docker.volumesRaw = ""
+	docker.mu.Unlock()
+	if code, res, body := run(nodeproto.ComposeCommand{Kind: "down", Forget: true}); code != http.StatusOK || res.Exit != 0 {
+		t.Fatalf("normal forget down: %d %+v %s", code, res, body)
+	}
+
+	// Path 2: down --volumes with {} volume inventory must fail closed and preserve .volumes ownership.
+	docker.mu.Lock()
+	docker.volumesRaw = `{}`
+	docker.mu.Unlock()
+	if code, _, _ := run(nodeproto.ComposeCommand{Kind: "down", Volumes: true, Forget: true}); code == http.StatusOK {
+		t.Fatalf("down --volumes with {} volume inventory: code = %d, want non-200 failure", code)
+	}
+	docker.mu.Lock()
+	docker.volumesRaw = ""
+	docker.mu.Unlock()
+	if got := serve(h, http.MethodGet, "/v1.44/volumes/shop_data", authorized()).Code; got != http.StatusOK {
+		t.Fatalf("after down --volumes with {}: shop_data status = %d, want 200 (ownership preserved)", got)
+	}
+}

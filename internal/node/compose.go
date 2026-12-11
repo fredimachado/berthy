@@ -558,22 +558,30 @@ func (n *node) composeProjectVolumes(ctx context.Context, project string) ([]str
 	if err != nil {
 		return nil, err
 	}
-	var ans struct {
-		Volumes []struct {
-			Name          string
-			Labels        map[string]string
-			ClusterVolume json.RawMessage
-		}
-		Warnings []string
-	}
-	if err := n.inspect(ctx, "/v1.44/volumes?filters="+url.QueryEscape(string(filters)), &ans); err != nil {
+	var raw map[string]json.RawMessage
+	if err := n.inspect(ctx, "/v1.44/volumes?filters="+url.QueryEscape(string(filters)), &raw); err != nil {
 		return nil, err
 	}
-	if len(ans.Warnings) > 0 {
+	volsRaw, ok := raw["Volumes"]
+	if !ok {
+		return nil, errInspect
+	}
+	if warnRaw, ok := raw["Warnings"]; ok {
+		var warnings []string
+		if err := json.Unmarshal(warnRaw, &warnings); err != nil || len(warnings) > 0 {
+			return nil, errInspect
+		}
+	}
+	var volumes []struct {
+		Name          string
+		Labels        map[string]string
+		ClusterVolume json.RawMessage
+	}
+	if err := json.Unmarshal(volsRaw, &volumes); err != nil {
 		return nil, errInspect
 	}
 	seen := map[string]bool{}
-	for _, v := range ans.Volumes {
+	for _, v := range volumes {
 		cluster := len(v.ClusterVolume) > 0 && string(v.ClusterVolume) != "null"
 		if cluster || !dockername.Valid(v.Name) || v.Labels[composeProjectLabel] != project {
 			continue
