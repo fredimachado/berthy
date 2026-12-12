@@ -1081,3 +1081,144 @@ func TestSecretSetDryRunWithARegistryPrintsThePlan(t *testing.T) {
 		t.Fatalf("stdout %q, want the plan as before", out.String())
 	}
 }
+
+// TestSecretSetPipedTakesTheRegistryFromTheManifest checks that a piped secret set without --registry uses the
+// registry whose password_secret the manifest names as the secret.
+func TestSecretSetPipedTakesTheRegistryFromTheManifest(t *testing.T) {
+	var bodies []string
+	server := recordingAgent(&bodies)
+	defer server.Close()
+	cfg := ingressCLIConfig(t, server.URL)
+	dir := secretManifestDir(t, registryManifest("ghcr.io", "ghcr.io/acme/api"))
+	withStdin(t, "right\n")
+	var out, errout bytes.Buffer
+	args := []string{"secret", "set", "REGISTRY_TOKEN", "-e", "dev", "--config", cfg, "--manifest-dir", dir}
+	if code := Run(args, &out, &errout); code != 0 {
+		t.Fatalf("exit %d: %s", code, errout.String())
+	}
+	if sent := secretChanges(bodies); len(sent) != 1 || !strings.Contains(sent[0], `"registry":"ghcr.io"`) {
+		t.Fatalf("requests %q, want one secret set for ghcr.io", bodies)
+	}
+	if errout.Len() != 0 {
+		t.Fatalf("stderr %q, want nothing from a pipe", errout.String())
+	}
+}
+
+// TestSecretSetAtATerminalTakesTheRegistryFromTheManifest checks that secret set at a terminal without --registry
+// takes the registry from the manifest, prints its guide, runs its check, and sends the registry to the agent.
+func TestSecretSetAtATerminalTakesTheRegistryFromTheManifest(t *testing.T) {
+	host, _ := fakeRegistry(t)
+	var bodies []string
+	server := recordingAgent(&bodies)
+	defer server.Close()
+	dir := secretManifestDir(t, registryManifest(host, host+"/acme/api"))
+	code, _, errout := secretSetAtTerminal(t, "right", server.URL, dir, "REGISTRY_TOKEN")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errout)
+	}
+	if sent := secretChanges(bodies); len(sent) != 1 || !strings.Contains(sent[0], `"registry":"`+host+`"`) {
+		t.Fatalf("requests %q, want one secret set for %s", bodies, host)
+	}
+	for _, want := range []string{
+		"REGISTRY_TOKEN is the password Kedgr uses to pull images from " + host + ".",
+		"checked: " + host + " lets this credential pull acme/api",
+	} {
+		if !strings.Contains(errout, want) {
+			t.Errorf("stderr %q lacks %q", errout, want)
+		}
+	}
+}
+
+// TestSecretSetKeepsAnExplicitRegistry checks that an explicit --registry wins over the manifest's registry.
+func TestSecretSetKeepsAnExplicitRegistry(t *testing.T) {
+	var bodies []string
+	server := recordingAgent(&bodies)
+	defer server.Close()
+	cfg := ingressCLIConfig(t, server.URL)
+	dir := secretManifestDir(t, registryManifest("ghcr.io", "ghcr.io/acme/api"))
+	withStdin(t, "right\n")
+	var out, errout bytes.Buffer
+	args := []string{"secret", "set", "REGISTRY_TOKEN", "--registry", "other.example.com", "-e", "dev", "--config", cfg, "--manifest-dir", dir}
+	if code := Run(args, &out, &errout); code != 0 {
+		t.Fatalf("exit %d: %s", code, errout.String())
+	}
+	if sent := secretChanges(bodies); len(sent) != 1 || !strings.Contains(sent[0], `"registry":"other.example.com"`) {
+		t.Fatalf("requests %q, want one secret set for other.example.com", bodies)
+	}
+}
+
+// TestSecretSetLeavesAPlainSecretPlain checks that a secret read as env.secret and named by no registry is sent
+// with no registry even when the manifest defines a registry.
+func TestSecretSetLeavesAPlainSecretPlain(t *testing.T) {
+	var bodies []string
+	server := recordingAgent(&bodies)
+	defer server.Close()
+	cfg := ingressCLIConfig(t, server.URL)
+	dir := secretManifestDir(t, registryManifest("ghcr.io", "ghcr.io/acme/api")+"    env:\n      secret:\n        - DB_URL\n")
+	withStdin(t, "postgres://db\n")
+	var out, errout bytes.Buffer
+	args := []string{"secret", "set", "DB_URL", "-e", "dev", "--config", cfg, "--manifest-dir", dir}
+	if code := Run(args, &out, &errout); code != 0 {
+		t.Fatalf("exit %d: %s", code, errout.String())
+	}
+	if sent := secretChanges(bodies); len(sent) != 1 || !strings.Contains(sent[0], `"registry":""`) {
+		t.Fatalf("requests %q, want one secret set with no registry", bodies)
+	}
+}
+
+// TestSecretSetIgnoresAnotherProjectsManifest checks that a manifest for another project does not supply a registry.
+func TestSecretSetIgnoresAnotherProjectsManifest(t *testing.T) {
+	var bodies []string
+	server := recordingAgent(&bodies)
+	defer server.Close()
+	cfg := ingressCLIConfig(t, server.URL)
+	dir := secretManifestDir(t, strings.Replace(registryManifest("ghcr.io", "ghcr.io/acme/api"), "project: demo", "project: other", 1))
+	withStdin(t, "right\n")
+	var out, errout bytes.Buffer
+	args := []string{"secret", "set", "REGISTRY_TOKEN", "-e", "dev", "--project", "demo", "--config", cfg, "--manifest-dir", dir}
+	if code := Run(args, &out, &errout); code != 0 {
+		t.Fatalf("exit %d: %s", code, errout.String())
+	}
+	if sent := secretChanges(bodies); len(sent) != 1 || !strings.Contains(sent[0], `"registry":""`) {
+		t.Fatalf("requests %q, want one secret set with no registry", bodies)
+	}
+}
+
+// TestSecretSetLeavesASharedRegistryNameAlone checks that a secret named as password_secret by two registries
+// is sent with no registry.
+func TestSecretSetLeavesASharedRegistryNameAlone(t *testing.T) {
+	var bodies []string
+	server := recordingAgent(&bodies)
+	defer server.Close()
+	cfg := ingressCLIConfig(t, server.URL)
+	manifestText := "project: demo\nnetwork: demo\nregistries:\n  ghcr.io:\n    username: u\n    password_secret: REGISTRY_TOKEN\n  registry.example.com:\n    username: u\n    password_secret: REGISTRY_TOKEN\napps:\n  api:\n    kind: image\n    image: ghcr.io/acme/api\n    roles:\n      web:\n        port: 8080\n"
+	dir := secretManifestDir(t, manifestText)
+	withStdin(t, "right\n")
+	var out, errout bytes.Buffer
+	args := []string{"secret", "set", "REGISTRY_TOKEN", "-e", "dev", "--config", cfg, "--manifest-dir", dir}
+	if code := Run(args, &out, &errout); code != 0 {
+		t.Fatalf("exit %d: %s", code, errout.String())
+	}
+	if sent := secretChanges(bodies); len(sent) != 1 || !strings.Contains(sent[0], `"registry":""`) {
+		t.Fatalf("requests %q, want one secret set with no registry", bodies)
+	}
+}
+
+// TestSecretSetLeavesAMixedRegistryAndPlainNameAlone checks that a secret named as a registry's password_secret
+// and also read by an app as env.secret is sent with no registry.
+func TestSecretSetLeavesAMixedRegistryAndPlainNameAlone(t *testing.T) {
+	var bodies []string
+	server := recordingAgent(&bodies)
+	defer server.Close()
+	cfg := ingressCLIConfig(t, server.URL)
+	dir := secretManifestDir(t, registryManifest("ghcr.io", "ghcr.io/acme/api")+"    env:\n      secret:\n        - REGISTRY_TOKEN\n")
+	withStdin(t, "right\n")
+	var out, errout bytes.Buffer
+	args := []string{"secret", "set", "REGISTRY_TOKEN", "-e", "dev", "--config", cfg, "--manifest-dir", dir}
+	if code := Run(args, &out, &errout); code != 0 {
+		t.Fatalf("exit %d: %s", code, errout.String())
+	}
+	if sent := secretChanges(bodies); len(sent) != 1 || !strings.Contains(sent[0], `"registry":""`) {
+		t.Fatalf("requests %q, want one secret set with no registry", bodies)
+	}
+}

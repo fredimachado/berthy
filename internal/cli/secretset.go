@@ -288,6 +288,22 @@ func exitOnPipeSignal(ctx context.Context) func() {
 	}
 }
 
+// manifestRegistry is the registry `secret set NAME` stores NAME for when --registry is not given: the one registry whose
+// password_secret the manifest of dir and env names as NAME. It is "" when there is no manifest (or it does not load), the
+// manifest belongs to another project, no registry or more than one names NAME, or an app also reads NAME as a plain
+// secret: those cases keep today's behaviour, and the agent and `secret list` report the conflict.
+func manifestRegistry(dir, env, project, name string) string {
+	m, err := manifest.Load(dir, env)
+	if err != nil || m.Project != project {
+		return ""
+	}
+	regs := registriesOf(m, name)
+	if len(regs) != 1 || len(m.SecretReaders(name)) > 0 {
+		return ""
+	}
+	return regs[0]
+}
+
 // secretValue returns the value `secret set` stores and the registry it is for. From a pipe it reads standard input to its
 // end, as before, and the registry is the flag's. At a terminal it first asks the agent what it holds (stored; ok is false
 // when the agent could not say, and has printed why), says when the value replaces a stored one, prints the guide, asks,

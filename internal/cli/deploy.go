@@ -1002,6 +1002,9 @@ func runDeployment(cmd string, args []string, out, errout io.Writer, dir string,
 			body = imp
 		} else if len(f.pos) == 2 && (f.pos[0] == "set" || f.pos[0] == "delete" || f.pos[0] == "rm") {
 			if f.pos[0] == "set" {
+				if f.registry == "" {
+					f.registry = manifestRegistry(f.dir, f.env, target.Project, f.pos[1])
+				}
 				stored := func() ([]storedSecret, bool) {
 					return storedSecrets(ctx, client, agentURL(u, prefix, "secrets"), token, out, errout, !f.json)
 				}
