@@ -181,6 +181,14 @@ func applyUpdateIntent(ctx context.Context, e serviceMutator, i state.Intent, au
 		if err != nil {
 			return beforeServiceMutation{err}
 		}
+		if sameTaskTemplate(i.Before, i.Desired) {
+			switch live.UpdateStatus.State {
+			case "paused":
+				return beforeServiceMutation{errScaleUpdatePaused}
+			case "rollback_paused":
+				return beforeServiceMutation{errScaleRollbackPaused}
+			}
+		}
 		err = e.UpdateService(ctx, live.ID, live.Version, i.Desired, auth)
 		if err == nil {
 			return nil

@@ -22,7 +22,11 @@ import (
 	"kedgr/internal/state"
 )
 
-const errRuntimePreviousUpdateUnsettled Refusal = "deadline exceeded before the previous service update settled"
+const (
+	errRuntimePreviousUpdateUnsettled Refusal = "deadline exceeded before the previous service update settled"
+	errScaleUpdatePaused              Refusal = "the service's last update is paused; deploy or restart the app before scaling"
+	errScaleRollbackPaused            Refusal = "the service's last rollback is paused; deploy or restart the app before scaling"
+)
 
 func runtimeSpec(raw json.RawMessage, b state.Binding, project, environment, operation, kind string, count *int) (json.RawMessage, int, error) {
 	var spec map[string]any
@@ -389,8 +393,13 @@ func (c *Controller) runOperation(ctx context.Context, op state.Operation, actor
 	deadline, _ := ctx.Deadline()
 	i := state.Intent{Ordinal: 1, Kind: "update", Role: b.Role, Name: b.Name, ServiceID: b.ServiceID, SeenVersion: live.Version, Generation: op.ID, Deadline: deadline, Before: live.Spec, Desired: desired, Uptime: uptime}
 	if err = applyIntent(ctx, c.Store, c.engine(), op.ID, i, auth); err != nil {
-		if errors.Is(err, errPreviousUpdateUnsettled) {
+		switch {
+		case errors.Is(err, errPreviousUpdateUnsettled):
 			return state.Outcome{State: "failed", Err: string(errRuntimePreviousUpdateUnsettled)}
+		case errors.Is(err, errScaleUpdatePaused):
+			return state.Outcome{State: "failed", Err: string(errScaleUpdatePaused)}
+		case errors.Is(err, errScaleRollbackPaused):
+			return state.Outcome{State: "failed", Err: string(errScaleRollbackPaused)}
 		}
 		return c.runtimeRecovery(ctx, "update", "service update requires recovery", err)
 	}

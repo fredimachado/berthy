@@ -68,8 +68,13 @@ func (f *swarmTasks) newTaskLocked(slot uint64, tpl json.RawMessage, labels map[
 	id := fmt.Sprintf("task-%d", f.started)
 	cid := fmt.Sprintf("c-%d", f.started)
 	st := "running"
+	var exitCode *int
+	taskErr := ""
 	if failing {
 		st = "failed"
+		code := 1
+		exitCode = &code
+		taskErr = "task: non-zero exit (1)"
 	}
 	return engine.ServiceTask{
 		ID:           id,
@@ -78,6 +83,8 @@ func (f *swarmTasks) newTaskLocked(slot uint64, tpl json.RawMessage, labels map[
 		Slot:         slot,
 		DesiredState: "running",
 		State:        st,
+		ExitCode:     exitCode,
+		Err:          taskErr,
 		Image:        image,
 		Spec:         append(json.RawMessage(nil), tpl...),
 		Labels:       maps.Clone(labels),
@@ -297,6 +304,24 @@ func (f *swarmTasks) currentSpec() json.RawMessage {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append(json.RawMessage(nil), f.spec...)
+}
+
+func (f *swarmTasks) setOnListing(fn func([]engine.ServiceTask)) {
+	f.mu.Lock()
+	f.onListing = fn
+	f.mu.Unlock()
+}
+
+func (f *swarmTasks) setFailListing(n int) {
+	f.mu.Lock()
+	f.failListing = n
+	f.mu.Unlock()
+}
+
+func (f *swarmTasks) appendTask(task engine.ServiceTask) {
+	f.mu.Lock()
+	f.tasks = append(f.tasks, task)
+	f.mu.Unlock()
 }
 
 func labelledScaleFixture(t *testing.T, replicas int, updateState string) (*Controller, *swarmTasks, json.RawMessage) {
@@ -689,6 +714,184 @@ func TestScaleStopsBeforeTheJournalOnAnotherOwnersLabels(t *testing.T) {
 		}
 		if got := f.recordedWrites(); len(got) != 0 {
 			t.Fatalf("writes = %v, want empty", got)
+		}
+		if err := c.finish(ctx, op, out, target{}); err != nil {
+			t.Fatal(err)
+		}
+		if lock, err := c.Store.Lock(ctx); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("lock = %+v, err = %v, want no lock", lock, err)
+		}
+	})
+}
+
+func pausedUpdateFixture(t *testing.T, status string) (*Controller, *swarmTasks) {
+	t.Helper()
+	s := openDurableStore(t)
+	m := dockerManifest(nil)
+	app := m.Apps["web"]
+	role := app.Roles["web"]
+	two := 2
+	role.Replicas = &two
+	app.Roles["web"] = role
+	m.Apps["web"] = app
+	seedUptimeRelease(t, s, m, boundBinding("existing", "id"))
+	image := "docker.io/example/web@" + digestOfLetter("a")
+	specT1, err := serviceSpec("test", "proj", "web", "web", "existing", "deploy1", "net",
+		image, func(v string) string { return v }, []string{"MODE=v1"}, role, manifest.Anywhere{}, "start-first", "1s", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	specT2, err := serviceSpec("test", "proj", "web", "web", "existing", "deploy1", "net",
+		image, func(v string) string { return v }, []string{"MODE=v2"}, role, manifest.Anywhere{}, "start-first", "1s", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tpl1, labels1, img1 := specReplicasAndTemplate(specT1)
+	_, tpl2, labels2, img2 := specReplicasAndTemplate(specT2)
+	f := &swarmTasks{
+		runtimeEngine: runtimeEngine{
+			engineAndHost: &boundFake{},
+			store:         s,
+			version:       9,
+			spec:          specT2,
+			updateStatus:  engine.UpdateStatus{State: status},
+		},
+	}
+	f.mu.Lock()
+	f.tasks = []engine.ServiceTask{
+		f.newTaskLocked(1, tpl1, labels1, img1, false),
+		f.newTaskLocked(2, tpl2, labels2, img2, false),
+	}
+	f.mu.Unlock()
+	c := &Controller{Store: s, Engine: f, Hosts: hostOf(f), Environment: "test"}
+	return c, f
+}
+
+func TestScaleRefusesAPausedUpdate(t *testing.T) {
+	const (
+		wantUpdatePaused   = "the service's last update is paused; deploy or restart the app before scaling"
+		wantRollbackPaused = "the service's last rollback is paused; deploy or restart the app before scaling"
+	)
+	for _, tc := range []struct {
+		name        string
+		initial     string
+		turnsPaused bool
+		want        string
+	}{
+		{"paused", "paused", false, wantUpdatePaused},
+		{"rollback_paused", "rollback_paused", false, wantRollbackPaused},
+		{"turns paused while the scale waits", "updating", true, wantUpdatePaused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, f := pausedUpdateFixture(t, tc.initial)
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				op := admitSwarmOp(t, ctx, c.Store, f, "scale-"+tc.name, "scale")
+				if tc.turnsPaused {
+					sawPostIntent := false
+					f.inspect = func(ctx context.Context, live engine.ServiceSnapshot) (engine.ServiceSnapshot, error) {
+						intents, err := f.store.Intents(ctx, op.ID)
+						if err != nil {
+							return live, err
+						}
+						if len(intents) == 0 {
+							live.UpdateStatus.State = "updating"
+							return live, nil
+						}
+						if !sawPostIntent {
+							sawPostIntent = true
+							live.UpdateStatus.State = "updating"
+							return live, nil
+						}
+						live.UpdateStatus.State = "paused"
+						return live, nil
+					}
+				}
+				three := 3
+				result := make(chan state.Outcome, 1)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					result <- c.runOperation(ctx, op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "scale", App: "web", Replicas: &three}})
+				}()
+				defer func() { <-done }()
+
+				var out state.Outcome
+				select {
+				case out = <-result:
+				case <-time.After(10 * time.Minute):
+					t.Fatal("scale did not finish")
+				}
+				if out.State != "failed" || out.Err != tc.want {
+					t.Fatalf("outcome = %s: %q, want failed: %q", out.State, out.Err, tc.want)
+				}
+				if !PublicMessage(tc.want) {
+					t.Fatalf("PublicMessage(%q) = false", tc.want)
+				}
+				if got := f.recordedWrites(); len(got) != 0 {
+					t.Fatalf("writes = %v, want empty", got)
+				}
+				live := f.liveTasks()
+				foundTask1 := false
+				for _, task := range live {
+					if task.ID == "task-1" && task.ContainerID == "c-1" {
+						foundTask1 = true
+					}
+				}
+				if !foundTask1 {
+					t.Fatalf("task-1/c-1 missing from live tasks: %+v", live)
+				}
+				intents, err := c.Store.Intents(ctx, op.ID)
+				if err != nil || len(intents) != 1 || intents[0].Phase != "intent" {
+					t.Fatalf("intents = %+v, err = %v, want one intent in phase intent", intents, err)
+				}
+				if err := c.finish(ctx, op, out, target{}); err != nil {
+					t.Fatal(err)
+				}
+				if lock, err := c.Store.Lock(ctx); !errors.Is(err, sql.ErrNoRows) {
+					t.Fatalf("lock = %+v, err = %v, want no lock", lock, err)
+				}
+			})
+		})
+	}
+}
+
+func TestRestartRepairsAPausedUpdate(t *testing.T) {
+	c, f := pausedUpdateFixture(t, "paused")
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		op := admitSwarmOp(t, ctx, c.Store, f, "restart-paused", "restart")
+		result := make(chan state.Outcome, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			result <- c.runOperation(ctx, op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "restart", App: "web"}})
+		}()
+		defer func() { <-done }()
+
+		var out state.Outcome
+		select {
+		case out = <-result:
+		case <-time.After(10 * time.Minute):
+			t.Fatal("restart did not finish")
+		}
+		if out.State != "succeeded" {
+			t.Fatalf("restart = %s: %s, want succeeded", out.State, out.Err)
+		}
+		if got := f.recordedWrites(); !slices.Equal(got, []string{"forward"}) {
+			t.Fatalf("writes = %v, want [forward]", got)
+		}
+		live := f.liveTasks()
+		if len(live) != 2 {
+			t.Fatalf("live tasks = %d, want 2", len(live))
+		}
+		for _, task := range live {
+			if task.ID == "task-1" || task.ID == "task-2" {
+				t.Fatalf("restart did not replace %s", task.ID)
+			}
+			if task.Labels["kedgr.operation"] != op.ID {
+				t.Fatalf("task %s generation = %q, want %q", task.ID, task.Labels["kedgr.operation"], op.ID)
+			}
 		}
 		if err := c.finish(ctx, op, out, target{}); err != nil {
 			t.Fatal(err)
