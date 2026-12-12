@@ -901,3 +901,826 @@ func TestRestartRepairsAPausedUpdate(t *testing.T) {
 		}
 	})
 }
+
+func specReplicaCount(t *testing.T, raw json.RawMessage) int {
+	t.Helper()
+	n, err := replicatedDesiredTasks(raw)
+	if err != nil {
+		t.Fatalf("replicatedDesiredTasks: %v", err)
+	}
+	return n
+}
+
+func makeCountOnlyIntent(t *testing.T, before json.RawMessage, opID string, replicas int) (state.Intent, json.RawMessage) {
+	t.Helper()
+	desired, _, err := runtimeSpec(before, state.Binding{App: "web", Role: "web", Name: "existing", ServiceID: "id"}, "proj", "test", opID, "scale", &replicas)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state.Intent{
+		Ordinal:     1,
+		Kind:        "update",
+		Role:        "web",
+		Name:        "existing",
+		ServiceID:   "id",
+		SeenVersion: 9,
+		Generation:  opID,
+		Before:      before,
+		Desired:     desired,
+	}, desired
+}
+
+func startRecoverAsync(ctx context.Context, c *Controller) (<-chan error, <-chan struct{}) {
+	res := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		res <- c.Recover(ctx)
+	}()
+	return res, done
+}
+
+func TestRecoverUndoesAnUnfinishedScaleWithoutReplacingTasks(t *testing.T) {
+	assertSurvivors := func(t *testing.T, f *swarmTasks, beforeSpec json.RawMessage, wantReplicas int, wantIDs map[string]string) {
+		t.Helper()
+		liveSpec := f.currentSpec()
+		if got := specReplicaCount(t, liveSpec); got != wantReplicas {
+			t.Fatalf("live replicas = %d, want %d", got, wantReplicas)
+		}
+		if !sameTaskTemplate(beforeSpec, liveSpec) {
+			t.Fatalf("recovery changed TaskTemplate:\nbefore: %s\nafter:  %s", beforeSpec, liveSpec)
+		}
+		live := f.liveTasks()
+		if len(live) != len(wantIDs) {
+			t.Fatalf("live tasks = %d (%+v), want %d", len(live), live, len(wantIDs))
+		}
+		byID := map[string]engine.ServiceTask{}
+		for _, task := range live {
+			byID[task.ID] = task
+		}
+		for id, cid := range wantIDs {
+			got, ok := byID[id]
+			if !ok || got.ContainerID != cid {
+				t.Fatalf("task %s/%s not preserved: got %+v (present=%v)", id, cid, got, ok)
+			}
+		}
+	}
+
+	assertHeldRecovery := func(t *testing.T, c *Controller, f *swarmTasks, op state.Operation, beforeSpec json.RawMessage, wantReplicas int, wantIDs map[string]string, wantWrites []string, releaseStop func()) {
+		t.Helper()
+		held := make(chan struct{}, 1)
+		f.setOnListing(func(tasks []engine.ServiceTask) {
+			for _, task := range tasks {
+				if task.DesiredState == "remove" && !taskEnded(task.State) {
+					select {
+					case held <- struct{}{}:
+					default:
+					}
+					return
+				}
+			}
+		})
+		recCtx, recCancel := context.WithCancel(t.Context())
+		recRes, recDone := startRecoverAsync(recCtx, c)
+		defer func() { releaseStop(); recCancel(); <-recDone }()
+
+		select {
+		case <-held:
+		case err := <-recRes:
+			t.Fatalf("Recover returned before removed task stopped: %v", err)
+		case <-time.After(10 * time.Minute):
+			t.Fatal("Recover never observed removed task running")
+		}
+		synctest.Wait()
+		select {
+		case err := <-recRes:
+			t.Fatalf("Recover returned while removed task still ran: %v", err)
+		default:
+		}
+		active, err := c.Store.Active(t.Context())
+		if err != nil || active.ID != op.ID {
+			t.Fatalf("active = %+v (err=%v), want %s", active, err, op.ID)
+		}
+		if lock, err := c.Store.Lock(t.Context()); err != nil || lock.OperationID != op.ID {
+			t.Fatalf("lock = %+v (err=%v), want held by %s", lock, err, op.ID)
+		}
+		if got := f.recordedWrites(); !slices.Equal(got, wantWrites) {
+			t.Fatalf("writes while pending = %v, want %v", got, wantWrites)
+		}
+
+		releaseStop()
+		select {
+		case err := <-recRes:
+			if err != nil {
+				t.Fatalf("Recover returned error: %v", err)
+			}
+		case <-time.After(10 * time.Minute):
+			t.Fatal("Recover did not finish after removed task stopped")
+		}
+		gotOp, err := c.Store.Operation(t.Context(), op.ID)
+		if err != nil || gotOp.State != "interrupted" {
+			t.Fatalf("operation = %+v (err=%v), want interrupted", gotOp, err)
+		}
+		if lock, err := c.Store.Lock(t.Context()); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("lock after Recover = %+v (err=%v), want no lock", lock, err)
+		}
+		assertSurvivors(t, f, beforeSpec, wantReplicas, wantIDs)
+	}
+
+	t.Run("recorded not written", func(t *testing.T) {
+		c, f, beforeSpec := labelledScaleFixture(t, 2, "")
+		synctest.Test(t, func(t *testing.T) {
+			stopped := make(chan struct{})
+			f.stopped = stopped
+			var stopOnce sync.Once
+			releaseStop := func() { stopOnce.Do(func() { close(stopped) }) }
+			defer releaseStop()
+
+			op := admitSwarmOp(t, t.Context(), c.Store, f, "recover-a", "scale")
+			intent, _ := makeCountOnlyIntent(t, beforeSpec, op.ID, 3)
+			if err := c.Store.RecordIntent(t.Context(), op.ID, intent); err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			recCtx, recCancel := context.WithCancel(t.Context())
+			recRes, recDone := startRecoverAsync(recCtx, c)
+			defer func() { recCancel(); <-recDone }()
+
+			select {
+			case err := <-recRes:
+				if err != nil {
+					t.Fatalf("Recover error: %v", err)
+				}
+			case <-time.After(10 * time.Minute):
+				t.Fatal("Recover did not finish")
+			}
+			if elapsed := time.Since(start); elapsed != 0 {
+				t.Fatalf("Recover elapsed %v, want 0", elapsed)
+			}
+			gotOp, err := c.Store.Operation(t.Context(), op.ID)
+			if err != nil || gotOp.State != "interrupted" {
+				t.Fatalf("operation = %+v (err=%v), want interrupted", gotOp, err)
+			}
+			if got := f.recordedWrites(); len(got) != 0 {
+				t.Fatalf("writes = %v, want empty", got)
+			}
+			assertSurvivors(t, f, beforeSpec, 2, map[string]string{"task-1": "c-1", "task-2": "c-2"})
+		})
+	})
+
+	t.Run("issued added task unhealthy", func(t *testing.T) {
+		c, f, beforeSpec := labelledScaleFixture(t, 2, "")
+		synctest.Test(t, func(t *testing.T) {
+			stopped := make(chan struct{})
+			c3Ready := make(chan struct{})
+			f.stopped = stopped
+			f.unready = map[string]<-chan struct{}{"c-3": c3Ready}
+			var stopOnce, c3Once sync.Once
+			releaseStop := func() { stopOnce.Do(func() { close(stopped) }) }
+			releaseC3 := func() { c3Once.Do(func() { close(c3Ready) }) }
+			defer func() { releaseC3(); releaseStop() }()
+
+			shown := make(chan struct{}, 1)
+			f.setOnListing(func(tasks []engine.ServiceTask) {
+				select {
+				case <-c3Ready:
+					return
+				default:
+				}
+				for _, task := range tasks {
+					if task.ID == "task-3" && task.DesiredState == "running" && task.State == "running" {
+						select {
+						case shown <- struct{}{}:
+						default:
+						}
+						return
+					}
+				}
+			})
+
+			op := admitSwarmOp(t, t.Context(), c.Store, f, "recover-b", "scale")
+			fwdCtx, fwdCancel := context.WithCancel(t.Context())
+			fwdRes := make(chan state.Outcome, 1)
+			fwdDone := make(chan struct{})
+			three := 3
+			go func() {
+				defer close(fwdDone)
+				fwdRes <- c.runOperation(fwdCtx, op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "scale", App: "web", Replicas: &three}})
+			}()
+			defer func() { fwdCancel(); <-fwdDone }()
+
+			select {
+			case <-shown:
+			case out := <-fwdRes:
+				t.Fatalf("forward scale finished early: %+v", out)
+			case <-time.After(10 * time.Minute):
+				t.Fatal("forward scale never showed unhealthy task-3")
+			}
+			synctest.Wait()
+			select {
+			case out := <-fwdRes:
+				t.Fatalf("forward scale finished while c-3 unready: %+v", out)
+			default:
+			}
+			fwdCancel()
+			<-fwdDone
+
+			assertHeldRecovery(t, c, f, op, beforeSpec, 2, map[string]string{"task-1": "c-1", "task-2": "c-2"}, []string{"forward", "restore"}, releaseStop)
+
+			// Invariant I8: a second Recover after a successful one finds no active operation and writes nothing.
+			f.setOnListing(nil)
+			rec2Ctx, rec2Cancel := context.WithCancel(t.Context())
+			rec2Res, rec2Done := startRecoverAsync(rec2Ctx, c)
+			defer func() { rec2Cancel(); <-rec2Done }()
+			select {
+			case err := <-rec2Res:
+				if err != nil {
+					t.Fatalf("second Recover error: %v", err)
+				}
+			case <-time.After(10 * time.Minute):
+				t.Fatal("second Recover did not finish")
+			}
+			if _, err := c.Store.Active(t.Context()); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("active after second Recover = %v, want sql.ErrNoRows", err)
+			}
+			if got := f.recordedWrites(); !slices.Equal(got, []string{"forward", "restore"}) {
+				t.Fatalf("writes after second Recover = %v, want [forward restore]", got)
+			}
+		})
+	})
+
+	t.Run("verified not finished", func(t *testing.T) {
+		c, f, beforeSpec := labelledScaleFixture(t, 2, "")
+		synctest.Test(t, func(t *testing.T) {
+			stopped := make(chan struct{})
+			f.stopped = stopped
+			var stopOnce sync.Once
+			releaseStop := func() { stopOnce.Do(func() { close(stopped) }) }
+			defer releaseStop()
+
+			op := admitSwarmOp(t, t.Context(), c.Store, f, "recover-c", "scale")
+			fwdCtx, fwdCancel := context.WithCancel(t.Context())
+			fwdRes := make(chan state.Outcome, 1)
+			fwdDone := make(chan struct{})
+			three := 3
+			go func() {
+				defer close(fwdDone)
+				fwdRes <- c.runOperation(fwdCtx, op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "scale", App: "web", Replicas: &three}})
+			}()
+			defer func() { fwdCancel(); <-fwdDone }()
+
+			select {
+			case out := <-fwdRes:
+				if out.State != "succeeded" {
+					t.Fatalf("forward scale = %+v, want succeeded", out)
+				}
+			case <-time.After(10 * time.Minute):
+				t.Fatal("forward scale did not finish")
+			}
+			<-fwdDone
+			assertHeldRecovery(t, c, f, op, beforeSpec, 2, map[string]string{"task-1": "c-1", "task-2": "c-2"}, []string{"forward", "restore"}, releaseStop)
+		})
+	})
+
+	t.Run("written journal still intent", func(t *testing.T) {
+		c, f, beforeSpec := labelledScaleFixture(t, 2, "")
+		synctest.Test(t, func(t *testing.T) {
+			stopped := make(chan struct{})
+			f.stopped = stopped
+			var stopOnce sync.Once
+			releaseStop := func() { stopOnce.Do(func() { close(stopped) }) }
+			defer releaseStop()
+
+			op := admitSwarmOp(t, t.Context(), c.Store, f, "recover-d", "scale")
+			intent, desired := makeCountOnlyIntent(t, beforeSpec, op.ID, 3)
+			if err := c.Store.RecordIntent(t.Context(), op.ID, intent); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.UpdateService(t.Context(), "id", 9, desired, nil); err != nil {
+				t.Fatal(err)
+			}
+			intents, err := c.Store.Intents(t.Context(), op.ID)
+			if err != nil || len(intents) != 1 || intents[0].Phase != "intent" {
+				t.Fatalf("intents = %+v (err=%v), want phase intent", intents, err)
+			}
+			assertHeldRecovery(t, c, f, op, beforeSpec, 2, map[string]string{"task-1": "c-1", "task-2": "c-2"}, []string{"forward", "restore"}, releaseStop)
+		})
+	})
+
+	t.Run("from zero", func(t *testing.T) {
+		c, f, beforeSpec := labelledScaleFixture(t, 0, "")
+		synctest.Test(t, func(t *testing.T) {
+			stopped := make(chan struct{})
+			c1Ready := make(chan struct{})
+			c2Ready := make(chan struct{})
+			f.stopped = stopped
+			f.unready = map[string]<-chan struct{}{"c-1": c1Ready, "c-2": c2Ready}
+			var stopOnce, c1Once, c2Once sync.Once
+			releaseStop := func() { stopOnce.Do(func() { close(stopped) }) }
+			releaseC1 := func() { c1Once.Do(func() { close(c1Ready) }) }
+			releaseC2 := func() { c2Once.Do(func() { close(c2Ready) }) }
+			defer func() { releaseC1(); releaseC2(); releaseStop() }()
+
+			shown := make(chan struct{}, 1)
+			f.setOnListing(func(tasks []engine.ServiceTask) {
+				select {
+				case <-c1Ready:
+					return
+				case <-c2Ready:
+					return
+				default:
+				}
+				running := 0
+				for _, task := range tasks {
+					if (task.ID == "task-1" || task.ID == "task-2") && task.DesiredState == "running" && task.State == "running" {
+						running++
+					}
+				}
+				if running == 2 {
+					select {
+					case shown <- struct{}{}:
+					default:
+					}
+				}
+			})
+
+			op := admitSwarmOp(t, t.Context(), c.Store, f, "recover-e", "scale")
+			fwdCtx, fwdCancel := context.WithCancel(t.Context())
+			fwdRes := make(chan state.Outcome, 1)
+			fwdDone := make(chan struct{})
+			two := 2
+			go func() {
+				defer close(fwdDone)
+				fwdRes <- c.runOperation(fwdCtx, op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "scale", App: "web", Replicas: &two}})
+			}()
+			defer func() { fwdCancel(); <-fwdDone }()
+
+			select {
+			case <-shown:
+			case out := <-fwdRes:
+				t.Fatalf("forward 0->2 finished early: %+v", out)
+			case <-time.After(10 * time.Minute):
+				t.Fatal("forward 0->2 never showed both tasks running")
+			}
+			synctest.Wait()
+			select {
+			case out := <-fwdRes:
+				t.Fatalf("forward 0->2 finished while unready: %+v", out)
+			default:
+			}
+			fwdCancel()
+			<-fwdDone
+
+			assertHeldRecovery(t, c, f, op, beforeSpec, 0, map[string]string{}, []string{"forward", "restore"}, releaseStop)
+		})
+	})
+
+	t.Run("issued added task failed for good", func(t *testing.T) {
+		c, f, beforeSpec := labelledScaleFixture(t, 2, "")
+		f.failing = true
+		synctest.Test(t, func(t *testing.T) {
+			stopped := make(chan struct{})
+			f.stopped = stopped
+			var stopOnce sync.Once
+			releaseStop := func() { stopOnce.Do(func() { close(stopped) }) }
+			defer releaseStop()
+
+			shown := make(chan struct{}, 1)
+			f.setOnListing(func(tasks []engine.ServiceTask) {
+				for _, task := range tasks {
+					if task.ID == "task-3" && task.State == "failed" {
+						select {
+						case shown <- struct{}{}:
+						default:
+						}
+						return
+					}
+				}
+			})
+
+			op := admitSwarmOp(t, t.Context(), c.Store, f, "recover-f", "scale")
+			fwdCtx, fwdCancel := context.WithCancel(t.Context())
+			fwdRes := make(chan state.Outcome, 1)
+			fwdDone := make(chan struct{})
+			three := 3
+			go func() {
+				defer close(fwdDone)
+				fwdRes <- c.runOperation(fwdCtx, op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "scale", App: "web", Replicas: &three}})
+			}()
+			defer func() { fwdCancel(); <-fwdDone }()
+
+			select {
+			case <-shown:
+			case out := <-fwdRes:
+				t.Fatalf("forward scale finished early: %+v", out)
+			case <-time.After(10 * time.Minute):
+				t.Fatal("forward scale never showed failed task-3")
+			}
+			synctest.Wait()
+			select {
+			case out := <-fwdRes:
+				t.Fatalf("forward scale finished with failed task-3: %+v", out)
+			default:
+			}
+			fwdCancel()
+			<-fwdDone
+
+			f.setOnListing(nil)
+			start := time.Now()
+			recCtx, recCancel := context.WithCancel(t.Context())
+			recRes, recDone := startRecoverAsync(recCtx, c)
+			defer func() { recCancel(); <-recDone }()
+
+			select {
+			case err := <-recRes:
+				if err != nil {
+					t.Fatalf("Recover error: %v", err)
+				}
+			case <-time.After(10 * time.Minute):
+				t.Fatal("Recover did not converge immediately with ended failed task")
+			}
+			if elapsed := time.Since(start); elapsed != 0 {
+				t.Fatalf("Recover elapsed %v, want 0", elapsed)
+			}
+			gotOp, err := c.Store.Operation(t.Context(), op.ID)
+			if err != nil || gotOp.State != "interrupted" {
+				t.Fatalf("operation = %+v (err=%v), want interrupted", gotOp, err)
+			}
+			if got := f.recordedWrites(); !slices.Equal(got, []string{"forward", "restore"}) {
+				t.Fatalf("writes = %v, want [forward restore]", got)
+			}
+			assertSurvivors(t, f, beforeSpec, 2, map[string]string{"task-1": "c-1", "task-2": "c-2"})
+		})
+	})
+}
+
+func TestRecoverKeepsTheLockWhileARestoredScaleHasSurplus(t *testing.T) {
+	c, f, beforeSpec := labelledScaleFixture(t, 2, "")
+	synctest.Test(t, func(t *testing.T) {
+		stopped := make(chan struct{})
+		c3Ready := make(chan struct{})
+		f.stopped = stopped
+		f.unready = map[string]<-chan struct{}{"c-3": c3Ready}
+		var stopOnce, c3Once sync.Once
+		releaseStop := func() { stopOnce.Do(func() { close(stopped) }) }
+		releaseC3 := func() { c3Once.Do(func() { close(c3Ready) }) }
+		defer func() { releaseC3(); releaseStop() }()
+
+		shown := make(chan struct{}, 1)
+		f.setOnListing(func(tasks []engine.ServiceTask) {
+			select {
+			case <-c3Ready:
+				return
+			default:
+			}
+			for _, task := range tasks {
+				if task.ID == "task-3" && task.DesiredState == "running" && task.State == "running" {
+					select {
+					case shown <- struct{}{}:
+					default:
+					}
+					return
+				}
+			}
+		})
+
+		op := admitSwarmOp(t, t.Context(), c.Store, f, "recover-lock", "scale")
+		fwdCtx, fwdCancel := context.WithCancel(t.Context())
+		fwdRes := make(chan state.Outcome, 1)
+		fwdDone := make(chan struct{})
+		three := 3
+		go func() {
+			defer close(fwdDone)
+			fwdRes <- c.runOperation(fwdCtx, op, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "scale", App: "web", Replicas: &three}})
+		}()
+		defer func() { fwdCancel(); <-fwdDone }()
+
+		select {
+		case <-shown:
+		case out := <-fwdRes:
+			t.Fatalf("forward scale finished early: %+v", out)
+		case <-time.After(10 * time.Minute):
+			t.Fatal("forward scale never showed unhealthy task-3")
+		}
+		synctest.Wait()
+		select {
+		case out := <-fwdRes:
+			t.Fatalf("forward scale finished while c-3 unready: %+v", out)
+		default:
+		}
+		fwdCancel()
+		<-fwdDone
+
+		// First Recover with 30s budget while stopped stays open: ends recovery_required with lock held.
+		f.setOnListing(nil)
+		start := time.Now()
+		rec1Ctx, rec1Cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		rec1Res, rec1Done := startRecoverAsync(rec1Ctx, c)
+		defer func() { rec1Cancel(); <-rec1Done }()
+
+		select {
+		case err := <-rec1Res:
+			if err != nil {
+				t.Fatalf("first Recover error = %v, want nil (marked recovery_required)", err)
+			}
+		case <-time.After(10 * time.Minute):
+			t.Fatal("first Recover did not return at 30s deadline")
+		}
+		if elapsed := time.Since(start); elapsed != 30*time.Second {
+			t.Fatalf("first Recover elapsed %v, want 30s", elapsed)
+		}
+
+		// Precondition (P10): a listing read now shows task-3 with desired "remove" and still running.
+		tasks, err := f.ServiceTasks(t.Context(), "id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sawRemoving := false
+		for _, task := range tasks {
+			if task.ID == "task-3" && task.DesiredState == "remove" && task.State == "running" {
+				sawRemoving = true
+			}
+		}
+		if !sawRemoving {
+			t.Fatalf("precondition failed: task-3 not running with desired remove: %+v", tasks)
+		}
+		active, err := c.Store.Active(t.Context())
+		if err != nil || active.ID != op.ID || active.State != "recovery_required" || active.Err != "service recovery required" {
+			t.Fatalf("active = %+v (err=%v), want recovery_required / service recovery required", active, err)
+		}
+		if lock, err := c.Store.Lock(t.Context()); err != nil || lock.OperationID != op.ID {
+			t.Fatalf("lock = %+v (err=%v), want held by %s", lock, err, op.ID)
+		}
+		if got := f.recordedWrites(); !slices.Equal(got, []string{"forward", "restore"}) {
+			t.Fatalf("writes after first Recover = %v, want [forward restore]", got)
+		}
+
+		// Second Recover (P13): start while stopped is still open; fresh signal tied to the convergence wait
+		// listing (skipping listing 1 which is captureInterrupted).
+		retryObserved := make(chan struct{}, 1)
+		retryListings := 0
+		f.setOnListing(func(tasks []engine.ServiceTask) {
+			retryListings++
+			if retryListings < 2 {
+				return
+			}
+			for _, task := range tasks {
+				if task.ID == "task-3" && task.DesiredState == "remove" && !taskEnded(task.State) {
+					select {
+					case retryObserved <- struct{}{}:
+					default:
+					}
+					return
+				}
+			}
+		})
+		rec2Ctx, rec2Cancel := context.WithCancel(t.Context())
+		rec2Res, rec2Done := startRecoverAsync(rec2Ctx, c)
+		defer func() { releaseStop(); rec2Cancel(); <-rec2Done }()
+
+		select {
+		case <-retryObserved:
+		case err := <-rec2Res:
+			t.Fatalf("second Recover returned before surplus stopped: %v", err)
+		case <-time.After(10 * time.Minute):
+			t.Fatal("second Recover never reached convergence wait listing")
+		}
+		synctest.Wait()
+		select {
+		case err := <-rec2Res:
+			t.Fatalf("second Recover returned while surplus still ran: %v", err)
+		default:
+		}
+		if lock, err := c.Store.Lock(t.Context()); err != nil || lock.OperationID != op.ID {
+			t.Fatalf("lock during retry = %+v (err=%v), want held by %s", lock, err, op.ID)
+		}
+		if got := f.recordedWrites(); !slices.Equal(got, []string{"forward", "restore"}) {
+			t.Fatalf("writes during retry = %v, want [forward restore]", got)
+		}
+
+		// Close stopped: second Recover finishes interrupted with no further write and releases lock.
+		releaseStop()
+		select {
+		case err := <-rec2Res:
+			if err != nil {
+				t.Fatalf("second Recover error = %v", err)
+			}
+		case <-time.After(10 * time.Minute):
+			t.Fatal("second Recover did not finish after stopped closed")
+		}
+		gotOp, err := c.Store.Operation(t.Context(), op.ID)
+		if err != nil || gotOp.State != "interrupted" {
+			t.Fatalf("operation after retry = %+v (err=%v), want interrupted", gotOp, err)
+		}
+		if lock, err := c.Store.Lock(t.Context()); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("lock after retry = %+v (err=%v), want no lock", lock, err)
+		}
+		if got := f.recordedWrites(); !slices.Equal(got, []string{"forward", "restore"}) {
+			t.Fatalf("writes after retry = %v, want [forward restore]", got)
+		}
+		if !sameTaskTemplate(beforeSpec, f.currentSpec()) {
+			t.Fatalf("template changed after retry")
+		}
+	})
+}
+
+func TestInterruptedScaleAttributesNoTaskFailure(t *testing.T) {
+	runFirstScale := func(t *testing.T, ctx context.Context, c *Controller, f *swarmTasks) state.Operation {
+		t.Helper()
+		op1 := admitSwarmOp(t, ctx, c.Store, f, "diag-scale-1", "scale")
+		three := 3
+		res := make(chan state.Outcome, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			res <- c.runOperation(ctx, op1, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "scale", App: "web", Replicas: &three}})
+		}()
+		defer func() { <-done }()
+		select {
+		case out := <-res:
+			if out.State != "succeeded" {
+				t.Fatalf("first scale = %+v, want succeeded", out)
+			}
+			if err := c.finish(ctx, op1, out, target{}); err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(10 * time.Minute):
+			t.Fatal("first scale did not finish")
+		}
+		return op1
+	}
+
+	t.Run("prior failed task of same generation", func(t *testing.T) {
+		c, f, _ := labelledScaleFixture(t, 2, "")
+		synctest.Test(t, func(t *testing.T) {
+			ctx := t.Context()
+			op1 := runFirstScale(t, ctx, c, f)
+			code := 1
+			f.appendTask(engine.ServiceTask{
+				ID:           "task-old-fail",
+				ServiceID:    "id",
+				ContainerID:  "c-old-fail",
+				Slot:         3,
+				State:        "failed",
+				DesiredState: "shutdown",
+				ExitCode:     &code,
+				Err:          "task: non-zero exit (1)",
+				Labels:       map[string]string{"kedgr.operation": "deploy1"},
+			})
+
+			op2 := admitSwarmOp(t, ctx, c.Store, f, "diag-scale-2", "scale")
+			if op2.ID == op1.ID {
+				t.Fatalf("second scale reused op ID %s", op1.ID)
+			}
+			intent, _ := makeCountOnlyIntent(t, f.currentSpec(), op2.ID, 4)
+			if err := c.Store.RecordIntent(ctx, op2.ID, intent); err != nil {
+				t.Fatal(err)
+			}
+
+			recCtx, recCancel := context.WithCancel(ctx)
+			recRes, recDone := startRecoverAsync(recCtx, c)
+			defer func() { recCancel(); <-recDone }()
+			select {
+			case err := <-recRes:
+				if err != nil {
+					t.Fatalf("Recover error: %v", err)
+				}
+			case <-time.After(10 * time.Minute):
+				t.Fatal("Recover did not finish")
+			}
+
+			gotOp, err := c.Store.Operation(ctx, op2.ID)
+			if err != nil || gotOp.State != "interrupted" || gotOp.Reason != "" {
+				t.Fatalf("operation = %+v (err=%v), want interrupted with empty Reason", gotOp, err)
+			}
+			if evidence := storedDiagnostics(t, c.Store, op2.ID); len(evidence) != 0 {
+				t.Fatalf("stored diagnostics = %+v, want empty", evidence)
+			}
+		})
+	})
+
+	t.Run("second scale added task failed", func(t *testing.T) {
+		c, f, _ := labelledScaleFixture(t, 2, "")
+		synctest.Test(t, func(t *testing.T) {
+			ctx := t.Context()
+			op1 := runFirstScale(t, ctx, c, f)
+			f.mu.Lock()
+			f.failing = true
+			f.mu.Unlock()
+
+			shown := make(chan struct{}, 1)
+			f.setOnListing(func(tasks []engine.ServiceTask) {
+				for _, task := range tasks {
+					if task.ID == "task-4" && task.State == "failed" {
+						select {
+						case shown <- struct{}{}:
+						default:
+						}
+						return
+					}
+				}
+			})
+
+			op2 := admitSwarmOp(t, ctx, c.Store, f, "diag-scale-2", "scale")
+			if op2.ID == op1.ID {
+				t.Fatalf("second scale reused op ID %s", op1.ID)
+			}
+			fwdCtx, fwdCancel := context.WithCancel(ctx)
+			fwdRes := make(chan state.Outcome, 1)
+			fwdDone := make(chan struct{})
+			four := 4
+			go func() {
+				defer close(fwdDone)
+				fwdRes <- c.runOperation(fwdCtx, op2, Actor{Admin: true}, Request{DeployRequest: api.DeployRequest{Kind: "scale", App: "web", Replicas: &four}})
+			}()
+			defer func() { fwdCancel(); <-fwdDone }()
+
+			select {
+			case <-shown:
+			case out := <-fwdRes:
+				t.Fatalf("second scale finished early: %+v", out)
+			case <-time.After(10 * time.Minute):
+				t.Fatal("second scale never showed failed task-4")
+			}
+			synctest.Wait()
+			fwdCancel()
+			<-fwdDone
+
+			f.setOnListing(nil)
+			recCtx, recCancel := context.WithCancel(ctx)
+			recRes, recDone := startRecoverAsync(recCtx, c)
+			defer func() { recCancel(); <-recDone }()
+			select {
+			case err := <-recRes:
+				if err != nil {
+					t.Fatalf("Recover error: %v", err)
+				}
+			case <-time.After(10 * time.Minute):
+				t.Fatal("Recover did not finish")
+			}
+
+			gotOp, err := c.Store.Operation(ctx, op2.ID)
+			if err != nil || gotOp.State != "interrupted" || gotOp.Reason != "" {
+				t.Fatalf("operation = %+v (err=%v), want interrupted with empty Reason", gotOp, err)
+			}
+			if evidence := storedDiagnostics(t, c.Store, op2.ID); len(evidence) != 0 {
+				t.Fatalf("stored diagnostics = %+v, want empty", evidence)
+			}
+		})
+	})
+
+	t.Run("listing unavailable", func(t *testing.T) {
+		c, f, _ := labelledScaleFixture(t, 2, "")
+		synctest.Test(t, func(t *testing.T) {
+			ctx := t.Context()
+			op1 := runFirstScale(t, ctx, c, f)
+			code := 1
+			f.appendTask(engine.ServiceTask{
+				ID:           "task-old-fail",
+				ServiceID:    "id",
+				ContainerID:  "c-old-fail",
+				Slot:         3,
+				State:        "failed",
+				DesiredState: "shutdown",
+				ExitCode:     &code,
+				Err:          "task: non-zero exit (1)",
+				Labels:       map[string]string{"kedgr.operation": "deploy1"},
+			})
+
+			op2 := admitSwarmOp(t, ctx, c.Store, f, "diag-scale-2", "scale")
+			if op2.ID == op1.ID {
+				t.Fatalf("second scale reused op ID %s", op1.ID)
+			}
+			intent, _ := makeCountOnlyIntent(t, f.currentSpec(), op2.ID, 4)
+			if err := c.Store.RecordIntent(ctx, op2.ID, intent); err != nil {
+				t.Fatal(err)
+			}
+			f.setFailListing(1)
+
+			recCtx, recCancel := context.WithCancel(ctx)
+			recRes, recDone := startRecoverAsync(recCtx, c)
+			defer func() { recCancel(); <-recDone }()
+			select {
+			case err := <-recRes:
+				if err != nil {
+					t.Fatalf("Recover error: %v", err)
+				}
+			case <-time.After(10 * time.Minute):
+				t.Fatal("Recover did not finish")
+			}
+
+			gotOp, err := c.Store.Operation(ctx, op2.ID)
+			if err != nil || gotOp.State != "interrupted" || gotOp.Reason != "" {
+				t.Fatalf("operation = %+v (err=%v), want interrupted with empty Reason", gotOp, err)
+			}
+			evidence := storedDiagnostics(t, c.Store, op2.ID)
+			if len(evidence) != 1 {
+				t.Fatalf("stored diagnostics = %+v, want 1 tasks unavailable item", evidence)
+			}
+			d := evidence[0]
+			if d.Kind != "task" || d.TaskID != "" || d.Container != "" || d.State != "" || d.ExitCode != nil || d.Error != "tasks unavailable" {
+				t.Fatalf("diagnostic = %+v, want Kind=task empty task fields and Error=tasks unavailable", d)
+			}
+		})
+	})
+}
