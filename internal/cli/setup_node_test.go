@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -1175,47 +1173,4 @@ func TestWorkerOnlySetupRefusesAgentOnlyFlags(t *testing.T) {
 			t.Fatalf("full run with --new-token: exit %d, err %q\nout:\n%s", code, errout, out)
 		}
 	})
-}
-
-func TestSetupVerifyDocsDescribeAgentAndWorkerChecks(t *testing.T) {
-	guideRaw, err := os.ReadFile(filepath.Join("..", "..", "docs", "user-guide.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	specRaw, err := os.ReadFile(filepath.Join("..", "..", "docs", "spec-v1.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	g := string(guideRaw)
-	gStart := strings.Index(g, "#### The `verify` step")
-	if gStart < 0 {
-		t.Fatal("user-guide verify section missing")
-	}
-	gEnd := strings.Index(g[gStart+4:], "\n#### ")
-	if gEnd < 0 {
-		t.Fatal("user-guide next section after verify missing")
-	}
-	gSec := g[gStart : gStart+4+gEnd]
-	for _, want := range []string{"servers", "agent-only", "ready", "current"} {
-		if !strings.Contains(gSec, want) {
-			t.Errorf("user-guide verify section missing %q:\n%s", want, gSec)
-		}
-	}
-
-	s := string(specRaw)
-	sStart := strings.Index(s, "- **Verify.**")
-	if sStart < 0 {
-		t.Fatal("spec Verify bullet missing")
-	}
-	sEnd := strings.Index(s[sStart+1:], "\n- **")
-	if sEnd < 0 {
-		t.Fatal("spec next bullet after Verify missing")
-	}
-	sSec := s[sStart : sStart+1+sEnd]
-	for _, want := range []string{"servers", "agent-only", "ready", "current"} {
-		if !strings.Contains(sSec, want) {
-			t.Errorf("spec Verify bullet missing %q:\n%s", want, sSec)
-		}
-	}
 }

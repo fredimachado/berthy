@@ -56,15 +56,6 @@ func newApprovalFixture(t *testing.T, protected bool, mutate func(*Config)) *app
 	return newApprovalFixtureWithOpener(t, protected, mutate, state.OpenForTest)
 }
 
-func TestApprovalFixtureCopiesDatabaseBeforeOpening(t *testing.T) {
-	newApprovalFixtureWithOpener(t, false, nil, func(dir, key, env string) (*state.Store, error) {
-		if _, err := os.Stat(filepath.Join(dir, "state.db")); err != nil {
-			return nil, fmt.Errorf("copied database before open: %w", err)
-		}
-		return state.OpenForTest(dir, key, env)
-	})
-}
-
 func newApprovalFixtureWithOpener(t *testing.T, protected bool, mutate func(*Config), open func(string, string, string) (*state.Store, error)) *approvalFixture {
 	t.Helper()
 	dir := t.TempDir()

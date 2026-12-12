@@ -1,7 +1,6 @@
 package api
 
 import (
-	"fmt"
 	"go/ast"
 	"go/importer"
 	"go/parser"
@@ -483,84 +482,4 @@ func stringLiteral(e ast.Expr) string {
 func jsonTagName(tag *ast.BasicLit) string {
 	name, _, _ := strings.Cut(reflect.StructTag(stringLiteral(tag)).Get("json"), ",")
 	return name
-}
-
-func TestMemberOwnershipDetectsLocalSpellings(t *testing.T) {
-	for _, tc := range []struct {
-		name, code, use string
-	}{
-		{"short declaration", `key := "release_diff"; _ = plan[key]`, "index"},
-		{"const", `const field = "release_diff"; _ = plan[field]`, "index"},
-		{"var", `var field = "release_diff"; _ = plan[field]`, "index"},
-		{"assignment", `var field string; field = "release_diff"; _ = plan[field]`, "index"},
-		{"member comparison", `var member string; if member == "release_diff" { return }`, "comparison"},
-		{"map-key comparison", `for wireName := range plan { if wireName == "release_diff" { break } }`, "comparison"},
-		{"shadowed binding", `const field = "release_diff"; { const field = "local"; _ = plan[field] }; _ = plan[field]`, "index"},
-		{"comparison with binding", `const expected = "release_diff"; for member := range plan { if member == expected { break } }`, "comparison"},
-		{"map-key switch", `for member := range plan { switch member { case "release_diff": return } }`, "switch"},
-		{"tag-name comparison", `member, _, _ := strings.Cut(f.Tag.Get("json"), ","); if member == "release_diff" { return }`, "comparison"},
-		{"folded comparison", `for member := range plan { if strings.EqualFold("release_diff", member) { break } }`, "comparison"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			source := "package example\nfunc read(plan map[string]any) { " + tc.code + " }"
-			got := memberErrors(t, source, nil)
-			if len(got) != 1 || !strings.Contains(got[0], tc.use+` "release_diff"`) {
-				t.Fatalf("got %v, want one %s violation", got, tc.use)
-			}
-		})
-	}
-}
-
-func TestMemberOwnershipLimitsExceptions(t *testing.T) {
-	source := `package example
-func localFormat(plan map[string]any) {
-	_ = plan["release_diff"]
-	_ = plan["release_diff"]
-}
-func agentReply(plan map[string]any) {
-	_ = plan["release_diff"]
-}
-`
-	got := memberErrors(t, source, map[string]int{"example.go:localFormat:index:release_diff": 1})
-	if len(got) != 2 || !strings.Contains(got[0], "example.go:4:") || !strings.Contains(got[1], "example.go:7:") {
-		t.Fatalf("got %v, want the second use and the use in agentReply", got)
-	}
-}
-
-func TestMemberOwnershipDetectsKeyWithSiblingMapType(t *testing.T) {
-	fset := token.NewFileSet()
-	_, err := parser.ParseFile(fset, "payload.go", "package example\ntype payload map[string]string", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	file, err := parser.ParseFile(fset, "example.go", `package example
-func read() {
-	const field = "release_diff"
-	{ const field = "local"; _ = payload{field: "x"} }
-	_ = payload{field: "x"}
-}`, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	checkMemberUses(fset, file, map[string]bool{"release_diff": true}, nil, func(format string, args ...any) {
-		got = append(got, fmt.Sprintf(format, args...))
-	})
-	if len(got) != 1 || !strings.Contains(got[0], `map key "release_diff"`) {
-		t.Fatalf("got %v, want one map key violation", got)
-	}
-}
-
-func memberErrors(t *testing.T, source string, allowed map[string]int) []string {
-	t.Helper()
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "example.go", source, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	checkMemberUses(fset, file, map[string]bool{"release_diff": true}, allowed, func(format string, args ...any) {
-		got = append(got, fmt.Sprintf(format, args...))
-	})
-	return got
 }

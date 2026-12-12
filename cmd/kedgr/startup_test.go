@@ -112,6 +112,7 @@ aliases:
 		{"validate manifest", "none", "", []string{"config", "validate"}, 0},
 		{"probe alias", "none", `"project": "demo"`, []string{"probe"}, 0},
 		{"other alias", "none", "", []string{"validate"}, 0},
+		{"invalid token store", "nonee", `KEDGR_TOKEN_STORE must be "none" or unset`, []string{"ps"}, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command(bin, tc.args...)

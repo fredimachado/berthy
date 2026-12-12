@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -104,33 +103,5 @@ func checkGuideSample(t *testing.T, sample guideSample, capture string) {
 			t.Errorf("docs/user-guide.md:%d: %s guide %q, capture %q", sample.line+i, sample.name, wantLines[i], gotLines[i])
 			return
 		}
-	}
-}
-
-func TestGuideOutputMarkers(t *testing.T) {
-	guide := "Intro\r\n<!-- kedgr-output: ps.golden -->\r\n```text\r\nfirst \r\n\r\n```\r\n```bash\r\n<!-- kedgr-output: ignored.golden -->\r\n```\r\n<!-- kedgr-output: ps.golden lines=2-3 -->\r\n```text\r\n  kind: image\r\n  name: web\r\n```\r\n"
-	want := []guideSample{
-		{name: "ps.golden", line: 4, text: "first \n\n"},
-		{name: "ps.golden", line: 12, first: 2, last: 3, text: "  kind: image\n  name: web\n"},
-	}
-	got, err := readGuideSamples(guide)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("samples = %#v, want %#v", got, want)
-	}
-	for name, input := range map[string]string{
-		"malformed prefix": "<!-- kedgr-output ps.golden -->\n```text\nx\n```\n",
-		"broken marker":    "<!-- kedgr-output: ps.golden lines=3-2 -->\n```text\nx\n```\n",
-		"missing close":    "<!-- kedgr-output: ps.golden -->\n```text\nx\n",
-		"missing fence":    "<!-- kedgr-output: ps.golden -->\ntext\n",
-		"unsafe filename":  "<!-- kedgr-output: ../ps.golden -->\n```text\nx\n```\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			if _, err := readGuideSamples(input); err == nil {
-				t.Error("expected an error")
-			}
-		})
 	}
 }

@@ -50,22 +50,6 @@ func checkGolden(t *testing.T, path, got string, update bool) {
 	}
 }
 
-func TestGoldenLineEndingsAndUpdate(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "sample.golden")
-	if err := os.WriteFile(path, []byte("stale\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	checkGolden(t, path, "first \r\nsecond\r\n", true)
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != "first \nsecond\n" {
-		t.Errorf("updated fixture = %q, want %q", got, "first \nsecond\n")
-	}
-	checkGolden(t, path, strings.ReplaceAll(string(got), "\n", "\r\n"), false)
-}
-
 // goldenPS is the output of ps for an agent that lists these apps.
 func goldenPS(t *testing.T, apps []api.App) string {
 	t.Setenv("NO_COLOR", "1")

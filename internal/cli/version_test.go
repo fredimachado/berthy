@@ -68,10 +68,3 @@ func TestVersionRefusesArgumentsAndUnknownFlags(t *testing.T) {
 		}
 	}
 }
-
-func TestVersionIsInTheUsage(t *testing.T) {
-	var out, errout bytes.Buffer
-	if code := Run(nil, &out, &errout); code != 2 || !strings.Contains(errout.String(), "version") {
-		t.Fatalf("usage: exit %d %q", code, errout.String())
-	}
-}

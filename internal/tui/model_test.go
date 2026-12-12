@@ -584,12 +584,12 @@ func TestApprovalTitle(t *testing.T) {
 
 func TestTokenNeverShown(t *testing.T) {
 	m := loadedModel(t, 120, 40)
-	send(m, errMsg{src: "apps", text: "agent returned HTTP 500: secret-token-value"})
-	// The client redacts before the message exists; here the model must still not add the token itself.
+	// The client redacts before an error message reaches the model; here the model must not render m.c.target.Token itself.
+	send(m, errMsg{src: "apps", text: "agent returned HTTP 500: internal error"})
 	for _, tb := range []string{"1", "2", "3", "4"} {
 		keys(m, tb)
-		if strings.Contains(strings.ReplaceAll(plain(m), "secret-token-value", ""), m.c.target.Token) {
-			t.Fatal("token shown")
+		if strings.Contains(plain(m), m.c.target.Token) {
+			t.Fatalf("tab %s leaked token", tb)
 		}
 	}
 	m.shutdown()

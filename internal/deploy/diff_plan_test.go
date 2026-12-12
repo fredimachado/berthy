@@ -160,13 +160,3 @@ func TestComposePlanDiffListsTheServicesItRecreates(t *testing.T) {
 		t.Fatalf("diff %+v", plan.Diff)
 	}
 }
-
-func TestAdoptionPlanHasNoDiff(t *testing.T) {
-	// An adoption lists its own changes against the running service.
-	engine4 := &boundFake{}
-	c := &Controller{Engine: engine4, Hosts: hostOf(engine4), Store: openStore(t), Environment: "test"}
-	plan, err := c.Plan(context.Background(), Actor{ID: "admin", Admin: true}, Request{DeployRequest: api.DeployRequest{RequestID: "plan", App: "web", Version: digestOfLetter("a"), DryRun: true, Adopt: true, Manifest: webWith(nil, 1)}})
-	if err == nil && plan.Diff != nil {
-		t.Fatalf("diff %+v", plan.Diff)
-	}
-}

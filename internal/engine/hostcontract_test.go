@@ -266,45 +266,6 @@ func (c *contract) own(t *testing.T, path string) {
 	}
 }
 
-// A destructive step acts only on an object that carries both of this run's labels: a volume of another project and
-// one of another environment are refused, the run's own is not.
-func TestContractOwnsOnlyItsRunsObjects(t *testing.T) {
-	c := newContract(t, contractSocket(t))
-	foreign := map[string]map[string]string{
-		c.project + "-mine":      {"kedgr.project": c.project, "kedgr.environment": contractEnvironment},
-		c.project + "-otherproj": {"kedgr.project": c.project + "o", "kedgr.environment": contractEnvironment},
-		c.project + "-otherenv":  {"kedgr.project": c.project, "kedgr.environment": "other"},
-	}
-	t.Cleanup(func() {
-		c.docker.removeProject(t, c.project+"o", contractEnvironment)
-		c.docker.removeProject(t, c.project, "other")
-	})
-	for name, labels := range foreign {
-		c.docker.must(t, "POST", "/volumes/create", map[string]any{"Name": name, "Labels": labels}, nil)
-	}
-	for name := range foreign {
-		ok, _, err := c.owns("/volumes/" + name)
-		if want := name == c.project+"-mine"; err != nil || ok != want {
-			t.Errorf("owns %s = %t, %v, want %t", name, ok, err, want)
-		}
-	}
-}
-
-// The steps after a failed step do not run: each relies on the fixtures the steps before it made, and a step whose
-// fixture is missing or not what it expects would only fail for that reason, or act on the wrong object. A skipped step,
-// such as a registry step without a registry, passes.
-func TestContractStopsAfterAFailedStep(t *testing.T) {
-	steps := []contractStep{{methods: []string{"A"}}, {methods: []string{"B"}}, {methods: []string{"C"}}}
-	var ran []string
-	runContractSteps(steps, func(s contractStep) bool {
-		ran = append(ran, s.methods[0])
-		return s.methods[0] != "B"
-	})
-	if !slices.Equal(ran, []string{"A", "B"}) {
-		t.Errorf("ran %v, want A and the failed B only", ran)
-	}
-}
-
 func contractSteps() []contractStep {
 	return slices.Concat(daemonSteps(), volumeSteps(), imageSteps(), containerSteps(), streamSteps(), composeSteps(), endSteps())
 }

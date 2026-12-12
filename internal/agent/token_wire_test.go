@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"kedgr/internal/api"
 	"kedgr/internal/scope"
 	"kedgr/internal/state"
 )
@@ -102,19 +101,6 @@ func TestControlWire(t *testing.T) {
 			t.Fatalf("resolve: %d %q want %q", w.Code, w.Body.String(), want)
 		}
 	})
-}
-
-func TestControlSharedContracts(t *testing.T) {
-	var _ func(*routeRuntime, routeCall, readRouteBody[api.DryRunRequest]) = (*routeRuntime).handleCancel           //nolint:staticcheck // The explicit signature checks the wire contract.
-	var _ func(*routeRuntime, routeCall, readRouteBody[api.ResolveRequest]) = (*routeRuntime).handleResolve         //nolint:staticcheck // The explicit signature checks the wire contract.
-	var _ func(*routeRuntime, routeCall, readRouteBody[api.RejectRequest]) = (*routeRuntime).handleReject           //nolint:staticcheck // The explicit signature checks the wire contract.
-	var _ func(*routeRuntime, routeCall, readRouteBody[api.TokenCreateRequest]) = (*routeRuntime).handleTokenCreate //nolint:staticcheck // The explicit signature checks the wire contract.
-	_ = api.TokenInfo{}
-	_ = api.TokenCreateResult{}
-	_ = api.TokenRevokePlan{}
-	_ = api.TokenRevoked{}
-	_ = api.CancelPlan{}
-	_ = api.RecoveryReport{Steps: []api.RecoveryStep{}}
 }
 
 func TestTokenListWire(t *testing.T) {

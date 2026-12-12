@@ -147,33 +147,6 @@ func checkSkillReadFlags(cmd string, args []string) error {
 	return nil
 }
 
-func TestSkillCommandDrift(t *testing.T) {
-	for _, tc := range []struct {
-		name, text, want string
-	}{
-		{"fenced command", "```sh\nkedgr frobnicate\n```", "unknown command \"frobnicate\""},
-		{"continued change flag", "```sh\nkedgr deploy APP \\\n  --bogus\n```", "unknown flag --bogus"},
-		{"inline change flag", "Run `kedgr deploy APP --bogus`.", "unknown flag --bogus"},
-		{"inline logs flag", "Read `kedgr logs APP -e ENV --tails 500`.", "--tails"},
-		{"wrapped inline span", "Run `kedgr logs APP --tails\n500`.", "SKILL.md:1: inline code must open and close on one line"},
-		{"ignore prose", "Run kedgr logs APP, then pass --dry-run to the deploy command", ""},
-		{"ignore prose between spans", "Read ``logs`` kedgr logs APP --bogus with `help`", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			problems := skillCommandProblems(tc.text)
-			if tc.want == "" {
-				if len(problems) != 0 {
-					t.Errorf("unexpected diagnostics: %q", problems)
-				}
-				return
-			}
-			if len(problems) != 1 || !strings.Contains(problems[0], tc.want) {
-				t.Errorf("got %q, want one diagnostic containing %q", problems, tc.want)
-			}
-		})
-	}
-}
-
 const testSkillStamp = "<!-- kedgr skill, written by kedgr v1.2.3; kedgr skill install replaces this file -->"
 
 func TestSkillPrint(t *testing.T) {

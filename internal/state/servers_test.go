@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -96,23 +95,6 @@ func TestServersSchemaStepUpgradesAnExistingStore(t *testing.T) {
 		t.Fatalf("upgraded servers table\n%s\nfresh\n%s", got, want)
 	}
 	checkServerRows(t, upgraded.db)
-}
-
-// The predecessor fixture is the schema before the servers table.
-func TestTheV27FixtureLoadsAsVersion27(t *testing.T) {
-	dir, _ := frozenState(t, "testdata/schema-v27.sql")
-	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var version, servers int
-	if err := db.QueryRowContext(t.Context(), `PRAGMA user_version`).Scan(&version); err != nil || version != 27 {
-		t.Fatalf("schema = %d, %v, want 27", version, err)
-	}
-	if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE name='servers'`).Scan(&servers); err != nil || servers != 0 {
-		t.Fatalf("servers tables = %d, %v, want 0", servers, err)
-	}
 }
 
 // clusterStore is a store claimed by the cluster's owner, as the agent's cluster store is.

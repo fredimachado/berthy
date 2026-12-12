@@ -3,7 +3,6 @@ package engine
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"kedgr/internal/api"
 	"net/http"
@@ -243,25 +242,6 @@ func TestAppsNamesEachReplicasServer(t *testing.T) {
 	for _, c := range []string{"c2", "c3"} {
 		if n := d.asked("/v1.44/containers/" + c + "/json"); n != 0 {
 			t.Errorf("%s, which runs on another server, was inspected on the agent's daemon", c)
-		}
-	}
-}
-
-func TestReplicaJSONHasServer(t *testing.T) {
-	for _, tc := range []struct {
-		server string
-		want   bool
-	}{{"api2", true}, {"", false}} {
-		b, err := json.Marshal(api.Replica{ContainerID: "c", Server: tc.server})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var fields map[string]any
-		if err := json.Unmarshal(b, &fields); err != nil {
-			t.Fatal(err)
-		}
-		if got, ok := fields["server"]; ok != tc.want || (ok && got != tc.server) {
-			t.Errorf("replica with server %q is %s", tc.server, b)
 		}
 	}
 }

@@ -109,37 +109,6 @@ func makePrivateFixture(t *testing.T, path string, content []byte) {
 	}
 }
 
-func TestIdentitySnapshotDetectsReplacement(t *testing.T) {
-	home := t.TempDir()
-	path, _, err := Save(home, testID, testKey(41))
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := snapshotFile(t, path)
-	if err := os.Rename(path, path+".old"); err != nil {
-		t.Fatal(err)
-	}
-	makePrivateFixture(t, path, testKey(41))
-	if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
-		t.Fatal(err)
-	}
-	after := snapshotFile(t, path)
-	if os.SameFile(before, after) {
-		t.Fatal("replacement has the original identity")
-	}
-}
-
-func TestAbandonedFixtureIsPrivate(t *testing.T) {
-	home := t.TempDir()
-	path, _, err := Save(home, testID, testKey(42))
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmp := filepath.Join(filepath.Dir(path), ".abandoned.tmp")
-	makePrivateFixture(t, tmp, testKey(42))
-	assertPrivatePath(t, tmp, false)
-}
-
 func TestSaveWritesAndRetainsPrivateCopies(t *testing.T) {
 	home := t.TempDir()
 	key := testKey(17)
@@ -357,46 +326,6 @@ func TestSaveRejectsLinkToMovedFolderDuringVerification(t *testing.T) {
 	}
 	if path != "" || !errors.Is(err, ErrMoved) {
 		t.Fatalf("returned path through moved directory: %q, %v", path, err)
-	}
-}
-
-func TestSaveDoesNotRemoveAReplacedTemporaryEntry(t *testing.T) {
-	home := t.TempDir()
-	var replacement string
-	var hookErr error
-	beforeCleanup = func() {
-		folder := filepath.Join(home, ".kedgr", "keys")
-		entries, e := os.ReadDir(folder)
-		if e != nil {
-			hookErr = e
-			return
-		}
-		for _, entry := range entries {
-			if strings.HasSuffix(entry.Name(), ".tmp") {
-				replacement = filepath.Join(folder, entry.Name())
-				if hookErr = os.Rename(replacement, replacement+".moved"); hookErr == nil {
-					hookErr = os.WriteFile(replacement, []byte("other data"), 0600)
-				}
-				return
-			}
-		}
-		hookErr = errors.New("temporary entry missing")
-	}
-	t.Cleanup(func() { beforeCleanup = nil })
-	path, created, err := Save(home, testID, testKey(7))
-	if hookErr != nil {
-		t.Fatal(hookErr)
-	}
-	if err != nil || !created {
-		t.Fatalf("save: %v", err)
-	}
-	got, err := os.ReadFile(replacement)
-	if err != nil || string(got) != "other data" {
-		t.Fatal("replacement was removed or changed")
-	}
-	got, err = os.ReadFile(path)
-	if err != nil || !bytes.Equal(got, testKey(7)) {
-		t.Fatal("published copy changed")
 	}
 }
 

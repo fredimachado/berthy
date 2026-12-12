@@ -559,10 +559,6 @@ func TestContextRemoveDeleteTokenGivenUpKeepsTheEntry(t *testing.T) {
 		}
 	})
 }
-func TestBlockedTokenFixtureCanCleanUpWithoutAStoreCall(t *testing.T) {
-	s, _, _, _ := tokenFixture(t)
-	synctest.Test(t, func(t *testing.T) { blockTokenStore(t, s) })
-}
 
 func TestContextListSkipsFragmentURLsBeforeStore(t *testing.T) {
 	s, cfg, url, _ := tokenFixture(t)

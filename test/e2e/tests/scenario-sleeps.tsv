@@ -77,7 +77,6 @@ test/e2e/scenarios/35-compose-one-shot.sh	31	    entrypoint: ["sleep", "3600"]	K
 test/e2e/scenarios/35-compose-one-shot.sh	89	    entrypoint: ["sh", "-c", "sleep 2"]	Delay the one-shot migration so deploy must wait for it.
 test/e2e/scenarios/35-compose-one-shot.sh	92	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
 test/e2e/scenarios/36a-workload-names.sh	45	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
-test/e2e/scenarios/36b-retained-compose-volume.sh	23	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
 test/e2e/scenarios/37-projects.sh	50	    command: ["sh", "-c", "trap 'exit 1' TERM; touch /data/ready; while [ ! -e /data/go ]; do sleep 1 & wait \$!; done"]	Space file checks while the held job waits for release.
 test/e2e/scenarios/37-projects.sh	71	    entrypoint: ["sleep", "3600"]	Keep the compose fixture container running for the scenario.
 test/e2e/scenarios/37-projects.sh	159	    sleep 0.5	Poll for project statistics.

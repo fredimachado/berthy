@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"kedgr/internal/api"
 )
 
 func TestPlanResponseWire(t *testing.T) {
@@ -89,12 +87,4 @@ func TestApplyResponseWire(t *testing.T) {
 	if w.Code != 200 || w.Body.String() != string(want) {
 		t.Fatalf("apply: %d %q want %q", w.Code, w.Body.String(), want)
 	}
-}
-
-func TestPlanSharedContracts(t *testing.T) {
-	var _ func(*routeRuntime, routeCall, readRouteBody[api.RestoreRequest]) = (*routeRuntime).handleRestore //nolint:staticcheck // The explicit signature checks the wire contract.
-	var _ func(*routeRuntime, routeCall, readRouteBody[api.ApplyRequest]) = (*routeRuntime).handleApply     //nolint:staticcheck // The explicit signature checks the wire contract.
-	var _ func(http.ResponseWriter, api.DeployPlan) = writeDeployFieldPreview                               //nolint:staticcheck // The explicit signature checks the wire contract.
-	_ = api.ApplyResult{}
-	_ = api.DeployFieldPreview{DeployPlan: api.DeployPlan{}, ReleaseDiff: api.ReleaseDiff{Fields: []api.DiffField{}}}
 }

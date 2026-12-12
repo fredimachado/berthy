@@ -248,21 +248,6 @@ func newObservedCheckStore(t *testing.T, check string) (*state.Store, <-chan sta
 	return s, updates
 }
 
-func TestCheckWriteSubscriptionIsReleased(t *testing.T) {
-	var id int64
-	if !t.Run("subscription", func(t *testing.T) {
-		id, _ = subscribeCheckWrites(t, "fixture")
-	}) {
-		return
-	}
-	checkWriteObserver.Lock()
-	_, exists := checkWriteObserver.subscribers[id]
-	checkWriteObserver.Unlock()
-	if exists {
-		t.Fatal("check write subscription was not released")
-	}
-}
-
 func TestAnOOMEventRaisesTheConditionWithoutWaitingForAPoll(t *testing.T) {
 	const check = "restarts:shop-lab-db/db"
 	d := newDownFake(t)

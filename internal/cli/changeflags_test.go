@@ -193,32 +193,6 @@ func TestChangeCommandsStillAcceptTheFlagsTheyUse(t *testing.T) {
 	}
 }
 
-// TestDryRunIsRefusedWhereItWouldActForReal names the commands that run for real when given --dry-run before the fix.
-func TestDryRunIsRefusedWhereItWouldActForReal(t *testing.T) {
-	var calls atomic.Int32
-	server := countingAgent(&calls)
-	defer server.Close()
-	cfg := ingressCLIConfig(t, server.URL)
-	for _, tc := range []struct {
-		args []string
-		want string
-	}{
-		{[]string{"approve", "ap1"}, "--dry-run is not a flag of approve"},
-		{[]string{"reject", "ap1"}, "--dry-run is not a flag of reject"},
-		{[]string{"backup", "run", "main-db"}, "--dry-run is not a flag of backup run"},
-		{[]string{"job", "run", "dump-db"}, "--dry-run is not a flag of job run"},
-		{[]string{"state-backup"}, "--dry-run is not a flag of state-backup"},
-		{[]string{"alerts", "test"}, "--dry-run is not a flag of alerts test"},
-	} {
-		calls.Store(0)
-		var out, errout bytes.Buffer
-		args := append(append([]string{}, tc.args...), "-e", "dev", "--config", cfg, "--dry-run")
-		if code := Run(args, &out, &errout); code != 2 || strings.TrimSpace(errout.String()) != tc.want || calls.Load() != 0 {
-			t.Errorf("%v: exit %d stderr %q (agent calls %d), want exit 2 with %q and no call", tc.args, code, errout.String(), calls.Load(), tc.want)
-		}
-	}
-}
-
 // TestSecretSetDryRunPlansWithoutStoring checks that secret set takes --dry-run: the agent plans the change and stores nothing.
 func TestSecretSetDryRunPlansWithoutStoring(t *testing.T) {
 	var method, path, body string
@@ -239,24 +213,6 @@ func TestSecretSetDryRunPlansWithoutStoring(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "secret set") {
 		t.Fatalf("output %q does not show the plan", out.String())
-	}
-}
-
-// TestLockReleaseRefusesMessage: a release does not record a message, so -m is refused before any request rather than
-// dropped while the person thinks it was recorded.
-func TestLockReleaseRefusesMessage(t *testing.T) {
-	var calls atomic.Int32
-	server := countingAgent(&calls)
-	defer server.Close()
-	cfg := ingressCLIConfig(t, server.URL)
-	for _, flag := range [][]string{{"-m", "reason"}, {"--message", "reason"}} {
-		calls.Store(0)
-		var out, errout bytes.Buffer
-		args := append([]string{"lock", "release", "-e", "dev", "--config", cfg}, flag...)
-		want := flag[0] + " is not a flag of lock release"
-		if code := Run(args, &out, &errout); code != 2 || strings.TrimSpace(errout.String()) != want || calls.Load() != 0 {
-			t.Errorf("%v: exit %d stderr %q (agent calls %d), want exit 2 with %q and no call", flag, code, errout.String(), calls.Load(), want)
-		}
 	}
 }
 

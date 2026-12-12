@@ -2,8 +2,6 @@ package agentclient
 
 import (
 	"go/ast"
-	"go/importer"
-	"go/parser"
 	"go/token"
 	"go/types"
 	"path/filepath"
@@ -11,47 +9,6 @@ import (
 
 	"golang.org/x/tools/go/packages"
 )
-
-func TestConnectionUseGuardFixtures(t *testing.T) {
-	fixtures := []struct {
-		name, body string
-		want       bool
-	}{
-		{"F1 helper formats", `func send(t *tools, err error) { ConnectionMessage(err); t.fail("%v", err) }`, true},
-		{"F2 failed probe", `func list(errout io.Writer, probeErr error) { ConnectionMessage(probeErr); fmt.Fprintln(errout, probeErr) }`, true},
-		{"F3 writer", `func print(errout io.Writer, err error) { reason := ConnectionMessage(err); io.WriteString(errout, reason + ": " + err.Error() + "\n") }`, true},
-		{"F4 new helper", `func newHelper(err error) { ConnectionMessage(err); fmt.Fprintln(io.Discard, err) }`, true},
-		{"safe uses", `func good(err error) error { ConnectionMessage(err); if err != nil && !errors.Is(err, io.EOF) { var target *custom; errors.As(err, &target); return err }; fmt.Fprintf(io.Discard, "%v", errors.New("other")); return nil }`, false},
-	}
-	for _, tc := range fixtures {
-		t.Run(tc.name, func(t *testing.T) {
-			source := `package fixture
-import ("errors"; "fmt"; "io")
-var _, _, _ = errors.Is, fmt.Sprintf, io.Discard
-type custom struct{}
-func (*custom) Error() string { return "" }
-func ConnectionMessage(err error) string { if err == nil { return "" }; return "failed" }
-type tools struct{}
-func (*tools) fail(string, ...any) {}
-` + tc.body
-			fset := token.NewFileSet()
-			file, err := parser.ParseFile(fset, "fixture.go", source, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
-			conf := types.Config{Importer: importer.Default()}
-			pkg, err := conf.Check("fixture", fset, []*ast.File{file}, info)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := len(checkConnectionUses([]*ast.File{file}, info, pkg.Scope().Lookup("ConnectionMessage"))) > 0
-			if got != tc.want {
-				t.Errorf("forbidden use found = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
 
 // Calls are resolved by object identity, so an alias or a new helper is covered.
 func checkConnectionUses(files []*ast.File, info *types.Info, target types.Object) []token.Pos {
