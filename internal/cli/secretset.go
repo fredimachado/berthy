@@ -304,11 +304,47 @@ func manifestRegistry(dir, env, project, name string) string {
 	return regs[0]
 }
 
-// secretValue returns the value `secret set` stores and the registry it is for. From a pipe it reads standard input to its
-// end, as before, and the registry is the flag's. At a terminal it first asks the agent what it holds (stored; ok is false
-// when the agent could not say, and has printed why), says when the value replaces a stored one, prints the guide, asks,
-// and reads the value hidden. code is non-zero when there is no value to store.
+// inferredRegistry returns the manifest's registry host for f when --registry was not passed on the command line.
+func inferredRegistry(f commandFlags) string {
+	if slices.Contains(f.given, "--registry") || len(f.pos) < 2 || f.project == "" {
+		return ""
+	}
+	return manifestRegistry(f.dir, f.env, f.project, f.pos[1])
+}
+
+// secretRegistry chooses the registry for secret set NAME. An explicit --registry always wins (inferred is empty
+// whenever --registry was passed). When NAME is already stored, a pipe sends "" so the agent keeps the stored registry,
+// and a terminal keeps prior.Registry for the guide, check and request. When NAME is not stored yet, inferred applies
+// on both paths.
+func secretRegistry(flagRegistry, inferred string, prior *storedSecret, interactive bool) string {
+	if flagRegistry != "" {
+		return flagRegistry
+	}
+	if prior != nil {
+		if interactive {
+			return prior.Registry
+		}
+		return ""
+	}
+	return inferred
+}
+
+func findStoredSecret(held []storedSecret, name string) *storedSecret {
+	if i := slices.IndexFunc(held, func(s storedSecret) bool { return s.Name == name }); i >= 0 {
+		return &held[i]
+	}
+	return nil
+}
+
+// secretValue returns the value `secret set` stores and the registry it is for. When --registry is omitted and the
+// manifest names the secret as one registry's password_secret (with no app reader), that host applies only on the first
+// set, when the secret is not stored yet; a stored secret keeps its registry. From a pipe it reads standard input to its
+// end, skips the guide, prompt and check, and asks the agent what it holds only when the manifest supplies a candidate
+// host. At a terminal it always asks the agent what it holds (stored; ok is false when the agent could not say, and has
+// printed why), says when the value replaces a stored one, prints the guide, asks, and reads the value hidden. code is
+// non-zero when there is no value to store.
 func secretValue(ctx context.Context, f commandFlags, errout io.Writer, stored func() ([]storedSecret, bool), token string) (value, registry string, code int) {
+	inferred := inferredRegistry(f)
 	read, interactive := hiddenInput()
 	if !interactive {
 		stop := exitOnPipeSignal(ctx)
@@ -338,25 +374,30 @@ func secretValue(ctx context.Context, f commandFlags, errout io.Writer, stored f
 			fmt.Fprintln(errout, "no value entered")
 			return "", "", 1
 		}
-		return string(value), f.registry, 0
+		var prior *storedSecret
+		if inferred != "" {
+			held, ok := stored()
+			if !ok {
+				return "", "", 1
+			}
+			prior = findStoredSecret(held, f.pos[1])
+		}
+		return string(value), secretRegistry(f.registry, inferred, prior, false), 0
 	}
 	name := f.pos[1]
 	held, ok := stored()
 	if !ok {
 		return "", "", 1
 	}
-	registry = f.registry
-	if i := slices.IndexFunc(held, func(s storedSecret) bool { return s.Name == name }); i >= 0 {
-		prior := held[i]
+	prior := findStoredSecret(held, name)
+	if prior != nil {
 		if prior.Registry != "" {
 			fmt.Fprintf(errout, "%s is stored as the password for %s. The new value replaces it.\n", name, safeSecretText(prior.Registry, token))
 		} else {
 			fmt.Fprintf(errout, "%s is already stored. The new value replaces it.\n", name)
 		}
-		if registry == "" {
-			registry = prior.Registry
-		}
 	}
+	registry = secretRegistry(f.registry, inferred, prior, true)
 	m, err := manifest.Load(f.dir, f.env)
 	if err != nil {
 		m = nil
