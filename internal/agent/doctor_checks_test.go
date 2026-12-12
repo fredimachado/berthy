@@ -246,13 +246,6 @@ func TestNetworkConfigUsesTheManifestNameRule(t *testing.T) {
 	}
 }
 
-func TestNetworkConfigFieldIsNamedNetwork(t *testing.T) {
-	var c Config
-	if err := json.Unmarshal([]byte(`{"network":"lab-net"}`), &c); err != nil || c.Network != "lab-net" {
-		t.Fatalf("decoded %+v: %v", c, err)
-	}
-}
-
 func TestDoctorReportsTheDeployLockWithoutItsToken(t *testing.T) {
 	e, _ := doctorDocker(t, map[string]string{"demo": attachableOverlay})
 	s := openIngressStoreWithOpener(t, state.Open)

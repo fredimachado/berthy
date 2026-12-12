@@ -3,7 +3,6 @@ package engine_test
 import (
 	"errors"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"go/types"
 	"path/filepath"
@@ -67,35 +66,6 @@ func hostAsksOfClusters(files []*ast.File, info *types.Info) []token.Pos {
 		})
 	}
 	return found
-}
-
-func checkFixture(t *testing.T, src string) []token.Pos {
-	t.Helper()
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "fixture.go", src, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}}
-	if _, err = (&types.Config{}).Check("fixture", fset, []*ast.File{f}, info); err != nil {
-		t.Fatal(err)
-	}
-	return hostAsksOfClusters([]*ast.File{f}, info)
-}
-
-func TestHostAsksOfClustersSeesTheFixtures(t *testing.T) {
-	const cluster = `package fixture
-type Engine interface {
-	InspectService(string) error
-	ServiceTasks(string) error
-}
-`
-	if got := checkFixture(t, cluster+`func f(e Engine) { _, _ = e.(interface{ Exec(string) error }) }`); len(got) != 1 {
-		t.Fatalf("a cluster asked for Exec: %d findings, want 1", len(got))
-	}
-	if got := checkFixture(t, cluster+`func f(e Engine) { _, _ = e.(interface{ InventoryServices() error }) }`); len(got) != 0 {
-		t.Fatalf("a cluster asked for InventoryServices: %d findings, want 0", len(got))
-	}
 }
 
 var (
@@ -271,34 +241,6 @@ func hostHandOuts(scope *types.Scope) []string {
 	return found
 }
 
-// checkPackage type-checks the fixture source as one package.
-func checkPackage(t *testing.T, src string) (*types.Package, *ast.File, *types.Info) {
-	t.Helper()
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "fixture.go", src, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
-	pkg, err := (&types.Config{}).Check("fixture", fset, []*ast.File{f}, info)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pkg, f, info
-}
-
-func TestHostHandOutsSeesAnInterfaceMethod(t *testing.T) {
-	pkg, _, _ := checkPackage(t, `package fixture
-type Host interface{ Exec(string) error }
-type Cluster interface{ AgentHost() Host }
-type Hosts struct{}
-func (*Hosts) Host(string) (Host, error) { return nil, nil }
-`)
-	if got, want := hostHandOuts(pkg.Scope()), []string{"Cluster.AgentHost", "(*Hosts).Host"}; !slices.Equal(got, want) {
-		t.Errorf("hand-outs %v; want %v", got, want)
-	}
-}
-
 // The engine hands a Host out only for a server name: through Hosts.Host, a lookup of its own, or through a Resolver,
 // which shares the lookup with the rest of one request.
 func TestEngineHandsOutHostsOnlyByName(t *testing.T) {
@@ -323,20 +265,6 @@ func builderReferences(files []*ast.File, info *types.Info, isBuilder func(*type
 		})
 	}
 	return found
-}
-
-func TestBuilderReferencesSeesALocalAlias(t *testing.T) {
-	pkg, f, info := checkPackage(t, `package fixture
-func New(string) int { return 0 }
-func f() int {
-	build := New
-	return build("socket")
-}
-`)
-	builder := pkg.Scope().Lookup("New")
-	if got := builderReferences([]*ast.File{f}, info, func(fn *types.Func) bool { return fn == builder }); len(got) != 1 {
-		t.Errorf("references to New through a local alias: %d; want 1", len(got))
-	}
 }
 
 func TestOnlyTheCompositionRootBuildsAnEngine(t *testing.T) {

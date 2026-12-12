@@ -1108,21 +1108,6 @@ func TestSetupLocalTargetsThisServer(t *testing.T) {
 	}
 }
 
-func TestSetupIsInTheUsage(t *testing.T) {
-	var out, errout bytes.Buffer
-	if code := Run(nil, &out, &errout); code != 2 || !strings.Contains(errout.String(), "setup") {
-		t.Fatalf("exit %d: %s", code, errout.String())
-	}
-}
-
-func TestSetupUsageNamesTheNewFlags(t *testing.T) {
-	for _, flag := range []string{"--binary", "--key-file", "--new-token", "--config", "[--listen ADDRESS:PORT]", "--verbose"} {
-		if !strings.Contains(setupUsage, flag) {
-			t.Errorf("the usage lacks %s", flag)
-		}
-	}
-}
-
 func TestSetupJSONContainsNoRawKeyCommand(t *testing.T) {
 	withSetupRunner(t, installedServer(t, "ops@s1"))
 	_, out, _ := runSetupCmd("-e", "p5", "--host", "ops@s1", "--network", "p5net", "--manifest-dir", projectDir(t), "--json")

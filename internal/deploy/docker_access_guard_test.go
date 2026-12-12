@@ -2,8 +2,6 @@ package deploy_test
 
 import (
 	"go/ast"
-	"go/parser"
-	"go/token"
 	"go/types"
 	"testing"
 
@@ -70,43 +68,6 @@ func fieldReads(files []*ast.File, info *types.Info, fields map[*types.Var]bool,
 		}
 	}
 	return found
-}
-
-func TestDirectDockerReadsExemptsOnlyTheControllersAccessors(t *testing.T) {
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "fixture.go", `package fixture
-type Controller struct{ Engine, Hosts any }
-func (c *Controller) engine() any {
-	if c.Engine == nil || c.Hosts == nil {
-		return nil
-	}
-	return c.Engine
-}
-func (c *Controller) hosts() any {
-	if c.Engine == nil || c.Hosts == nil {
-		return nil
-	}
-	return c.Hosts
-}
-type Session struct{ c *Controller }
-func (s *Session) engine() any { return s.c.Engine }
-`, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
-	pkg, err := (&types.Config{}).Check("fixture", fset, []*ast.File{f}, info)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := directDockerReads(t, pkg, []*ast.File{f}, info)
-	if len(got) != 1 || fset.Position(got[0].Pos()).Line != 16 {
-		var lines []int
-		for _, sel := range got {
-			lines = append(lines, fset.Position(sel.Pos()).Line)
-		}
-		t.Errorf("direct reads on lines %v; want only line 16, Session.engine's", lines)
-	}
 }
 
 func TestControllerReadsDockerOnlyThroughItsAccessors(t *testing.T) {

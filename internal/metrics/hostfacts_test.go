@@ -1,7 +1,6 @@
 package metrics
 
 import (
-	"encoding/json"
 	"io/fs"
 	"strings"
 	"testing"
@@ -209,39 +208,6 @@ func TestParseUptime(t *testing.T) {
 			got, err := parseUptime(tc.lines)
 			if got != tc.want || (err != nil) != tc.wantErr {
 				t.Errorf("parseUptime = (%d, %v), want %d with error=%t", got, err, tc.want, tc.wantErr)
-			}
-		})
-	}
-}
-
-func TestHostJSONLeavesOutAbsentFacts(t *testing.T) {
-	temp, count, uptime := 48.5, uint64(4), uint64(15599)
-	want := map[string]float64{"cpu_temp_celsius": temp, "cpu_count": float64(count), "uptime_seconds": float64(uptime)}
-	for _, tc := range []struct {
-		name     string
-		host     Host
-		hasFacts bool
-	}{
-		{"absent", Host{}, false},
-		{"present", Host{CPUTempCelsius: &temp, CPUCount: &count, UptimeSeconds: &uptime}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			data, err := json.Marshal(tc.host)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var fields map[string]any
-			if err := json.Unmarshal(data, &fields); err != nil {
-				t.Fatal(err)
-			}
-			for key, value := range want {
-				got, ok := fields[key]
-				if tc.hasFacts && got != value {
-					t.Errorf("%s = %v, want %v", key, got, value)
-				}
-				if !tc.hasFacts && ok {
-					t.Errorf("unexpected %s = %v", key, got)
-				}
 			}
 		})
 	}

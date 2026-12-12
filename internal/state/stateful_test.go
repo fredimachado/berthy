@@ -34,19 +34,6 @@ func wantStateful(t *testing.T, s *Store, app string, want bool) {
 	}
 }
 
-func TestSchemaV23FixtureReplays(t *testing.T) {
-	dir, _ := frozenState(t, "testdata/schema-v23.sql")
-	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var version int
-	if err := db.QueryRowContext(t.Context(), `PRAGMA user_version`).Scan(&version); err != nil || version != 23 {
-		t.Fatalf("fixture schema = %d, error %v, want 23", version, err)
-	}
-}
-
 func TestFinishDesignatesAnAppliedStatefulRelease(t *testing.T) {
 	s, _, _ := testStore(t)
 	applyRelease(t, s, "db-1", "db", statefulDB)

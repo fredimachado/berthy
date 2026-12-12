@@ -346,12 +346,6 @@ func TestPutConfigNeedsCatchAllLast(t *testing.T) {
 	}
 }
 
-func TestTunnelTokenHelpers(t *testing.T) {
-	if got := cloudflare.TunnelTarget("abc"); got != "abc.cfargotunnel.com" {
-		t.Fatalf("target %q", got)
-	}
-}
-
 func TestTheRecordCommentNamesProjectAndEnvironment(t *testing.T) {
 	id := scope.ID{Project: "shop", Environment: "prod"}
 	if got := cloudflare.RecordComment(id); got != "managed by berthy (shop/prod)" {

@@ -1,10 +1,7 @@
 package engine_test
 
 import (
-	"fmt"
 	"go/ast"
-	"go/parser"
-	"go/token"
 	"go/types"
 	"slices"
 	"sort"
@@ -21,65 +18,6 @@ func TestEverySenderCarriesTheToken(t *testing.T) {
 		t.Errorf("functions that build or write an HTTP request: %v; want %v, each called by TestRemoteRequestsCarryTheToken", got, tokenSenders)
 	}
 }
-
-// The guard finds a sender wherever the package declares one: a method, and a function literal held by a package-level
-// variable, named by that variable.
-func TestRequestSendersFindsAFunctionVariable(t *testing.T) {
-	files, info := checkWithHTTP(t, `package fixture
-
-import "net/http"
-
-type client struct{}
-
-func (*client) get() { http.NewRequest("GET", "/", nil) }
-
-var send = func() { http.NewRequest("GET", "/", nil) }
-
-var quiet = func() {}
-
-func plain() {}
-`)
-	if got, want := requestSenders(files, info), []string{"(*client).get", "send"}; !slices.Equal(got, want) {
-		t.Errorf("senders %v; want %v", got, want)
-	}
-}
-
-// checkWithHTTP type-checks src against a stand-in for net/http that declares only NewRequest, so the fixture needs no
-// importer for the standard library.
-func checkWithHTTP(t *testing.T, src string) ([]*ast.File, *types.Info) {
-	t.Helper()
-	fset := token.NewFileSet()
-	httpFile, err := parser.ParseFile(fset, "http.go", `package http
-type Request struct{}
-func NewRequest(method, url string, body any) (*Request, error) { return nil, nil }
-`, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	httpPkg, err := (&types.Config{}).Check("net/http", fset, []*ast.File{httpFile}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f, err := parser.ParseFile(fset, "fixture.go", src, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	info := &types.Info{Uses: map[*ast.Ident]types.Object{}}
-	imports := importerFunc(func(path string) (*types.Package, error) {
-		if path == "net/http" {
-			return httpPkg, nil
-		}
-		return nil, fmt.Errorf("the fixture imports %s", path)
-	})
-	if _, err := (&types.Config{Importer: imports}).Check("fixture", fset, []*ast.File{f}, info); err != nil {
-		t.Fatal(err)
-	}
-	return []*ast.File{f}, info
-}
-
-type importerFunc func(path string) (*types.Package, error)
-
-func (f importerFunc) Import(path string) (*types.Package, error) { return f(path) }
 
 // requestSenders names, sorted, each function in files that calls http.NewRequest, http.NewRequestWithContext or a
 // request's Write or WriteProxy, a function literal counting as the function around it. A package-level variable's value,

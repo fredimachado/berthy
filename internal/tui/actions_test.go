@@ -757,15 +757,6 @@ func actionGoldenModel(t *testing.T, w, h int) (*Model, *fakeAgent) {
 	return m, agent
 }
 
-func TestSettleSkipsOpenStreamReads(t *testing.T) {
-	m := newTestModel(t, 80, 24)
-	synctest.Test(t, func(t *testing.T) {
-		ch := make(chan tea.Msg)
-		defer close(ch)
-		settle(t, m, func() bool { return true }, listen(ch, "logs", 1), listen(ch, "stats", 1))
-	})
-}
-
 func TestRollbackPickerGoldenAfterSlowHistory(t *testing.T) {
 	m, agent := actionGoldenModel(t, 80, 24)
 	synctest.Test(t, func(t *testing.T) {

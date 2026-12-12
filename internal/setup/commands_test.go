@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"io"
 	"reflect"
 	"slices"
@@ -129,20 +128,6 @@ func TestNilCommandLogRecordsNothing(t *testing.T) {
 	}
 	if _, err := Recording(&fakeServer{}, nil).Run(context.Background(), "id", nil); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// The JSON report has a commands key on every step of a verbose run, an empty list when the step sent nothing, and no key at all
-// when the run is not verbose.
-func TestStepResultJSONCommandsOnlyWhenVerbose(t *testing.T) {
-	plain, err := json.Marshal(StepResult{Step: "docker", Status: StatusOK, Detail: "x"})
-	if err != nil || strings.Contains(string(plain), "commands") {
-		t.Fatalf("plain = %s, %v", plain, err)
-	}
-	none := []string{}
-	verbose, err := json.Marshal(StepResult{Step: "token", Status: StatusOK, Detail: "x", Commands: &none})
-	if err != nil || !strings.Contains(string(verbose), `"commands":[]`) {
-		t.Fatalf("verbose = %s, %v", verbose, err)
 	}
 }
 

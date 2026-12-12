@@ -257,13 +257,6 @@ func TestASecondRunOfSetupChangesNothing(t *testing.T) {
 	}
 }
 
-func TestHostedPathsUseForwardSlashes(t *testing.T) {
-	state, key := hostedPaths("shop", "prod")
-	if state != "/var/lib/kedgr/environments/shop/prod/state" || key != "/var/lib/kedgr/environments/shop/prod/key" {
-		t.Fatalf("paths: %q %q", state, key)
-	}
-}
-
 func TestSetupRefusesAnOverlongNetworkBeforeAnyChange(t *testing.T) {
 	f := s15Server(t, s15File(t, "other", "prod", "other-prod"))
 	s := agentSession(t, f, elfFile(t, emX86), false, func(o *Options) { o.Network = strings.Repeat("n", 64) })

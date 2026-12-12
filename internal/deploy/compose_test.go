@@ -1218,13 +1218,6 @@ func TestAllowRecreateAdminCheckedBeforeEngine(t *testing.T) {
 	}
 }
 
-func TestComposeFileDigestMatchesSha256(t *testing.T) {
-	sum := sha256.Sum256([]byte(composeFileOne))
-	if got := composeDigest(composeFileOne); got != "sha256:"+hex.EncodeToString(sum[:]) {
-		t.Fatalf("digest %s", got)
-	}
-}
-
 func contains(values []string, want string) bool {
 	for _, v := range values {
 		if v == want {

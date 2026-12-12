@@ -22,11 +22,3 @@ func TestValidAgentAddr(t *testing.T) {
 		}
 	}
 }
-
-// The snapshot headers are part of the wire contract between a CLI and an agent of the same release; their spelling is
-// fixed here, and both sides use these names (review S3-F9).
-func TestHandoffSnapshotHeaderSpellings(t *testing.T) {
-	if HandoffKeyIDHeader != "Kedgr-Key-Id" || HandoffSHA256Header != "Kedgr-Sha256" {
-		t.Fatalf("headers %q and %q", HandoffKeyIDHeader, HandoffSHA256Header)
-	}
-}

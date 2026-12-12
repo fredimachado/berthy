@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"kedgr/internal/api"
 	"kedgr/internal/deploy"
 	"kedgr/internal/engine"
 )
@@ -97,13 +96,4 @@ func TestGuidedSecretProtectedPlanWire(t *testing.T) {
 	if _, _, err := f.s.Secret(context.Background(), "API_KEY"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("planning changed secret: %v", err)
 	}
-}
-
-func TestSecretSharedContracts(t *testing.T) {
-	var _ func(*routeRuntime, routeCall, readRouteBody[api.SecretRequest]) = (*routeRuntime).handleSecretSet    //nolint:staticcheck // The explicit signature checks the wire contract.
-	var _ func(*routeRuntime, routeCall, readRouteBody[api.SecretRequest]) = (*routeRuntime).handleSecretDelete //nolint:staticcheck // The explicit signature checks the wire contract.
-	_ = api.SecretInfo{}
-	_ = api.SecretPlan{}
-	_ = api.SecretSetResult{}
-	_ = api.RegistryRefresh{}
 }

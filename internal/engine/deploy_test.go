@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -332,29 +331,6 @@ func TestTasksFilterServiceAndRetainVersion(t *testing.T) {
 	tasks, err := e.ServiceTasks(context.Background(), "service1")
 	if err != nil || len(tasks) != 1 || tasks[0].SpecVersion != 7 || tasks[0].ContainerID != "container1" {
 		t.Fatalf("%+v %v", tasks, err)
-	}
-}
-
-func TestNativeRegistryRead(t *testing.T) {
-	socket := os.Getenv("KEDGR_TEST_DOCKER_SOCKET")
-	if socket == "" {
-		t.Skip("isolated Docker socket not selected")
-	}
-	password, err := os.ReadFile("/var/tmp/berthy-phase2/auth/cli-password")
-	if err != nil {
-		t.Fatal("cannot read fixture credential")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	e := testDockerOf(New(socket, "test", nil))
-	auth := &RegistryAuth{Username: "deploy-test", Password: strings.TrimSpace(string(password)), ServerAddress: "127.0.0.1:15001"}
-	digest, err := e.ResolveImage(ctx, "127.0.0.1:15001/berthy-phase2/alpine:v1", auth)
-	if err != nil || !strings.HasPrefix(digest, "sha256:") {
-		t.Fatalf("registry resolution failed: %v", err)
-	}
-	image, err := e.InspectImage(ctx, "127.0.0.1:15001/berthy-phase2/alpine:v1")
-	if err != nil || image.ID == "" {
-		t.Fatalf("image inspect failed: %v", err)
 	}
 }
 

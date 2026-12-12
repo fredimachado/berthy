@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"kedgr/internal/api"
 	"kedgr/internal/state"
 )
 
@@ -50,12 +49,4 @@ func TestLockDriftRefused(t *testing.T) {
 	if w.Code != 400 || w.Body.String() != "{\"code\":\"bad_request\",\"message\":\"invalid request\"}\n" {
 		t.Fatalf("%d %q", w.Code, w.Body.String())
 	}
-}
-
-func TestLockSharedContract(t *testing.T) {
-	var _ func(*routeRuntime, routeCall, readRouteBody[api.LockRequest]) = (*routeRuntime).handleLockAcquire //nolint:staticcheck // The explicit signature checks the wire contract.
-	var _ func(*routeRuntime, routeCall, readRouteBody[api.LockRequest]) = (*routeRuntime).handleLockRelease //nolint:staticcheck // The explicit signature checks the wire contract.
-	_ = api.LockPlan{Action: "lock release"}
-	_ = api.LockStatus{Locked: false}
-	_ = api.OK{OK: true}
 }

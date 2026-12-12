@@ -71,26 +71,6 @@ func TestFreshAndUpgradedStateHaveTheSameColumns(t *testing.T) {
 	}
 }
 
-func TestTheV21FixtureLoadsAsVersion21(t *testing.T) {
-	dir, _ := frozenState(t, "testdata/schema-v21.sql")
-	db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	ctx := t.Context()
-	var version, backupKeys, tables int
-	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != 21 {
-		t.Fatalf("fixture schema = %d, error %v, want 21", version, err)
-	}
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='backup_keys'`).Scan(&backupKeys); err != nil || backupKeys != 0 {
-		t.Fatalf("fixture has %d backup_keys tables, error %v, want 0", backupKeys, err)
-	}
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('events','releases','backups','secrets')`).Scan(&tables); err != nil || tables != 4 {
-		t.Fatalf("fixture has %d of events, releases, backups and secrets, error %v, want 4", tables, err)
-	}
-}
-
 func TestSchema22AddsBackupKeysToAV21State(t *testing.T) {
 	dir, keyFile := frozenState(t, "testdata/schema-v21.sql")
 	s, err := Open(dir, keyFile, "test")

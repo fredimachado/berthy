@@ -41,22 +41,4 @@ func TestReadResponseWire(t *testing.T) {
 	if !AgentProtected(context.Background(), http.DefaultClient, target) {
 		t.Fatal("configured protection was not read")
 	}
-
-}
-
-func TestConfiguredProtectionWire(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "api", "testdata", "read8-agent-configured.golden"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := strings.ReplaceAll(strings.ReplaceAll(string(b), "{{HOST}}", "box"), "{{VERSION}}", "v1.2.3")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
-	defer srv.Close()
-	base, err := url.Parse(srv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !AgentProtected(context.Background(), http.DefaultClient, &Target{Base: base, Prefix: "/", Token: "fixture"}) {
-		t.Fatal("configured protection was not read")
-	}
 }

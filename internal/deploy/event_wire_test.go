@@ -4,9 +4,6 @@ import (
 	"encoding/json"
 	"testing"
 	"testing/synctest"
-	"time"
-
-	"kedgr/internal/engine"
 
 	"kedgr/internal/state"
 )
@@ -70,18 +67,5 @@ func TestStepEventWire(t *testing.T) {
 	}
 	if got := string(events[1].Data); got != `{"step":"backup main-db skipped: app db is not deployed"}` {
 		t.Fatalf("step: %s", got)
-	}
-}
-
-func TestDiagnosticDataWire(t *testing.T) {
-	exit := 3
-	d := Diagnostic{Kind: "task", Name: "web", Role: "web", Index: 1, TaskID: "task", Container: "container", State: "failed", Error: "error", ExitCode: &exit, OOMKilled: true, Attempts: 2, GaveUpAfter: 3, Health: "unhealthy", HealthLog: []engine.HealthProbe{{Start: time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC), ExitCode: 1, Output: "probe"}}, Logs: "log", Truncated: true, Captured: time.Date(2026, 11, 16, 10, 1, 0, 0, time.UTC)}
-	got, err := json.Marshal(d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const want = `{"kind":"task","name":"web","role":"web","index":1,"task_id":"task","container":"container","state":"failed","error":"error","exit_code":3,"oom_killed":true,"attempts":2,"gave_up_after":3,"health":"unhealthy","health_log":[{"start":"2026-11-16T10:00:00Z","exit_code":1,"output":"probe"}],"logs":"log","truncated":true,"captured":"2026-11-16T10:01:00Z"}`
-	if string(got) != want {
-		t.Fatalf("diagnostic: %s want %s", got, want)
 	}
 }

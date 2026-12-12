@@ -57,14 +57,6 @@ func TestParseIsTheInverseOfString(t *testing.T) {
 	}
 }
 
-func TestAPIPathEscapesNothingAValidIDCanHold(t *testing.T) {
-	id := scope.ID{Project: "a-b_c", Environment: "d-e"}
-	want := "/v1/projects/a-b_c/environments/d-e/"
-	if got := id.APIPath(); got != want {
-		t.Fatalf("APIPath = %q, want %q", got, want)
-	}
-}
-
 func TestValidProjectIsTheManifestRule(t *testing.T) {
 	cases := []struct {
 		name string

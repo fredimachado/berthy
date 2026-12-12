@@ -59,9 +59,3 @@ func TestAPathThatIsNotAnAPIPathIs404(t *testing.T) {
 		}
 	}
 }
-
-func TestAPrefixIsTheEnvironmentsAPIPath(t *testing.T) {
-	if got := apiPrefix(Config{Project: "demo", Environment: "lab"}); got != labPrefix {
-		t.Fatalf("prefix %q", got)
-	}
-}

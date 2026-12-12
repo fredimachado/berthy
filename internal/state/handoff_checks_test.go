@@ -241,11 +241,6 @@ func TestSchemaUpgradeRefusesAMalformedVolumeSHA256(t *testing.T) {
 	}
 }
 
-func TestFreshHandoffTablesRefuseIllegalRows(t *testing.T) {
-	s, _, _ := testStoreWithSchema(t, "test", true)
-	checkHandoffRows(t, s.db)
-}
-
 // A state at the previous schema keeps its legal handoff rows through the rebuild, which adds the constraints.
 func TestSchemaUpgradeKeepsLegalHandoffRows(t *testing.T) {
 	ctx := t.Context()

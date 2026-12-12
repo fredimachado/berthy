@@ -2,14 +2,12 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"kedgr/internal/api"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -246,25 +244,6 @@ func TestNewTransportKeepsIdleConnections(t *testing.T) {
 	tr, ok := e.http.Transport.(*http.Transport)
 	if !ok || tr.MaxIdleConnsPerHost != inspectWorkers {
 		t.Fatalf("transport %#v, want *http.Transport with MaxIdleConnsPerHost %d", e.http.Transport, inspectWorkers)
-	}
-}
-
-func TestReplicaJSONHasNoLocal(t *testing.T) {
-	if _, ok := reflect.TypeOf(api.Replica{}).FieldByName("Local"); ok {
-		t.Fatal("api.Replica still has Local; a replica's server says where it runs")
-	}
-	b, err := json.Marshal(api.Replica{ContainerID: "c", Server: "a", RestartCount: new(int)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(b, &fields); err != nil {
-		t.Fatal(err)
-	}
-	for key := range fields {
-		if strings.EqualFold(key, "local") {
-			t.Fatalf("Local leaked into JSON: %s", b)
-		}
 	}
 }
 

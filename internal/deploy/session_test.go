@@ -701,12 +701,29 @@ func TestCloseSessionsWaitsForTheHandlersOfTheSessions(t *testing.T) {
 }
 
 func TestCloseSessionsGivesUpWhenItsContextEnds(t *testing.T) {
-	c := &Controller{}
-	done := c.TrackSession()
-	defer done()
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	c.CloseSessions(ctx)
+	synctest.Test(t, func(t *testing.T) {
+		c := &Controller{}
+		done := c.TrackSession()
+		defer done()
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		returned := make(chan struct{})
+		go func() {
+			c.CloseSessions(ctx)
+			close(returned)
+		}()
+		select {
+		case <-returned:
+		case <-time.After(time.Second):
+			done()
+			<-returned
+			t.Fatal("CloseSessions did not return after its context ended")
+		}
+		if elapsed := time.Since(start); elapsed < 50*time.Millisecond {
+			t.Fatalf("CloseSessions returned after %v, before context timeout", elapsed)
+		}
+	})
 }
 
 func TestInteractiveRunReservesVolumesBeforeCreatingContainer(t *testing.T) {

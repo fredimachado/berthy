@@ -183,7 +183,7 @@ func TestSectionNames(t *testing.T) {
 }
 
 func TestUpdateGuideReplacesOnlyTheBlock(t *testing.T) {
-	doc := "intro\n" + GuideBegin + "\nold\n" + GuideEnd + "\noutro\n"
+	doc := "intro\n" + GuideBegin + "\nSTALE-BLOCK\n" + GuideEnd + "\noutro\n"
 	got, err := UpdateGuide(doc)
 	if err != nil {
 		t.Fatal(err)
