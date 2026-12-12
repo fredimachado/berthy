@@ -111,7 +111,7 @@ func (d *allowDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			io.WriteString(w, `{"message":"no such volume"}`) //nolint:errcheck // The host's decode determines the result.
 			return
 		}
-		body = fmt.Sprintf(`{"Name":%q,"Labels":%s}`, name, labels)
+		body = fmt.Sprintf(`{"Name":%q,"Driver":"local","Options":null,"Labels":%s}`, name, labels)
 	case segments[0] == "networks" && len(segments) == 2:
 		name, err := url.PathUnescape(segments[1])
 		if err != nil {

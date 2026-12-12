@@ -318,6 +318,44 @@ func TestInspectVolumeReadsDriverOptionsAndLabels(t *testing.T) {
 	}
 }
 
+func TestInspectVolumeRefusesIncompleteResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		wantErr    bool
+	}{
+		{"empty object", `{}`, true},
+		{"null body", `null`, true},
+		{"wrong volume name", `{"Name":"other","Driver":"local","Options":null}`, true},
+		{"missing driver", `{"Name":"shop-db_data","Options":null}`, true},
+		{"empty driver", `{"Name":"shop-db_data","Driver":"","Options":null}`, true},
+		{"missing options", `{"Name":"shop-db_data","Driver":"local"}`, true},
+		{"malformed options", `{"Name":"shop-db_data","Driver":"local","Options":"bad"}`, true},
+		{"null device option", `{"Name":"shop-db_data","Driver":"local","Options":{"o":"bind","device":null}}`, true},
+		{"number option value", `{"Name":"shop-db_data","Driver":"local","Options":{"o":"bind","device":123}}`, true},
+		{"malformed labels", `{"Name":"shop-db_data","Driver":"local","Options":null,"Labels":"bad"}`, true},
+		{"null label value", `{"Name":"shop-db_data","Driver":"local","Options":null,"Labels":{"com.docker.compose.project":null}}`, true},
+		{"valid plain volume with null options", `{"Name":"shop-db_data","Driver":"local","Options":null,"Labels":null}`, false},
+		{"valid empty options object", `{"Name":"shop-db_data","Driver":"local","Options":{},"Labels":{}}`, false},
+		{"valid bind volume", `{"Name":"shop-db_data","Driver":"local","Options":{"o":"bind","device":"/srv/data"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := fakeEngine(func(*http.Request) (*http.Response, error) {
+				return response(200, tc.body), nil
+			})
+			got, err := e.InspectVolume(context.Background(), "shop-db_data")
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("got (%+v, nil), want error", got)
+				}
+				return
+			}
+			if err != nil || got.Driver != "local" {
+				t.Fatalf("got (%+v, %v), want local volume", got, err)
+			}
+		})
+	}
+}
+
 func TestComposeContainersReportStateAndNumber(t *testing.T) {
 	e := fakeEngine(func(r *http.Request) (*http.Response, error) {
 		return response(200, `[{"Id":"abc123","State":"running","Labels":{"com.docker.compose.service":"db","com.docker.compose.container-number":"2"}},{"Id":"def456","State":"exited","Labels":{"com.docker.compose.service":"db"}}]`), nil

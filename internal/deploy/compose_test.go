@@ -241,7 +241,8 @@ type composeDocker struct {
 	// local volume.
 	volumeInfo map[string]engine.VolumeInfo
 	// projectVolumes are the volumes Compose created for the project, found by label.
-	projectVolumes []string
+	projectVolumes    []string
+	projectVolumesErr error
 	// imageContent answers InspectImageContent; nil holds every image with the ID "image".
 	imageContent func(ref string) (engine.ImageContent, error)
 	// logDriver is the daemon's default log driver, "" when unknown.
@@ -251,6 +252,9 @@ type composeDocker struct {
 func (d *composeDocker) LoggingDriver(context.Context) (string, error) { return d.logDriver, nil }
 
 func (d *composeDocker) ProjectVolumes(context.Context, string) ([]string, error) {
+	if d.projectVolumesErr != nil {
+		return nil, d.projectVolumesErr
+	}
 	return d.projectVolumes, nil
 }
 
@@ -901,14 +905,15 @@ func TestBuildComposePlanBlockers(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "compose")
 	hostPath := filepath.Join(t.TempDir(), "srv", "data")
 	cfg := composeConfigFile{Services: map[string]composeConfigService{
-		"open":    svc(composeConfigPort{Published: "8080"}),
-		"wild":    svc(composeConfigPort{HostIP: "0.0.0.0", Published: "9090"}),
-		"v6":      svc(composeConfigPort{HostIP: "::", Published: "7070"}),
-		"private": svc(composeConfigPort{HostIP: "127.0.0.1", Published: "6060"}),
-		"unused":  svc(composeConfigPort{}),
-		"builder": {Build: json.RawMessage(`{"context":"."}`)},
-		"binder":  {Volumes: []composeConfigMount{{Type: "bind", Source: filepath.Join(root, "shop-test-db", "data")}}},
-		"host":    {Volumes: []composeConfigMount{{Type: "bind", Source: hostPath}}},
+		"open":       svc(composeConfigPort{Published: "8080"}),
+		"wild":       svc(composeConfigPort{HostIP: "0.0.0.0", Published: "9090"}),
+		"v6":         svc(composeConfigPort{HostIP: "::", Published: "7070"}),
+		"private":    svc(composeConfigPort{HostIP: "127.0.0.1", Published: "6060"}),
+		"unused":     svc(composeConfigPort{}),
+		"builder":    {Build: json.RawMessage(`{"context":"."}`)},
+		"binder":     {Volumes: []composeConfigMount{{Type: "bind", Source: filepath.Join(root, "shop-test-db", "data")}}},
+		"rootbinder": {Volumes: []composeConfigMount{{Type: "bind", Source: root}}},
+		"host":       {Volumes: []composeConfigMount{{Type: "bind", Source: hostPath}}},
 	}}
 	// A bind mount inside the Compose root is refused for everyone. A host mount needs an administrator.
 	admin := buildComposePlan(composeInputs{Project: "shop-test-db", App: "db", Root: root, Admin: true, Config: cfg})
@@ -916,6 +921,7 @@ func TestBuildComposePlanBlockers(t *testing.T) {
 		"service binder binds a path inside the server's Compose directory; use a named volume or a path outside it",
 		"service builder builds an image; Compose apps deploy images only",
 		"service open publishes port 8080 on all interfaces; bind it to a private address",
+		"service rootbinder binds a path inside the server's Compose directory; use a named volume or a path outside it",
 		"service v6 publishes port 7070 on all interfaces; bind it to a private address",
 		"service wild publishes port 9090 on all interfaces; bind it to a private address",
 	}
@@ -925,7 +931,8 @@ func TestBuildComposePlanBlockers(t *testing.T) {
 	deploy := buildComposePlan(composeInputs{Project: "shop-test-db", App: "db", Root: root, Config: cfg})
 	wantDeploy := append(append([]string(nil), wantAdmin...),
 		"service binder mounts host path "+filepath.Join(root, "shop-test-db", "data")+"; deploy it with an admin token",
-		"service host mounts host path "+hostPath+"; deploy it with an admin token")
+		"service host mounts host path "+hostPath+"; deploy it with an admin token",
+		"service rootbinder mounts host path "+root+"; deploy it with an admin token")
 	if strings.Join(deploy.Blockers, "\n") != strings.Join(wantDeploy, "\n") {
 		t.Fatalf("deploy blockers:\n%s", strings.Join(deploy.Blockers, "\n"))
 	}
@@ -1140,6 +1147,11 @@ func TestComposeTextsAreTheOnlyDynamicPublicMessages(t *testing.T) {
 		PortBlocker("database", "8000-8010"),
 		BuildBlocker("worker-1"),
 		bindBlocker("binder"),
+		deviceBlocker("data"),
+		deviceBlocker("_data"),
+		deviceBlocker(".data"),
+		deviceBlocker("-data"),
+		existingDeviceBlocker("shop-test-db_data"),
 		statefulBlocker("db", "database", "recreate"),
 		statefulBlocker("db", "retired", "remove"),
 		"adoption would change service database; align the manifest first",
@@ -1178,6 +1190,11 @@ func TestComposeTextsAreTheOnlyDynamicPublicMessages(t *testing.T) {
 		"service web shares container data-store",
 		"no running container for db/post gres",
 		"no running container for DB",
+		deviceBlocker("bad key"),
+		deviceBlocker("data") + " extra",
+		existingDeviceBlocker("-bad"),
+		existingDeviceBlocker("bad name"),
+		existingDeviceBlocker("shop-test-db_data") + " extra",
 	} {
 		if PublicMessage(text) {
 			t.Errorf("public: %q", text)
