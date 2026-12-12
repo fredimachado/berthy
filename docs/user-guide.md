@@ -3670,6 +3670,115 @@ Volumes come back **separately** from the agent's state, with `kedgr restore`. C
 
 Practise this on a test server before you need it.
 
+#### Move a Berthy server to Kedgr without a state snapshot
+
+Use this procedure to move a Berthy v1.0.1 server to Kedgr when an environment has no `state_backup` snapshot. If the environment has a snapshot in object storage, follow the snapshot path in the [v2.0.0 release notes](https://github.com/fredimachado/kedgr/releases/tag/v2.0.0) and [step 15 above](#step-15-rebuild-a-server) instead.
+
+**Before you start.** Find each hosted environment's saved 32-byte encryption key copy for `kedgr setup --key-file`. Berthy v1.0.1 saved remote copies in `~/.berthy/keys/` (`%USERPROFILE%\.berthy\keys\` on Windows) as `berthy.<project>.<environment>.<key-id>.key` and stored the server copy at `/var/lib/berthy/environments/<project>/<environment>/key`. Kedgr keeps the same 32-byte key format and key ID, stores the server copy at `/var/lib/kedgr/environments/<project>/<environment>/key`, and saves remote copies in `~/.kedgr/keys/` (`%USERPROFILE%\.kedgr\keys\` on Windows) as `kedgr.<project>.<environment>.<key-id>.key`. You can pass the saved `berthy.<project>.<environment>.<key-id>.key` file directly to `--key-file`. A successful setup does not guarantee a new copy under `~/.kedgr/keys/`: read the `cli_key` step result for the saved path, and keep the original Berthy key copy if `cli_key` reports `not saved`. Rename your repository's manifest files from `berthy.yml` / `berthy.<env>.yml` to `kedgr.yml` / `kedgr.<env>.yml` (and any other repository renames from the v2.0.0 release notes) before running setup.
+
+1. **Stop and disable `berthy.service` on the server.**
+
+   ```bash
+   sudo systemctl disable --now berthy.service
+   ```
+
+   Berthy v1.0.1 installed `/etc/systemd/system/berthy.service`. Stopping the agent leaves running apps, volumes, the overlay network and the tunnel connector running. Stop `berthy.service` before copying any state file: the agent opens `state.db` in SQLite WAL mode (`PRAGMA journal_mode=WAL`), and copying an open database can leave an inconsistent copy.
+
+2. **Copy each environment's `state.db`, and the cluster state and key, as `root`.**
+
+   Each destination must be fresh so a retry never overwrites live Kedgr state or resets its ownership:
+
+   ```bash
+   sudo sh -eu -c '
+     dst=/var/lib/kedgr/environments/<project>/<environment>/state
+     if test -e "$dst"; then
+       echo "destination $dst already exists; refusing to overwrite it" >&2
+       exit 1
+     fi
+     install -d -o root -g root -m 0700 "$dst"
+     install -o root -g root -m 0600 \
+       /var/lib/berthy/environments/<project>/<environment>/state/state.db \
+       "$dst/state.db"
+   '
+   ```
+
+   Repeat for every environment hosted on the server that has not moved yet. If you are retrying after a partial run (for example, setup succeeded for the first environment and failed for the second), check which environments have already moved before copying anything: an already-moved environment already has its state directory under `/var/lib/kedgr/environments/<project>/<environment>/state` (check as root) and answers `kedgr doctor -e <env>`. Leave those environments alone and copy only the ones that have not moved.
+
+   **Server-wide cluster state and key.** Berthy v1.0.1 also keeps server-wide cluster state and its own 32-byte key at `/var/lib/berthy/cluster/state/state.db` and `/var/lib/berthy/cluster/key` (holding server monitor check history and encrypted server alert credentials). Kedgr stores them at `/var/lib/kedgr/cluster/state/state.db` and `/var/lib/kedgr/cluster/key`. Before the first `kedgr setup`, if `/var/lib/berthy/cluster/state/state.db` and `/var/lib/berthy/cluster/key` exist, copy **both** into a fresh `/var/lib/kedgr/cluster` as root-owned mode `0600` files:
+
+   ```bash
+   sudo sh -eu -c '
+     dst=/var/lib/kedgr/cluster
+     if test -e "$dst"; then
+       echo "destination $dst already exists; refusing to overwrite it" >&2
+       exit 1
+     fi
+     install -d -o root -g root -m 0700 "$dst" "$dst/state"
+     install -o root -g root -m 0600 /var/lib/berthy/cluster/key "$dst/key"
+     install -o root -g root -m 0600 /var/lib/berthy/cluster/state/state.db "$dst/state/state.db"
+   '
+   ```
+
+   During `kedgr setup`, `keyPreparation` checks that `/var/lib/kedgr/cluster/key` is 32 bytes (if `cluster/state/state.db` is present without `cluster/key`, setup stops with `/var/lib/kedgr/cluster/state has state but no key: restore the matching cluster key at /var/lib/kedgr/cluster/key`), keeps that key instead of generating a new one, and hands the root-owned cluster directories, `state.db` and `key` to `kedgr`.
+
+   Every copied `state.db` **must** be owned by `root` and be a regular file with mode `0600` (one link; do not preserve the `berthy` owner with `cp -p` or `cp -a`, and do not hard-link or symlink it). During `kedgr setup`, `keyPreparation` repairs root-owned state directories and hands root-owned files inside them to the `kedgr` user, and leaves files owned by any other user alone — a copy that kept the `berthy` owner would stay unreadable to `kedgr`. When the agent starts, it also refuses any state file that is not a private `0600` regular file owned by `kedgr` with a single link.
+
+   **SQLite WAL files.** After a clean stop of `berthy.service`, SQLite checkpoints the WAL and removes `state.db-wal` and `state.db-shm`, leaving `state.db` alone. Check both `/var/lib/berthy/environments/<project>/<environment>/state/` and `/var/lib/berthy/cluster/state/` after stopping `berthy.service`. If `state.db-wal` or `state.db-shm` is still there, do not leave them behind (dropping a non-empty WAL can lose committed writes): copy them beside `state.db` with the same `root:root` owner and `0600` mode, or stop and find out why `berthy.service` did not close cleanly. The end-to-end test harness rehearses copying `state.db`, `state.db-wal` and `state.db-shm` after a `SIGKILL` stop, though that case has not been run by hand on a live server.
+
+3. **Run `kedgr setup` once per environment, and restore server alert destinations if configured.** From each environment's repository directory:
+
+   ```bash
+   kedgr setup -e <env> --key-file ~/.berthy/keys/berthy.<project>.<env>.<key-id>.key
+   ```
+
+   When the manifest has a `servers` block (one server, or a cluster with `agent: true`), setup reads the SSH target from `servers` and, on the first environment before `/etc/kedgr/agent.json` exists, defaults the listen address to `<address>:7710`. If an environment's manifest has **no `servers` block**, pass `--host USER@SERVER` (and `--project <project>` if there is no `kedgr.yml` in the directory). On the **first** environment set up on the server (when `/etc/kedgr/agent.json` does not exist yet), if you pass `--host` or the manifest's server entry has no `address`, pass `--listen ADDRESS:PORT` too. Later environments on the same server reuse the `listen` address already in `/etc/kedgr/agent.json`, so only `--host` is needed when their manifest has no `servers` block.
+
+   Setup installs the saved key, hands the root-owned environment and cluster state to `kedgr`, writes `/etc/kedgr/agent.json` (with a new first admin token, as in the snapshot path above), starts `kedgr.service` and tries to save a Kedgr key copy under `~/.kedgr/keys/`. Check the `cli_key` step output: on success it prints `saved a copy of the encryption key in <path>` (or `the copy of the encryption key is in <path>`); if it prints `not saved: <reason>; run setup again once that is fixed` (for example because `~/.kedgr/keys` failed privacy checks), keep the original Berthy key copy and follow setup's next step to fix it and rerun setup.
+
+   **Server alert destinations in `/etc/berthy/agent.json`.** `kedgr setup` never reads `/etc/berthy/agent.json`, so any `cluster.alerts` block (`reminder`, `telegram` with `chat_id` and `bot_token_secret`, `webhook` with `url_secret` and optional `headers_secret`) is not carried into `/etc/kedgr/agent.json` automatically. If `/etc/berthy/agent.json` had a `cluster.alerts` block, write those same destination settings into a YAML file (see [The other setup options](#the-other-setup-options)) and apply them with `kedgr setup --cluster-alerts FILE` (on the first setup or a follow-up run). When you copied the cluster state and key in step 2, the secret values named by those channels are already in `/var/lib/kedgr/cluster/state/state.db`; you only need `kedgr setup --cluster-secret NAME` if you did not copy cluster state or want to replace a credential.
+
+   Check each environment with `kedgr doctor -e <env>` and `kedgr ps -e <env>`: your apps, release history, secrets, audit log, API tokens from `token create`, scheduled jobs, backups and checks come back. Before you remove anything, list the channels in the `cluster.alerts` block of `/etc/berthy/agent.json` (`telegram`, `webhook`). For **each** of them, `kedgr doctor -e <env>` must show its check (`cluster_telegram`, `cluster_webhook`) as OK. A channel you left out of the new file has no check at all, so a missing row means it was not restored.
+
+4. **Compare the current manifest with each applied release, then redeploy each app and run `kedgr ingress apply`.**
+
+   **Expect `drift:<app>` warnings until each app is redeployed.** Services Berthy deployed keep their `berthy.*` service and container labels (`berthy.app`, `berthy.environment`, `berthy.operation`, `berthy.project`, `berthy.role`) until Kedgr redeploys them. Kedgr's drift check ignores only `kedgr.*` labels, so `drift:<app>` warns in `kedgr checks`, `kedgr doctor` and `kedgr describe <app>` for each `berthy.*` label until the app is redeployed:
+
+   ```text
+   <app>/<role>: service label berthy.<key> "<value>", release says none
+   <app>/<role>: container label berthy.<key> "<value>", release says none
+   ```
+
+   Redeploying each app replaces those labels with `kedgr.*` and clears the warning.
+
+   **Redeploying uses the current manifest.** `kedgr deploy` always sends the manifest in your current checkout, not the manifest stored with the applied release. If the manifest changed after the running release was deployed, distinguish two kinds of commands inside the image:
+
+   - **Commands run during the deploy itself** (`migrations`, `hooks` under `pre_deploy` and `post_deploy`, and a job named in the `before` of a volume backup that a `pre_deploy` or `post_deploy` hook runs (see [The pre-deploy backup](#the-pre-deploy-backup))): redeploying the running digest runs those commands against the old image during the rollout. If that image does not implement the command (for example, it ignores the arguments and starts its web server instead), the deploy holds the deploy lock until the command times out (for example `schema version command timed out` or `migration apply timed out`).
+   - **Jobs invoked only on a schedule or on demand** (`jobs` not called by a deploy backup hook): these do not run during the deploy itself, so an incompatible job command lets the deploy finish and then fails later when the schedule fires or someone runs `kedgr job run`.
+
+   Compare your current manifest with each applied release before redeploying. `kedgr history <app>`, `kedgr describe <app>` and `kedgr config show` do not print the applied release's stored manifest (`history` shows release IDs, digests, tags, commits and schema versions; `describe` shows live roles, images, jobs, backups and drift; `config show` prints only the local checkout's merged manifest). Instead, run a dry-run field diff:
+
+   ```bash
+   kedgr deploy -e <env> --dry-run --diff
+   ```
+
+   Without an app name, `kedgr deploy` keeps each image app's running digest and compares the current manifest against the applied release field by field — including `migrations`, `hooks`, `jobs`, `backups`, `probes`, roles and environment. For a single image app, pass its running digest from `kedgr history <app> -e <env>`:
+
+   ```bash
+   kedgr deploy <app> -e <env> --version <digest> --dry-run --diff
+   ```
+
+   If the diff adds or changes `migrations`, `hooks`, `jobs` or other commands that the running image does not support, either deploy a newer image that supports them or recover the compatible manifest contents before redeploying. Do not simply check out the commit recorded in `kedgr history <app> -e <env>` and deploy: a Berthy-era commit restores the old `berthy.yml` / `berthy.<env>.yml` filenames, and a release marked `(modified)` cannot be reconstructed from its commit alone. Use that commit as a starting point to recover the compatible manifest contents, apply the Kedgr filename changes (`kedgr.yml` / `kedgr.<env>.yml`), and run `kedgr deploy ... --dry-run --diff` again before redeploying. Once each app is redeployed, run `kedgr ingress apply -e <env>` if the environment uses managed ingress.
+
+**Afterwards.** Leave Berthy's files on the server — including `/etc/berthy` and `/var/lib/berthy` — until every hosted environment answers under Kedgr (`kedgr doctor` and `kedgr ps` pass), every app has been redeployed, jobs, backups and checks have resumed, and every channel listed in `/etc/berthy/agent.json`'s `cluster.alerts` block shows its own OK check in `kedgr doctor` as checked in step 3 (and `kedgr checks --cluster` answers). Never delete `/etc/berthy` or `/var/lib/berthy` before the move and every configured server alert channel are verified. Once everything runs under Kedgr, you can remove the old Berthy install on the server:
+
+- `/usr/local/bin/berthy` (and `/usr/local/bin/berthy.prev` or `/usr/local/bin/berthy.setup-probe` if present),
+- `/etc/systemd/system/berthy.service` (then run `sudo systemctl daemon-reload`),
+- `/etc/berthy`,
+- `/var/lib/berthy`,
+- and, if nothing else uses it, the `berthy` system user (`sudo userdel berthy`).
+
+**Rehearsal status.** The end-to-end test harness (`test/e2e/scenarios/98-pre-rename-data.sh`) rehearses the core environment copy steps against a real Berthy v1.0.1 agent and the current Kedgr agent: stopping v1.0.1 cleanly (`SIGTERM`, confirming `state.db-wal` and `state.db-shm` are absent), copying `state.db` alone as a fresh `0600` file, starting the current agent on it, and verifying the persisted read token, the deployed app, `berthy.*` label drift clearing on redeploy, refusal of the old config-only token, and secret deployment; and stopping v1.0.1 with `SIGKILL` (confirming a non-empty `state.db-wal` and `state.db-shm` stay), copying all three files as fresh `0600` files, starting the current agent against a Berthy-labelled workload, and verifying the recovered last writes, managed app, `berthy.*` label drift clearing on redeploy, old-token refusal, and secret deployment. Stopping and disabling `berthy.service`, the root-owned environment `state.db` copy (and `keyPreparation`'s `root`-to-`kedgr` hand-off), and running `kedgr setup` per environment were run once by hand on 2026-12-07 on a server hosting two environments (neither with `state_backup`), moving from Berthy v1.0.1 to Kedgr v2.0.0. Copying the cluster state and key, and restoring the server alert destinations, were checked against the code only; neither the end-to-end test harness nor the 2026-12-07 hand-run covered them.
+
 #### Move an environment to another server
 
 When the old server still runs, `kedgr migrate` moves an environment to another server in one command. Use the same `--host` or `--server` and `--listen` you would give `kedgr setup` for the new server:
