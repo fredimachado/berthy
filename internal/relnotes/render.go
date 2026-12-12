@@ -25,8 +25,13 @@ func Render(version, prevVersion string, prs []PR, commits []Commit) string {
 	for _, pr := range prs {
 		link := fmt.Sprintf("[#%d](%s)", pr.Number, pr.URL)
 		notes, actions := parseBlocks(pr.Body)
+		hasAction := false
 		for _, action := range actions {
+			if strings.TrimSpace(action) == "NONE" {
+				continue
+			}
 			fmt.Fprintf(&upgrades, "%s\n\n(%s)\n\n", action, link)
+			hasAction = true
 		}
 		hasChange := false
 		for _, note := range notes {
@@ -36,7 +41,7 @@ func Render(version, prevVersion string, prs []PR, commits []Commit) string {
 			fmt.Fprintf(&changes, "%s\n\n(%s)\n\n", note, link)
 			hasChange = true
 		}
-		if !hasChange && len(notes) > 0 {
+		if !hasChange && !hasAction && (len(notes) > 0 || len(actions) > 0) {
 			internal = append(internal, link)
 		}
 		if len(notes) == 0 && len(actions) == 0 {

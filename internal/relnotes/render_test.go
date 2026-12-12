@@ -33,6 +33,47 @@ func TestRenderOtherChanges(t *testing.T) {
 	}
 }
 
+func TestRenderSkipsNoneUpgradeActions(t *testing.T) {
+	t.Run("change with NONE upgrade action", func(t *testing.T) {
+		prs := []PR{{
+			Number: 20, Title: "Refuse -- in read commands", URL: "https://github.com/fredimachado/kedgr/pull/20",
+			Body: "```release-note\nRead commands refuse --.\n```\n\n```upgrade-action\n  NONE  \n```",
+		}}
+		want := "## Changes\n\nRead commands refuse --.\n\n([#20](https://github.com/fredimachado/kedgr/pull/20))\n\n"
+		if got := Render("v3.0.0-rc.1", "", prs, nil); got != want {
+			t.Fatalf("mismatch\ngot:\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	t.Run("all NONE blocks count as internal", func(t *testing.T) {
+		prs := []PR{
+			{
+				Number: 21, Title: "Internal cleanup", URL: "https://github.com/fredimachado/kedgr/pull/21",
+				Body: "```release-note\nNONE\n```\n\n```upgrade-action\nNONE\n```",
+			},
+			{
+				Number: 22, Title: "Only NONE upgrade action", URL: "https://github.com/fredimachado/kedgr/pull/22",
+				Body: "```upgrade-action\nNONE\n```",
+			},
+		}
+		want := "## Internal\n\n2 internal PRs ([#21](https://github.com/fredimachado/kedgr/pull/21), [#22](https://github.com/fredimachado/kedgr/pull/22)).\n\n"
+		if got := Render("v3.0.0-rc.1", "", prs, nil); got != want {
+			t.Fatalf("mismatch\ngot:\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	t.Run("NONE release note with real upgrade action is not internal", func(t *testing.T) {
+		prs := []PR{{
+			Number: 23, Title: "Upgrade step only", URL: "https://github.com/fredimachado/kedgr/pull/23",
+			Body: "```release-note\nNONE\n```\n\n```upgrade-action\nRestart the agent.\n```",
+		}}
+		want := "## Upgrade actions\n\nRestart the agent.\n\n([#23](https://github.com/fredimachado/kedgr/pull/23))\n\n"
+		if got := Render("v3.0.0-rc.1", "", prs, nil); got != want {
+			t.Fatalf("mismatch\ngot:\n%s\nwant:\n%s", got, want)
+		}
+	})
+}
+
 func TestParseBlocks(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
