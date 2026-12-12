@@ -117,6 +117,7 @@ func TestServerTabSelectSwitchesStatsQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	api1Watch := make(chan struct{}, 1)
 	c, _ := agentServer(t, map[string]http.HandlerFunc{
 		"/v1/projects/demo/environments/prod/servers": func(w http.ResponseWriter, r *http.Request) {
 			record("servers", r.URL.RawQuery)
@@ -133,6 +134,12 @@ func TestServerTabSelectSwitchesStatsQuery(t *testing.T) {
 			srv := r.URL.Query().Get("server")
 			sm := sampleFor(srv)
 			if r.URL.Query().Get("watch") == "1" {
+				if srv == "api1" {
+					select {
+					case api1Watch <- struct{}{}:
+					default:
+					}
+				}
 				b, mErr := json.Marshal(sm)
 				if mErr != nil {
 					http.Error(w, "marshal", http.StatusInternalServerError)
@@ -197,6 +204,12 @@ func TestServerTabSelectSwitchesStatsQuery(t *testing.T) {
 	driveUntil(cmd, func(out string) bool {
 		return strings.Contains(out, "Host · api1") && strings.Contains(out, "25%")
 	}, "selected api1 meters")
+
+	select {
+	case <-api1Watch:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out waiting for request %q in %v", "stats?watch=1&server=api1", snapshot())
+	}
 
 	got := snapshot()
 	for _, want := range []string{
