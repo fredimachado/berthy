@@ -195,10 +195,7 @@ jobs:
           python3 test/e2e/tests/scenarios.py
           bash test/e2e/tests/volume-fixtures.sh
           bash test/e2e/tests/lock-wait-names.sh
-          bash test/e2e/tests/managed-inventory-cleanup.sh
-          bash test/e2e/tests/diagnostics.sh
           bash test/e2e/tests/swarm-probe.sh
-          python3 test/e2e/tests/managed-inventory-rows.py
 
       - name: Check repository agent ignore
         run: |

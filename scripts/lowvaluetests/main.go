@@ -193,13 +193,19 @@ func analyze(targets [][2]string) ([]Finding, int, error) {
 		})
 	}
 
+	e2eFindings, e2eTotal, err := analyzeE2E()
+	if err != nil {
+		return nil, 0, fmt.Errorf("scan e2e: %w", err)
+	}
+	findings = append(findings, e2eFindings...)
+
 	sort.Slice(findings, func(i, j int) bool {
 		if findings[i].File != findings[j].File {
 			return findings[i].File < findings[j].File
 		}
 		return findings[i].Line < findings[j].Line
 	})
-	return findings, len(allEntries), nil
+	return findings, len(allEntries) + e2eTotal, nil
 }
 
 func entryID(e testEntry) string {
@@ -2065,7 +2071,7 @@ func printReport(findings []Finding, total int) {
 			byRule[r]++
 		}
 	}
-	fmt.Printf("Analyzed %d Test* functions; flagged %d low-value tests:\n\n", total, len(findings))
+	fmt.Printf("Analyzed %d tests (Go Test* + e2e); flagged %d low-value tests:\n\n", total, len(findings))
 	var rkeys []string
 	for k := range byRule {
 		rkeys = append(rkeys, k)
